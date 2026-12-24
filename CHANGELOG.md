@@ -1,8 +1,12 @@
 # Changelog
 
-Notable changes to Tools for Entra External ID.
+## [1.0.0] - Unreleased
 
-## [0.9.0] - Unreleased
+- Choose a Windows x64 installer or a portable ZIP. Both include the .NET 10 desktop runtime.
+- Install for yourself or all users. Repair the current version, keep the previous version during an upgrade or uninstall without removing tenant profiles and saved work.
+- Verify both downloads with SHA-256 checksums and GitHub build attestations.
+
+## [0.9.0] - 2026-12-24
 
 The first public preview.
 

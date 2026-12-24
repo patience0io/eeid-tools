@@ -33,4 +33,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-The app needs the .NET 10 Desktop Runtime, which you install separately. The scripts it saves use the Microsoft Graph PowerShell modules, which are also installed separately.
+The Windows installer and portable ZIP include the .NET 10 runtime and Windows Desktop runtime. See the licenses and notices from the selected Microsoft runtime packs in the `licenses` folder beside EeidTools.exe.
+
+Setup is built with [Inno Setup](https://jrsoftware.org/isinfo.php) by Jordan Russell and Martijn Laan. PowerShell and the Microsoft Graph PowerShell modules are installed separately.

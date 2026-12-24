@@ -33,3 +33,6 @@ jobs:
       - name: Build and run every check
         shell: pwsh
         run: ./tests/Run-Checks.ps1
+      - name: Verify portable startup and isolated Windows installation
+        shell: pwsh
+        run: ./installer/Build.ps1 -TestInstall

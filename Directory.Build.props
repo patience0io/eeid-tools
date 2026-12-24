@@ -11,7 +11,7 @@
     <Product>Tools for Entra External ID</Product>
     <Authors>Patience0</Authors>
     <Copyright>Copyright (c) Patience0 LLC</Copyright>
-    <Version>0.9.0</Version>
+    <Version>1.0.0</Version>
     <NeutralLanguage>en-US</NeutralLanguage>
   </PropertyGroup>
 </Project>

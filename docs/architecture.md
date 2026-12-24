@@ -1,6 +1,6 @@
 # Architecture
 
-One Windows desktop app (.NET 10, WPF) that talks to Microsoft Graph with the signed-in person's own access. There is no server, database or background service. A PowerShell tab can outlive the window, if you choose so. The only library it ships with is Microsoft's sign-in library, MSAL.NET, and the one that library needs. See [third-party notices](../THIRD-PARTY-NOTICES.md).
+One Windows desktop app (.NET 10, WPF) that talks to Microsoft Graph with the signed-in person's own access. There is no server, database or background service. A PowerShell tab can outlive the window, if you choose so. Both [Windows packages](installation.md) include the desktop runtime, Microsoft's sign-in library MSAL.NET and its dependency. See [third-party notices](../THIRD-PARTY-NOTICES.md).
 
 ## The idea
 

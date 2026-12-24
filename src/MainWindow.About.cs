@@ -16,13 +16,13 @@ public partial class MainWindow
     static readonly GuideStep[] Promises=[
         new("\uE72E","You stay in control","Every change is shown first and waits for your yes. You can save most of them as PowerShell, to read and run yourself."),
         new("\uE753","Between you and Microsoft","The app signs in with your account and talks to Microsoft Graph. Nothing is sent to Patience0."),
-        new("\uE7BA","An early version","Try it on a test tenant first. Anything marked Preview can still change."),
+        new("\uE7BA","Try a test tenant first","Check each task before using it with real customers. Features marked Preview can still change."),
         new("\uE8A5","Free, open source, and as-is","Licensed under the Microsoft Public License, with no warranty. You use it at your own risk."),
         new("\uE77B","Independent","Made by Patience0. Not affiliated with, sponsored by, or endorsed by Microsoft.")];
 
     void Welcome()
     {
-        ProductFoot.Content=$"Version {Product.Version} preview  ·  Patience0";
+        ProductFoot.Content=$"Version {Product.Version}  ·  Patience0";
         if(display.Welcomed>=WelcomeVersion)return;
         welcoming=true;
         OpenAbout();
@@ -39,7 +39,7 @@ public partial class MainWindow
     void OpenAbout()
     {
         AboutTitle.Text=welcoming?"Welcome":"About";
-        AboutVersion.Text=$"{Product.Name}   ·   version {Product.Version} preview";
+        AboutVersion.Text=$"{Product.Name}   ·   version {Product.Version}";
         AboutPoints.ItemsSource=Promises;
         AboutTerms.Visibility=LeaveApp.Visibility=welcoming?Visibility.Visible:Visibility.Collapsed;
         ShowNotices.Visibility=welcoming?Visibility.Collapsed:Visibility.Visible;
