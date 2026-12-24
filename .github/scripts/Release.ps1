@@ -2,7 +2,7 @@
 # Manual public release workflow. Use installer/Build.ps1 for unsigned testing.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Check','Build','Verify','PrepareSigning','Compile','Package','Draft')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Notes','Check','Build','Verify','PrepareSigning','Compile','Package','Draft')][string]$Action,
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version
 )
 Set-StrictMode -Version Latest
@@ -17,11 +17,11 @@ $tag="v$Version"
 function Get-ReleaseNotes {
     $props=[xml](Get-Content "$root/Directory.Build.props" -Raw)
     if($props.Project.PropertyGroup.Version -cne $Version){throw 'The version must match Directory.Build.props.'}
-    $pattern='(?ms)^## \['+[regex]::Escape($Version)+'\] - (\d{4}-\d{2}-\d{2})\r?\n(.*?)(?=^## |\z)'
+    # The version selects the notes. A date or other heading suffix is informational.
+    $pattern='(?ms)^##[ \t]+\['+[regex]::Escape($Version)+'\](?:[ \t]+-[ \t]+[^\r\n]*)?[ \t]*\r?\n(.*?)(?=^##[ \t]+|\z)'
     $sections=[regex]::Matches((Get-Content "$root/CHANGELOG.md" -Raw),$pattern)
-    if($sections.Count -ne 1 -or !$sections[0].Groups[2].Value.Trim()){throw 'Expected one dated, nonempty changelog section.'}
-    [void][datetime]::ParseExact($sections[0].Groups[1].Value,'yyyy-MM-dd',[cultureinfo]::InvariantCulture)
-    $sections[0].Groups[2].Value.Trim()
+    if($sections.Count -ne 1 -or !$sections[0].Groups[1].Value.Trim()){throw "Expected one nonempty ## [$Version] section in CHANGELOG.md."}
+    $sections[0].Groups[1].Value.Trim()
 }
 
 function Read-GitHub($route,$query){
@@ -49,6 +49,7 @@ function Assert-SignedBuild {
 }
 $notes=Get-ReleaseNotes
 switch ($Action) {
+    'Notes' { $notes }
     'Check' { Assert-ReleaseTarget }
     'Build' { New-Candidate $outputDir $Version }
     'Verify' { Assert-Candidate $outputDir $Version }

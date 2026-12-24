@@ -27,6 +27,11 @@ jobs:
       - name: Check content for secrets and unpublished files
         shell: pwsh
         run: ./.github/scripts/Test-PublicContent.ps1 -Path .
+      - name: Validate release notes from the checked-in changelog
+        shell: pwsh
+        run: |
+          $version = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version
+          $null = ./.github/scripts/Release.ps1 Notes $version
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "10.0.x"

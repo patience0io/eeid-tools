@@ -15,7 +15,7 @@ The version is in one place, `<Version>` in `Directory.Build.props`. The app, it
 
 ## Before each release
 
-- [ ] `<Version>` is set, and `CHANGELOG.md` has a section with the same version and a date
+- [ ] `CHANGELOG.md` has exactly one nonempty section for `<Version>`. Use `## [1.0.0] - 2026-12-24` or simply `## [1.0.0]`. CI and Release check the same notes. Dates are optional.
 - [ ] `.\tests\Run-Checks.ps1` passes
 - [ ] `.\.github\scripts\Test-PublicContent.ps1 -Path .` finds nothing
 - [ ] Features that changed were tried on a test tenant
@@ -30,7 +30,7 @@ Until a signed release is published, use the [source instructions](../README.md#
 
 Only a manual dispatch of [Release](../.github/workflows/release.yml) from the public repository's main branch can create a draft. Merging a PR runs CI and cannot trigger signing. A maintainer must configure a protected GitHub environment called `release` with a main-only branch policy, an approval requirement and an Azure federated identity scoped to that environment.
 
-1. Verify the main commit and its successful CI run. Choose **Actions → Release → Run workflow**, select main and enter the exact version without a leading v. Unreleased changelog sections, duplicate tags or drafts, and a changed main commit stop the process.
+1. Verify the main commit and its successful CI run. Choose **Actions → Release → Run workflow**, select main and enter the exact version without a leading v. Missing, empty or duplicate notes, existing tags or drafts, and a changed main commit stop the process.
 2. Review the commit and build results before approving the signing job. The build checks the Windows x64 runtime files against the selected runtime packs, records a manifest and runs the isolated installer tests. The protected job verifies the transferred artifact and prepares the Inno uninstaller.
 3. Azure Artifact Signing signs the app EXE, DLL and uninstaller. Inno embeds that uninstaller into Setup, then Azure signs Setup. The job checks the publisher and timestamps, verifies portable startup and attests both final downloads. The draft includes both files and `SHA256SUMS.txt`.
 4. Complete the checks below. Publish the draft manually after verification. Versions starting with `0.` are prereleases. If anything fails, leave the draft unpublished and investigate before retrying.
