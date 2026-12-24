@@ -37,7 +37,7 @@ Get them here: [Tools for Entra External ID](https://github.com/patience0io/eeid
 We last checked these in December 2026. Microsoft adds features often, so check its [feature list](https://learn.microsoft.com/en-us/entra/external-id/customers/concept-supported-features-customers) too. The tools can't lift Microsoft's limits. For example, customers who sign in with Google still can't use passkeys. Moving customers to a password usually gives them a new account, so test it first.
 <!-- End of the shared section. -->
 
-> **0.9 is a public preview.** Automated checks run against simulated tenants. Try each task on a test tenant before you use it on real customers. See [what is and isn't tested](#what-is-and-isnt-tested).
+> Try each task on a test tenant before you use it on real customers. Automated checks run against simulated tenants. See [what is and isn't tested](#what-is-and-isnt-tested).
 
 ## What do you want to do?
 
@@ -88,9 +88,16 @@ The tenants and people in these pictures are made up.
 
 ## Get started
 
-You need Windows 10 or 11 (x64), the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), and an external tenant or permission to create one.
+You need Windows 10 or 11 (x64) and an external tenant or permission to create one. PowerShell tasks need PowerShell 7.4 or later.
 
-1. Build and start the app from a copy of this repository:
+1. Choose how to run the app. Starting with 1.0.0, the [Windows installer and portable ZIP](docs/installation.md) both include .NET. Check [Releases](https://github.com/patience0io/eeid-tools/releases) for signed downloads.
+
+   | Option | What to do |
+   | --- | --- |
+   | **Setup EXE** | Install for yourself or all users, then open **Tools for Entra External ID** from Start. |
+   | **Portable ZIP** | Extract the entire archive to a new folder and run `EeidTools.exe`. |
+
+   To run from source, install the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) and run this from the repository folder.
 
    ```powershell
    dotnet run --project src -c Release

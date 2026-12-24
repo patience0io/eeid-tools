@@ -31,23 +31,27 @@ Until a signed release is published, use the [source instructions](../README.md#
 Only a manual dispatch of [Release](../.github/workflows/release.yml) from the public repository's main branch can create a draft. Merging a PR runs CI and cannot trigger signing. A maintainer must configure a protected GitHub environment called `release` with a main-only branch policy, an approval requirement and an Azure federated identity scoped to that environment.
 
 1. Verify the main commit and its successful CI run. Choose **Actions → Release → Run workflow**, select main and enter the exact version without a leading v. Unreleased changelog sections, duplicate tags or drafts, and a changed main commit stop the process.
-2. Review the commit and build results before approving the signing job. The build runs the content scan and [full checks](development.md), then publishes a Windows x64 candidate. The signing job checks the file inventory, hashes, version and Microsoft signatures before using Azure Artifact Signing.
-3. Verify the draft ZIP, checksum and provenance. Test the app on clean Windows x64 with the .NET 10 Desktop Runtime. Test PowerShell tasks with PowerShell 7.4 or later and a lab tenant. Review the notes, tag target and preview flag.
-4. Publish the draft manually after verification. Versions starting with `0.` are prereleases. If anything fails, leave the draft unpublished and investigate the run before retrying.
+2. Review the commit and build results before approving the signing job. The build checks the Windows x64 runtime files against the selected runtime packs, records a manifest and runs the isolated installer tests. The protected job verifies the transferred artifact and prepares the Inno uninstaller.
+3. Azure Artifact Signing signs the app EXE, DLL and uninstaller. Inno embeds that uninstaller into Setup, then Azure signs Setup. The job checks the publisher and timestamps, verifies portable startup and attests both final downloads. The draft includes both files and `SHA256SUMS.txt`.
+4. Complete the checks below. Publish the draft manually after verification. Versions starting with `0.` are prereleases. If anything fails, leave the draft unpublished and investigate before retrying.
 
 ## Verify a download
 
-For example, download `EeidTools-0.9.0-win-x64.zip` and `SHA256SUMS.txt` into an empty directory. Adjust the version as needed.
+Download the desired asset and `SHA256SUMS.txt` into an empty folder. Adjust the filename for your version. Use GitHub CLI to verify provenance.
 
 ```powershell
-$zip = 'EeidTools-0.9.0-win-x64.zip'
-$hash = (Get-FileHash $zip -Algorithm SHA256).Hash
-if ((Get-Content SHA256SUMS.txt -Raw).Trim() -ne "$hash  $zip") { throw 'Checksum mismatch' }
-gh attestation verify $zip --repo patience0io/eeid-tools --signer-workflow patience0io/eeid-tools/.github/workflows/release.yml
+$file = 'EeidTools-1.0.0-Setup.exe'  # or EeidTools-1.0.0-Portable.zip
+$hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash
+if ("$hash  $file" -notin (Get-Content SHA256SUMS.txt)) { throw 'Checksum mismatch' }
+gh attestation verify $file --repo patience0io/eeid-tools --signer-workflow patience0io/eeid-tools/.github/workflows/release.yml
 if ($LASTEXITCODE) { throw 'Provenance check failed' }
-Expand-Archive -LiteralPath $zip -DestinationPath .\app
-Get-ChildItem .\app -File | Where-Object Extension -In '.exe','.dll' |
-    Get-AuthenticodeSignature | Select-Object Path, Status, SignerCertificate, TimeStamperCertificate
 ```
 
-Check that every signature is valid. Expect timestamped Patience0 signatures on `EeidTools.exe` and `EeidTools.dll`. The two Microsoft libraries retain their original signatures. Embedded templates are part of the signed application. Tenant-specific PowerShell files saved later are unsigned. Review each generated file before running it.
+Check **Properties → Digital Signatures** on Setup and the extracted `EeidTools.exe` and `EeidTools.dll`. Expect valid timestamped Patience0 signatures. Microsoft libraries retain their original signatures. Embedded templates are part of the signed application. Tenant-specific PowerShell files saved later are unsigned. Review each generated file before running it.
+
+## Before publishing the draft
+
+- Verify both assets against the checksums and provenance. Add `--source-digest <approved-public-commit>` to each attestation check. Confirm the draft targets that exact SHA.
+- On clean Windows 10 and 11 x64 machines without shared .NET, test portable extraction, setup for each scope and silent deployment. Verify the installed uninstaller's signature, shortcuts, Installed Apps entry, repair and uninstall. Test with another administrator's credentials and with an active PowerShell tab.
+- Test an upgrade with two real signed versions when available. Check retained versions, downgrade refusal and preservation of saved profiles and scripts. See [installation](installation.md).
+- Test PowerShell 7.4 or later and a lab tenant. Confirm all features have been tested or explicitly marked Preview before declaring 1.0. Review the actual bundled runtime version and notices when rebuilding for servicing updates.

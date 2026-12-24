@@ -1,22 +1,18 @@
 #Requires -Version 7.4
-# Independent stages for the manual public release workflow. Build and Verify work offline.
+# Manual public release workflow. Use installer/Build.ps1 for unsigned testing.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Check','Build','Verify','Package','Draft')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Check','Build','Verify','PrepareSigning','Compile','Package','Draft')][string]$Action,
     [Parameter(Mandatory)][ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference='Stop'
 $repo='patience0io/eeid-tools'
-$root=(Resolve-Path "$PSScriptRoot/../..").ProviderPath
-$bundle="$root/out/candidate"
-$app="$bundle/EeidTools"
-$asset="EeidTools-$Version-win-x64.zip"
+. "$PSScriptRoot/../../installer/Payload.ps1"
+$outputDir=Join-Path $root 'out'
+$setup="EeidTools-$Version-Setup.exe"
+$zip="EeidTools-$Version-Portable.zip"
 $tag="v$Version"
-$firstParty=@('EeidTools.dll','EeidTools.exe')
-$vendor=@('Microsoft.Identity.Client.dll','Microsoft.IdentityModel.Abstractions.dll')
-$notices=@('LICENSE','NOTICE.md','TRADEMARKS.md','THIRD-PARTY-NOTICES.md')
-$expected=$firstParty+$vendor+$notices+@('EeidTools.deps.json','EeidTools.runtimeconfig.json')
 
 function Get-ReleaseNotes {
     $props=[xml](Get-Content "$root/Directory.Build.props" -Raw)
@@ -43,66 +39,43 @@ function Assert-ReleaseTarget {
     if($tag -in @(Read-GitHub 'tags?per_page=100' '.[].name') -or
        $tag -in @(Read-GitHub 'releases?per_page=100' '.[].tag_name')){throw 'This tag, draft or release already exists.'}
 }
-function Get-Manifest {
-    $files=@(Get-ChildItem -LiteralPath $app -Force)
-    if(@($files | Where-Object {$_.PSIsContainer -or $_.LinkType -or !$_.Length}).Count -or
-       (Compare-Object $expected $files.Name -CaseSensitive)){throw 'Unexpected package contents.'}
-    foreach($name in $vendor){
-        $sig=Get-AuthenticodeSignature -LiteralPath "$app/$name"
-        if($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)'){
-            throw "Invalid vendor signature on $name."
-        }
-    }
-    if([Diagnostics.FileVersionInfo]::GetVersionInfo("$app/EeidTools.dll").ProductVersion -cne $Version){
-        throw 'Published version mismatch.'
-    }
-    $hashes=[ordered]@{}
-    foreach($name in $expected){$hashes[$name]=(Get-FileHash -LiteralPath "$app/$name" -Algorithm SHA256).Hash}
-    $hashes
-}
-function Assert-Candidate([switch]$Signed){
-    $hashes=Get-Manifest
-    $record=Get-Content -LiteralPath "$bundle/manifest.json" -Raw | ConvertFrom-Json -AsHashtable
-    if($record.version -cne $Version -or $record.commit -cne $env:GITHUB_SHA -or
-       (Compare-Object $expected @($record.files.Keys) -CaseSensitive)){throw 'Manifest is for a different build.'}
-    foreach($name in $expected){
-        if($Signed -and $firstParty -contains $name){
-            $sig=Get-AuthenticodeSignature -LiteralPath "$app/$name"
-            $publisher=if($env:ARTIFACT_SIGNING_PUBLISHER){$env:ARTIFACT_SIGNING_PUBLISHER}else{'Patience0 LLC'}
-            if($sig.Status -ne 'Valid' -or !$sig.TimeStamperCertificate -or
-               $sig.SignerCertificate.GetNameInfo('SimpleName',$false) -cne $publisher){
-                throw "Missing or invalid signature, publisher or timestamp on $name."
-            }
-        }elseif($hashes[$name] -cne $record.files[$name]){throw "Unexpected change to $name."}
+function Assert-SignedBuild {
+    Assert-Candidate $outputDir $Version -Signed
+    Assert-Signature "$outputDir/uninstaller/uninstall.exe"
+    Assert-Signature "$outputDir/$setup"
+    if ([Diagnostics.FileVersionInfo]::GetVersionInfo("$outputDir/$setup").FileVersion.Trim() -cne "$Version.0") {
+        throw 'Installer version mismatch.'
     }
 }
 $notes=Get-ReleaseNotes
-switch($Action){
+switch ($Action) {
     'Check' { Assert-ReleaseTarget }
-    'Build' {
-        if(Test-Path $bundle){throw 'Build in a clean checkout.'}
-        dotnet publish "$root/src/EeidTools.csproj" -c Release -r win-x64 --self-contained false -p:DebugType=embedded -o $app
-        if($LASTEXITCODE){throw 'Publish failed.'}
-        foreach($file in $notices){Copy-Item -LiteralPath "$root/$file" -Destination $app}
-        @{version=$Version;commit=$env:GITHUB_SHA;files=(Get-Manifest)} |
-            ConvertTo-Json | Set-Content "$bundle/manifest.json" -Encoding utf8NoBOM
+    'Build' { New-Candidate $outputDir $Version }
+    'Verify' { Assert-Candidate $outputDir $Version }
+    'PrepareSigning' {
+        Assert-Candidate $outputDir $Version
+        & "$root/installer/Compile.ps1" -Output $outputDir -Mode PrepareSigning
     }
-    'Verify' { Assert-Candidate }
+    'Compile' {
+        Assert-Candidate $outputDir $Version -Signed
+        Assert-Signature "$outputDir/uninstaller/uninstall.exe"
+        & "$root/installer/Compile.ps1" -Output $outputDir -Mode Signed
+    }
     'Package' {
-        Assert-Candidate -Signed
-        [IO.Compression.ZipFile]::CreateFromDirectory($app,"$root/out/$asset")
-        $checksum=(Get-FileHash "$root/out/$asset" -Algorithm SHA256).Hash.ToLowerInvariant()
-        "$checksum  $asset" | Set-Content "$root/out/SHA256SUMS.txt" -Encoding ascii
-        $notes | Set-Content "$root/out/notes.md" -Encoding utf8NoBOM
+        Assert-SignedBuild
+        New-Downloads $outputDir $Version
+        $notes | Set-Content "$outputDir/notes.md" -Encoding utf8NoBOM
     }
     'Draft' {
         Assert-ReleaseTarget
-        Assert-Candidate -Signed
-        $checksum=(Get-FileHash "$root/out/$asset" -Algorithm SHA256).Hash.ToLowerInvariant()
-        if((Get-Content "$root/out/SHA256SUMS.txt" -Raw).Trim() -cne "$checksum  $asset"){throw 'ZIP checksum changed.'}
+        Assert-SignedBuild
+        $hashes = "$outputDir/SHA256SUMS.txt"
+        if (Compare-Object @(Get-Checksums $outputDir $Version) @(Get-Content $hashes) -CaseSensitive) {
+            throw 'Download checksum changed.'
+        }
         $flags=@('--draft')
-        if($Version.StartsWith('0.')){$flags+='--prerelease'}
-        gh release create $tag "$root/out/$asset" "$root/out/SHA256SUMS.txt" --repo "github.com/$repo" @flags --target $env:GITHUB_SHA --title "Tools for Entra External ID $Version" --notes-file "$root/out/notes.md"
-        if($LASTEXITCODE){throw 'Draft creation failed. Inspect existing drafts before retrying.'}
+        if ($Version.StartsWith('0.')) { $flags+='--prerelease' }
+        gh release create $tag "$outputDir/$setup" "$outputDir/$zip" $hashes --repo "github.com/$repo" @flags --target $env:GITHUB_SHA --title "Tools for Entra External ID $Version" --notes-file "$outputDir/notes.md"
+        if ($LASTEXITCODE) { throw 'Draft creation failed. Inspect existing drafts before retrying.' }
     }
 }
