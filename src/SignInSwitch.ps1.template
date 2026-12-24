@@ -1,0 +1,42 @@
+# Changes whether customers can sign in. Administrators, guests, work accounts and synced accounts are refused.
+$base='https://graph.microsoft.com/v1.0'
+# The session reports every error the same way, so say here what happened.
+function Stop-Run([string]$why){Write-Warning $why;throw $why}
+function Get-Review([guid]$id){
+    $u=Read-Directory ('users/'+$id+'?$select=id,displayName,userType,identities,onPremisesSyncEnabled,accountEnabled')
+    if($u.id -ne $id -or $u.accountEnabled -isnot [bool]){throw 'Unreadable account'}
+    if($u.onPremisesSyncEnabled){throw 'Synced from on-premises'}
+    $login=@($u.identities|Where-Object {$_.signInType -in 'emailAddress','userName' -or ($_.signInType -eq 'federated' -and $_.issuer -notin 'ExternalAzureAD','MicrosoftAccount')})
+    if($u.userType -ne 'Member' -or !$login.Count){throw 'Not a customer'}
+    foreach($m in @(Read-AllPages ('users/'+$id+'/transitiveMemberOf?$select=id,isAssignableToRole'))){
+        if($m.'@odata.type' -eq '#microsoft.graph.directoryRole' -or $m.isAssignableToRole){throw 'Has an administrator role'}
+    }
+    [pscustomobject]@{Id=$id;Name=$u.displayName;Now=if($u.accountEnabled){'On'}else{'Off'};Action=if($u.accountEnabled -eq $turnOn){'Skip'}else{"Turn $word"}}
+}
+$plan=@(foreach($id in $ids){
+    try{Get-Review $id}
+    catch{[pscustomobject]@{Id=$id;Name=$_.Exception.Message;Now='';Action='Blocked'}}
+})
+$plan|Format-Table Id,Name,Now,Action -AutoSize|Out-Host
+$changes=@($plan|Where-Object Action -eq "Turn $word")
+if($plan.Action -contains 'Blocked'){Write-Warning 'Remove the blocked people from the list. Nothing was changed.';return}
+if(!$Apply -or !$changes.Count){Write-Host "Preview | $($changes.Count) changes";return}
+if(!$turnOn){Write-Host 'Apps can keep working until the current sign-in ends, usually within an hour.'}
+if((Read-Host "Type external tenant $($tenant.Domain)") -ne $tenant.Domain){return}
+$phrase="$word $($changes.Count)"
+if((Read-Host "Type $phrase") -cne $phrase){return}
+foreach($item in $changes){
+    $fresh=Get-VerifiedTenant
+    if($tenant.Domain -ne $fresh.Domain -or $tenant.Name -ne $fresh.Name){Stop-Run 'The tenant changed. Nothing more was sent.'}
+    # Read again, so a new role or a change by someone else stops the run.
+    try{$current=Get-Review $item.Id}catch{Stop-Run "Stopped at $($item.Id): $($_.Exception.Message). Nothing more was sent."}
+    if(($item|ConvertTo-Json -Compress) -cne ($current|ConvertTo-Json -Compress)){Stop-Run "This account changed after the preview: $($item.Id). Nothing more was sent."}
+    $result=Invoke-MgGraphRequest -Method PATCH -Uri "$base/users/$($item.Id)" -Body (@{accountEnabled=$turnOn}|ConvertTo-Json) -ContentType 'application/json' -OutputType HttpResponseMessage -SkipHttpErrorCheck
+    try{if([int]$result.StatusCode -ne 204){Stop-Run "Stopped at $($item.Id) (HTTP $([int]$result.StatusCode)). Check this account in Entra, then run the preview again."}}
+    finally{$result.Dispose()}
+    try{$null=Read-Settled {
+        $seen=Read-Directory ('users/'+$item.Id+'?$select=id,accountEnabled')
+        if($seen.id -eq $item.Id -and $seen.accountEnabled -is [bool] -and $seen.accountEnabled -eq $turnOn){$seen}
+    } 'Not visible'}catch{Stop-Run "The change to $($item.Id) isn't visible yet. Run the preview again in a minute."}
+    [pscustomobject]@{Id=$item.Id;SignIn=$word;Status='Verified'}
+}

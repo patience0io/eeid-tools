@@ -1,0 +1,64 @@
+function Read-LivePlan {
+    $script:baseline=Get-SnapshotJson
+    Get-SnapshotPlan $script:baseline
+}
+
+function Send-ConfigChange($Row) {
+    $op=$script:operations[$Row.Index]
+    $argsMap=@{Method=$op.Method; Uri="https://graph.microsoft.com/v1.0/"+$op.Path; OutputType='HttpResponseMessage'; SkipHttpErrorCheck=$true}
+    if ($op.Path -eq $brandPath) { $argsMap.Headers=@{'Accept-Language'='0'} }
+    $temp=$null
+    try {
+        if ($op.Method -eq 'PUT') {
+            $temp=[IO.Path]::GetTempFileName()
+            [IO.File]::WriteAllBytes($temp,[Convert]::FromBase64String($op.Payload))
+            $argsMap.InputFilePath=$temp
+            $argsMap.ContentType=$op.MediaType
+        } else {
+            $argsMap.Body=$op.Payload
+            $argsMap.ContentType='application/json'
+        }
+        $response=Invoke-MgGraphRequest @argsMap
+        try {
+            $expected=if ($op.Method -eq 'POST' -and $op.Action -ne 'Add attribute') { 201 } else { 204 }
+            if ([int]$response.StatusCode -ne $expected) { throw 'Unconfirmed configuration write.' }
+        } finally { $response.Dispose() }
+    } finally { if ($temp) { [IO.File]::Delete($temp) } }
+}
+
+$plan = @(Read-LivePlan)
+$changes = @($plan | Where-Object Action -in 'Update','Create basic','Upload','Create locale','Create flow','Add attribute')
+if ($BackupPath) {
+    $backup = $script:baseline
+    $outPath=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BackupPath)
+    $outStream=[IO.File]::Open($outPath,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+    try {
+        $bytes=[Text.Encoding]::UTF8.GetBytes($backup)
+        $outStream.Write($bytes,0,$bytes.Length)
+    } finally { $outStream.Dispose() }
+}
+if ($Apply -and $changes.Count) {
+    $plan | Format-List Area,Setting,Before,After,Action | Out-Host
+    Write-Host "Destination | $($tenant.Name) | $TenantId | $($changes.Count) changes. New flows have no apps yet."
+    $confirmed = (Read-Host "Type $($tenant.Domain) to import") -eq $tenant.Domain
+    if ($confirmed -and $changes.Area -contains 'authentication') {
+        $confirmed = (Read-Host 'Type EMAIL POLICY to confirm tenant-wide email policy changes') -ceq 'EMAIL POLICY'
+    }
+    if ($confirmed) {
+        $fresh = Get-VerifiedTenant
+        if ($fresh.Domain -ne $tenant.Domain -or $fresh.Name -ne $tenant.Name) { throw 'Tenant changed.' }
+        $again = @(Read-LivePlan)
+        if (![string]::Equals((ConvertTo-Json -InputObject $plan -Depth 8 -Compress),
+            (ConvertTo-Json -InputObject $again -Depth 8 -Compress),[StringComparison]::Ordinal)) { throw 'Destination changed.' }
+        foreach ($row in $changes) { $row.Result = 'Not run' }
+        foreach ($row in $changes) {
+            try { Send-ConfigChange $row; $row.Result = 'Applied' }
+            catch {
+                $row.Result='Unknown'
+                Write-Warning 'Stopped. Verify the destination and compare again before retrying.'
+                break
+            }
+        }
+    } else { Write-Warning 'Confirmation did not match. No changes applied.' }
+}
+$plan

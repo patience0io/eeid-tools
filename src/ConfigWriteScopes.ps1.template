@@ -1,0 +1,5 @@
+if ($Apply) {
+    if ($Areas -contains 'branding') { $scopes += 'OrganizationalBranding.ReadWrite.All' }
+    if ($Areas -contains 'flows') { $scopes += 'EventListener.ReadWrite.All' }
+    if ($Areas -contains 'authentication') { $scopes += 'Policy.ReadWrite.AuthenticationMethod' }
+}

@@ -1,0 +1,18 @@
+function Read-AllPages([string]$Path, [switch]$ExtensionSchema, [switch]$PreviewProviders) {
+    $graphRoot = if ($PreviewProviders) { 'https://graph.microsoft.com/beta/' } else { 'https://graph.microsoft.com/v1.0/' }
+    $endpoint = $graphRoot + $Path.Split('?')[0] + '?'
+    $visited = [Collections.Generic.HashSet[string]]::new()
+    while ($visited.Add($Path)) {
+        $page = Read-Directory $Path -PreviewProviders:$PreviewProviders
+        if ($page.value -isnot [array]) { throw 'Incomplete page.' }
+        foreach ($entry in $page.value) {
+            if (!$ExtensionSchema -and (!$entry.id -or [guid]$entry.id -eq [guid]::Empty)) { throw 'Invalid directory ID.' }
+            $entry
+        }
+        if (!$page.PSObject.Properties['@odata.nextLink']) { return }
+        $link = $page.'@odata.nextLink'
+        if (!$link.StartsWith($endpoint,[StringComparison]::Ordinal)) { throw 'Unexpected page link.' }
+        $Path = $link.Substring($graphRoot.Length)
+    }
+    throw 'Repeated page.'
+}

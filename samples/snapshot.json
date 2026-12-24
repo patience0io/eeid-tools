@@ -1,0 +1,134 @@
+{
+  "version": 2,
+  "tenantId": "11111111-1111-1111-1111-111111111111",
+  "tenantName": "Contoso External · Example",
+  "capturedUtc": "2026-01-05T15:30:00Z",
+  "graphVersion": "v1.0",
+  "branding": {
+    "default": {
+      "backgroundColor": "#112233",
+      "signInPageText": "Test tenant",
+      "bannerLogoRelativeUrl": "images/brand",
+      "customCSSRelativeUrl": "css/style",
+      "customTermsOfUseUrl": "https://example.org/terms",
+      "loginPageLayoutConfiguration": {
+        "isHeaderShown": true,
+        "layoutTemplateType": "default"
+      },
+      "id": "0"
+    },
+    "localizations": [
+      {
+        "id": "fr-FR",
+        "signInPageText": "Bienvenue",
+        "headerLogoRelativeUrl": "logo"
+      }
+    ],
+    "assets": [
+      {
+        "locale": "fr-FR",
+        "field": "headerLogo",
+        "contentType": "image/png",
+        "size": 68,
+        "sha256": "EDCFE47520625156DD205BBC420F9E53E6FC85F34938316EA78BA16745733444",
+        "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR5kAAAAASUVORK5CYII="
+      },
+      {
+        "locale": "0",
+        "field": "bannerLogo",
+        "contentType": "image/png",
+        "size": 68,
+        "sha256": "EDCFE47520625156DD205BBC420F9E53E6FC85F34938316EA78BA16745733444",
+        "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR5kAAAAASUVORK5CYII="
+      },
+      {
+        "locale": "0",
+        "field": "customCSS",
+        "contentType": "text/css",
+        "size": 21,
+        "sha256": "9355BA2A91ECE01FAE54DA8FA78E62DAADA8F568320FB68E391CBE7FB4BC0B01",
+        "base64": "Ym9keSB7IGNvbG9yOiBuYXZ5OyB9"
+      }
+    ]
+  },
+  "flows": [
+    {
+      "@odata.type": "#microsoft.graph.externalUsersSelfServiceSignUpEventsFlow",
+      "id": "55555555-5555-5555-5555-555555555555",
+      "displayName": "Customers",
+      "onInteractiveAuthFlowStart": {
+        "isSignUpAllowed": true
+      },
+      "conditions": {
+        "applications": {
+          "includeApplications": [
+            {
+              "appId": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+            }
+          ]
+        }
+      },
+      "onAuthenticationMethodLoadStart": {
+        "identityProviders": [
+          {
+            "id": "EmailPassword-OAUTH"
+          }
+        ]
+      },
+      "onAttributeCollection": {
+        "attributeCollectionPage": {
+          "views": [
+            {
+              "title": "Sign up",
+              "inputs": [
+                {
+                  "attribute": "email",
+                  "label": "Email address",
+                  "required": true,
+                  "inputType": "text",
+                  "hidden": false,
+                  "editable": true,
+                  "writeToDirectory": true
+                },
+                {
+                  "attribute": "givenName",
+                  "label": "First name",
+                  "required": false,
+                  "inputType": "text",
+                  "hidden": false,
+                  "editable": true,
+                  "writeToDirectory": true
+                }
+              ]
+            }
+          ]
+        },
+        "attributes": [
+          {
+            "id": "email",
+            "userFlowAttributeType": "builtIn",
+            "dataType": "string",
+            "displayName": "Email Address"
+          },
+          {
+            "id": "givenName",
+            "userFlowAttributeType": "builtIn",
+            "dataType": "string",
+            "displayName": "Given Name"
+          }
+        ]
+      },
+      "description": "Customer portal sign-up"
+    }
+  ],
+  "authentication": {
+    "state": "disabled",
+    "allowExternalIdToUseEmailOtp": "default",
+    "includeTargets": [
+      {
+        "targetType": "group",
+        "id": "all_users"
+      }
+    ]
+  }
+}

@@ -1,0 +1,4 @@
+if ($row.Action -eq 'Add') {
+    $body = @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$($row.UserId)" }
+    $response = Invoke-MgGraphRequest -Method POST -Uri ($base + '/$ref') -Body ($body | ConvertTo-Json -Compress) -ContentType 'application/json' -OutputType HttpResponseMessage -SkipHttpErrorCheck
+}

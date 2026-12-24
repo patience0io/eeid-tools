@@ -1,0 +1,4 @@
+Email,Display Name,Employee ID,Department,City,MembershipTier
+alex@example.org,Alex Rivera,0007,Operations,Boston,2
+maya@example.org,Maya Chen,0014,,Seattle,3
+jean@example.org,,,Support,,1

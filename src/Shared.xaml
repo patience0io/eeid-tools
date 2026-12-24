@@ -1,0 +1,49 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:local="clr-namespace:Eeid">
+ <!-- Shared by the main window and the messages that open without it. -->
+ <!-- The badge in the app icon. App.ico is the same drawing. -->
+ <Geometry x:Key="Mark">F0 M24,0 H120 A24,24 0 0 1 144,24 V152 A24,24 0 0 1 120,176 H24 A24,24 0 0 1 0,152 V24 A24,24 0 0 1 24,0 Z M56,16 H88 A6,6 0 0 1 88,28 H56 A6,6 0 0 1 56,16 Z M72,48 A28,28 0 1 1 72,104 A28,28 0 1 1 72,48 Z M22,162 A50,50 0 0 1 122,162 Z</Geometry>
+ <!-- The app draws its own backgrounds. These keep lists, menus and tooltips readable on them when Windows uses a contrast theme. -->
+ <SolidColorBrush x:Key="{x:Static SystemColors.WindowTextBrushKey}" Color="#162F42"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.ControlTextBrushKey}" Color="#162F42"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.WindowBrushKey}" Color="#FFFFFF"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.ControlBrushKey}" Color="#F0F4F7"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="#126C69"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.HighlightTextBrushKey}" Color="#FFFFFF"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="#DCEBEA"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightTextBrushKey}" Color="#162F42"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.GrayTextBrushKey}" Color="#5B7083"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.InfoBrushKey}" Color="#FFFFFF"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.InfoTextBrushKey}" Color="#162F42"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.MenuBrushKey}" Color="#FFFFFF"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.MenuTextBrushKey}" Color="#162F42"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.ControlLightBrushKey}" Color="#E1EAF0"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.ControlLightLightBrushKey}" Color="#FFFFFF"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.ControlDarkBrushKey}" Color="#7A93A5"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.ControlDarkDarkBrushKey}" Color="#52677C"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.ActiveBorderBrushKey}" Color="#7A93A5"/>
+ <SolidColorBrush x:Key="{x:Static SystemColors.HotTrackBrushKey}" Color="#126C69"/>
+ <Style TargetType="Button">
+  <Setter Property="Background" Value="#126C69"/><Setter Property="Foreground" Value="White"/>
+  <Setter Property="Padding" Value="16,9"/><Setter Property="Cursor" Value="Hand"/>
+  <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="VerticalAlignment" Value="Center"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+   <Border Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}" x:Name="Box">
+    <Grid>
+     <ContentPresenter HorizontalAlignment="Center"/>
+     <Ellipse x:Name="Dot" Width="8" Height="8" Fill="#C77700" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-3,-9,0" Visibility="Collapsed"/>
+    </Grid>
+   </Border>
+   <ControlTemplate.Triggers>
+    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Box" Property="Opacity" Value=".82"/></Trigger>
+    <MultiTrigger>
+     <MultiTrigger.Conditions><Condition Property="local:AccessPrompt.Access" Value="Missing"/><Condition Property="local:AccessPrompt.Tagged" Value="False"/></MultiTrigger.Conditions>
+     <Setter TargetName="Dot" Property="Visibility" Value="Visible"/>
+    </MultiTrigger>
+    <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Box" Property="Opacity" Value=".5"/></Trigger>
+   </ControlTemplate.Triggers>
+  </ControlTemplate></Setter.Value></Setter>
+ </Style>
+ <Style x:Key="Quiet" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+  <Setter Property="Background" Value="#E6EFF4"/><Setter Property="Foreground" Value="#21465D"/>
+ </Style>
+</ResourceDictionary>

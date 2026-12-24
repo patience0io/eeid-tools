@@ -1,0 +1,135 @@
+function Get-ActionRow($User, $Number, $Members, $Conditions) {
+    $id = [guid]$User.id
+    if ($id -eq [guid]::Empty) { throw 'Missing user ID.' }
+    $present = $Members.Contains($id)
+    $action = if ($present) { 'Keep' } else { 'Add' }
+    $detail = if ($present) { 'Direct member' } else { 'Not a direct member' }
+    if ($config.Mode -eq 'RemoveMembers') {
+        $action = if ($present) { 'Remove' } else { 'Absent' }
+    } elseif ($config.Mode -eq 'Reconcile') {
+        switch(Test-SmartRule $User $Conditions $config.Any){
+            'Unknown' { $action='Unknown'; $detail='Missing value • preserved' }
+            'Match' { $detail='Matches rule' }
+            'Outside' { $action=if($present -and $config.Prune){'Remove'}else{'Skip'}; $detail='Outside rule' }
+        }
+    }
+    [pscustomobject]@{ TenantId=$TenantId; GroupId=$groupId; GroupName=$group.displayName; Record=$Number; UserId=$id
+        DisplayName=$User.displayName; Action=$action; Detail=$detail; Status='Preview' }
+}
+
+function Get-GroupPlan([guid]$groupId,$users) {
+    $group = Read-Directory ('groups/' + $groupId + '?$select=id,displayName,securityEnabled,mailEnabled,groupTypes,onPremisesSyncEnabled,isAssignableToRole')
+    if ($group.id -ne "$groupId" -or !$group.displayName -or $group.securityEnabled -ne $true -or
+        $group.mailEnabled -ne $false -or $group.groupTypes -isnot [array] -or $group.groupTypes.Count -or
+        !$group.PSObject.Properties['onPremisesSyncEnabled'] -or $null -ne $group.onPremisesSyncEnabled -or
+        !$group.PSObject.Properties['isAssignableToRole'] -or $group.isAssignableToRole) { throw 'Unsupported group.' }
+    $members = [Collections.Generic.HashSet[guid]]::new()
+    $people = [Collections.Generic.HashSet[guid]]::new()
+    foreach ($member in Read-AllPages ('groups/' + $groupId + '/members?$select=id')) {
+        if (!$members.Add([guid]$member.id)) { throw 'Membership changed during paging.' }
+        if ($member.'@odata.type' -eq '#microsoft.graph.user') { $null = $people.Add([guid]$member.id) }
+    }
+    $conditions = if ($config.Rules) { @($config.Rules | Where-Object { [guid]$_.Id -eq $groupId })[0].Conditions } else { $config.Conditions }
+    $fields = 'id,displayName'
+    foreach($condition in $conditions){
+        if($condition.Attribute -notin $fields.Split(',')){ $fields += ',' + $condition.Attribute }
+        if(!$condition.App){continue}
+        $definitions = @(Read-AllPages "applications(appId='$($condition.App)')/extensionProperties" -ExtensionSchema)
+        $valid = @($definitions | Where-Object { $_.name -ceq $condition.Attribute -and $_.dataType -ceq $condition.Type -and
+            $_.targetObjects -contains 'User' -and !$_.isMultiValued -and !$_.isSyncedFromOnPremises })
+        if ($valid.Count -ne 1) { throw 'Check extension definition.' }
+    }
+    $rows = [Collections.Generic.List[object]]::new()
+    $seen = [Collections.Generic.HashSet[guid]]::new()
+    if ($config.Scoped) {
+        foreach ($record in $records) {
+            if ($users.ContainsKey($record.Record)) {
+                $rows.Add((Get-ActionRow $users[$record.Record] $record.Record $members $conditions))
+                continue
+            }
+            $key = $record.Fields[$columns[0]].Trim()
+            $id = if ($config.ById) { [guid]$key } else { Find-EmailIdentity $key }
+            if (!$id -or !$seen.Add($id)) { throw 'Missing or duplicate user.' }
+            $user = Read-Directory ('users/' + $id + '?$select=' + $fields)
+            if ([guid]$user.id -ne $id) { throw 'Unexpected user.' }
+            $users[$record.Record]=$user
+            $rows.Add((Get-ActionRow $user $record.Record $members $conditions))
+        }
+    } else {
+        foreach ($user in Read-AllPages ('users?$select=accountEnabled,userType,identities,' + $fields)) {
+            if (!$seen.Add([guid]$user.id)) { throw 'Repeated user.' }
+            # Only customers are added. When removing, everyone already in the group is checked.
+            if (!(Test-Eligible $user) -and !($config.Prune -and $members.Contains([guid]$user.id))) { continue }
+            $rows.Add((Get-ActionRow $user 0 $members $conditions))
+        }
+        if ($config.Prune) {
+            if (!$people.IsSubsetOf($seen)) { throw 'Some group members were missing from the user list.' }
+            if (@($rows | Where-Object Action -eq 'Remove').Count -and !@($rows | Where-Object Action -in 'Add','Keep').Count) {
+                throw 'Nobody matches the rule. Check the attribute before emptying the group.'
+            }
+        }
+    }
+    [pscustomobject]@{ Id=$groupId; Name=$group.displayName; Rows=@($rows | Sort-Object Record,UserId) }
+}
+
+function Get-Plan {
+    $users=@{}
+    $targets=[Collections.Generic.HashSet[guid]]::new()
+    foreach ($target in $config.Targets) {
+        if (!$targets.Add([guid]$target)) { throw 'Duplicate group.' }
+        Get-GroupPlan $target $users
+    }
+}
+
+# Compare what would be written. Unrelated customers and profile edits must not cancel an approved plan.
+function Get-WriteSet($Plans) {
+    ConvertTo-Json -Depth 5 -Compress -InputObject @($Plans | ForEach-Object {
+        [pscustomobject]@{ Id="$($_.Id)"; Name=$_.Name
+            Rows=@($_.Rows | Where-Object Action -in 'Add','Remove' | Select-Object GroupId,Record,UserId,Action) }
+    })
+}
+
+$plan = Get-Plan
+$changes = @($plan.Rows | Where-Object Action -in 'Add','Remove' | Sort-Object Action)
+$removeCount = @($changes | Where-Object Action -eq 'Remove').Count
+foreach ($target in $plan) { Write-Host "$($target.Name) | $($target.Id)" }
+Write-Host "Add $($changes.Count - $removeCount) | Remove $removeCount"
+if($config.Mode -eq 'Reconcile' -and $changes.Count -gt $config.Limit){
+    $plan.Rows
+    throw 'Change limit exceeded. Narrow the rule or review the limit.'
+}
+if ($Apply -and $changes.Count) {
+    $changes | Format-List GroupName,GroupId,Record,DisplayName,UserId,Action,Detail | Out-Host
+    $confirmed = (Read-Host "Type $($tenant.Domain) to apply") -eq $tenant.Domain
+    if ($confirmed -and $removeCount) {
+        $confirmed = (Read-Host "Type REMOVE $removeCount to confirm removals") -ceq "REMOVE $removeCount"
+    }
+    if ($confirmed) {
+        $fresh = Get-VerifiedTenant
+        if ($fresh.Domain -ne $tenant.Domain -or $fresh.Name -ne $tenant.Name) { throw 'Tenant changed.' }
+        $again = Get-Plan
+        if (![string]::Equals((Get-WriteSet $plan),(Get-WriteSet $again),[StringComparison]::Ordinal)) {
+            throw 'Plan changed.'
+        }
+        foreach ($row in $plan.Rows) {
+            $row.Status = if ($row.Action -in 'Add','Remove') { 'Not run' } else { 'Skipped' }
+        }
+        foreach ($row in $changes) {
+            $base = "https://graph.microsoft.com/v1.0/groups/$($row.GroupId)/members"
+            try {
+                $response = $null
+@ADD@
+@REMOVE@
+                try {
+                    if ([int]$response.StatusCode -ne 204) { throw 'Unconfirmed write.' }
+                    $row.Status = 'Completed'
+                } finally { if ($response) { $response.Dispose() } }
+            } catch {
+                $row.Status = 'Unknown'
+                Write-Warning 'Stopped. Check the group in Entra before retrying.'
+                break
+            }
+        }
+    } else { Write-Warning 'Confirmation did not match. No changes applied.' }
+}
+$plan.Rows

@@ -1,0 +1,7 @@
+function Test-LocalProvider {
+    $linked = @(Read-AllPages "identity/authenticationEventsFlows/$flowId/microsoft.graph.externalUsersSelfServiceSignUpEventsFlow/onAuthenticationMethodLoadStart/microsoft.graph.onAuthenticationMethodLoadStartExternalUsersSelfServiceSignUp/identityProviders" -ExtensionSchema |
+        Where-Object identityProviderType -in 'EmailPassword','EmailOTP')
+    if ($linked.Count -ne 1 -or !$linked[0].id -or $linked[0].identityProviderType -cne $target) { return $false }
+    $configured = @(Read-AllPages 'identity/identityProviders' -ExtensionSchema | Where-Object id -CEQ $linked[0].id)
+    return $configured.Count -eq 1 -and $configured[0].identityProviderType -ceq $target
+}

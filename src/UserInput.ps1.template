@@ -1,0 +1,58 @@
+$expectedFile = '@DIGEST@'
+# Zero-based match column followed by any provisioning columns. -1 means unused.
+$columns = @(@COLUMNS@)
+$excluded = [Collections.Generic.HashSet[int]]::new([int[]]@(@SKIP@))
+$target = '@TARGET@'
+$flowId = @FLOW@
+$providerCheck = $null
+# Parse the same immutable CSV snapshot as the desktop validator. No CSV text is executed.
+# Sharing lets the file stay open in Excel. Unsaved changes are not included.
+$source = [IO.File]::Open((Get-Item -LiteralPath $Csv).FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]'ReadWrite,Delete')
+$stream = [IO.MemoryStream]::new()
+try { $source.CopyTo($stream) } finally { $source.Dispose() }
+$stream.Position = 0
+$records = [Collections.Generic.List[object]]::new()
+try {
+    if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) -ne $expectedFile) {
+        throw 'CSV changed. Review the new file and regenerate this script.'
+    }
+    $stream.Position = 0
+    $parser = [Microsoft.VisualBasic.FileIO.TextFieldParser]::new($stream, [Text.UTF8Encoding]::new($false,$true), $false)
+    $parser.SetDelimiters(',')
+    $header = $parser.ReadFields()
+    while (!$parser.EndOfData) {
+        $fields = $parser.ReadFields()
+        if ($fields.Length -ne $header.Length) { throw 'CSV column count changed.' }
+        $number = $records.Count + 1
+        $state = if ($excluded.Contains($number)) { 'Excluded' } else { 'Unchecked' }
+        $records.Add([pscustomobject]@{ Record=$number; Fields=$fields; Status=$state; UserId=$null })
+    }
+} finally { $stream.Dispose() }
+
+function Write-Report {
+    foreach ($row in $records) {
+        [pscustomobject]@{ TenantId=$TenantId; Record=$row.Record; Status=$row.Status; UserId=$row.UserId
+            Target=$target; FlowId=$flowId; ProviderCheck=$providerCheck }
+    }
+}
+if ($ValidateOnly) { Write-Report; return }
+
+function Find-Identity([string]$Email,[string]$Issuer=$tenant.Domain) {
+    $address = $Email.Replace("'","''")
+    $domain = $Issuer.Replace("'","''")
+    $query = "identities/any(i:i/issuerAssignedId eq '$address' and i/issuer eq '$domain')"
+    $data = Read-Directory ('users?$select=id&$filter=' + [uri]::EscapeDataString($query))
+    if ($data.value -isnot [array] -or $data.value.Count -gt 1 -or $data.'@odata.nextLink') { throw 'Incomplete or ambiguous match.' }
+    if ($data.value.Count -eq 1) {
+        if (!$data.value[0].id) { throw 'Missing object ID.' }
+        return [guid]$data.value[0].id
+    }
+}
+
+function Find-EmailIdentity([string]$Email) {
+    $local = Find-Identity $Email
+    $otp = Find-Identity $Email 'mail'
+    if ($local -and $otp -and $local -ne $otp) { throw 'Ambiguous email.' }
+    if ($local) { return $local }
+    return $otp
+}

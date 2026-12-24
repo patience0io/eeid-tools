@@ -1,0 +1,400 @@
+#Requires -Version 7.4
+# EEID Tools | Run separately with Microsoft.Graph.Authentication in a fresh process.
+# Install once if missing: Install-Module -Name Microsoft.Graph.Authentication -Scope CurrentUser
+# Preview: ./EEID-Register.ps1 -TenantId <external-directory-guid>
+# Add -Guided for a read-only preview followed by optional setup changes in this session.
+# -Apply also requires typed confirmation. No secrets, group members or consent grants.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][guid]$TenantId,
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9 ._-]{0,60}$')][string]$Name='__APP_NAME__',
+    [switch]$Apply,
+    [switch]$Guided,
+    [ValidatePattern('^EEID-Registration-[0-9a-f]{32}$')][string]$ResultPipe
+)
+$ErrorActionPreference='Stop'
+if ($Guided -and $Apply) { throw 'Choose either -Guided or -Apply.' }
+$createGroup=__GROUP__
+$requested=@(__SCOPES__)
+if ($TenantId -eq [guid]::Empty -or $Name -ne $Name.Trim()) { throw 'Verify the tenant GUID and application name.' }
+function Send-SetupResult([guid]$ClientId) {
+    # Status order mirrors RegistrationConsent in the desktop client.
+    $status=[array]::IndexOf(@('New','Granted','Missing','Unknown','AdditionalGrants'),$consent)
+    if ($status -lt 0) { $status=3 }
+    # Only a desktop-launched run has a waiting pipe. Empty client = stopped or incomplete.
+    $pipe=[IO.Pipes.NamedPipeClientStream]::new('.', $ResultPipe, [IO.Pipes.PipeDirection]::Out)
+    try {
+        $pipe.Connect(2000)
+        $bytes=[byte[]]($TenantId.ToByteArray()+$ClientId.ToByteArray()+[byte]$status)
+        $pipe.Write($bytes,0,$bytes.Length)
+        $pipe.WaitForPipeDrain()
+    } catch {
+        Write-Warning 'The app is no longer waiting. If setup succeeded, connect manually with the displayed IDs.'
+    } finally { $pipe.Dispose() }
+}
+function Initialize-Graph {
+    try {
+        Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
+        Get-Command -Name Connect-MgGraph,Get-MgContext,Invoke-MgGraphRequest,Disconnect-MgGraph -ErrorAction Stop | Out-Null
+    } catch {
+        throw @'
+EEID registration requires Microsoft.Graph.Authentication. The module or a required command could not be loaded.
+In PowerShell 7.4 or later, install it for your account:
+    Install-Module -Name Microsoft.Graph.Authentication -Scope CurrentUser
+Then retry in a fresh PowerShell session. If already installed, run Import-Module Microsoft.Graph.Authentication to diagnose the load error.
+'@
+    }
+}
+$base='https://graph.microsoft.com/v1.0'
+$graphId='00000003-0000-0000-c000-000000000000'
+$groupName="$Name Operators"
+# Microsoft's PowerShell module signs in through Windows and returns to this address. The app itself uses http://localhost.
+function Get-WindowsAddress([guid]$client) { "ms-appx-web://Microsoft.AAD.BrokerPlugin/$client" }
+function Read-Directory {
+    $context=Get-MgContext
+    if ($context.TenantId -ne $TenantId.ToString() -or $context.AuthType -ne 'Delegated') { throw 'Unexpected Graph session.' }
+    $org=@((Invoke-MgGraphRequest -Method GET -Uri "$base/organization?`$select=id,displayName,tenantType,verifiedDomains").value)
+    if ($org.Count -ne 1 -or $org[0].id -ne $TenantId.ToString() -or $org[0].tenantType -ne 'CIAM') { throw 'Expected an External ID external tenant.' }
+    $domain=@($org[0].verifiedDomains | Where-Object isDefault)
+    if ($domain.Count -ne 1 -or !$domain[0].name) { throw 'Default domain missing.' }
+    # A guest may have a blank context account or a different home UPN.
+    # Compare the signed-in user's object ID in the verified resource tenant.
+    try {
+        $me=Invoke-MgGraphRequest -Method GET -Uri ($base+'/me?$select=id') -ErrorAction Stop
+    } catch {
+        throw 'Graph could not read the signed-in administrator. Verify delegated User.Read consent for Microsoft Graph PowerShell and sign in to the external tenant. No registration changes made.'
+    }
+    $operatorId=[guid]::Empty
+    if (![guid]::TryParse([string]$me.id,[ref]$operatorId) -or $operatorId -eq [guid]::Empty) {
+        throw 'Graph did not return a valid administrator object ID in the external tenant. No registration changes made.'
+    }
+    [pscustomobject]@{Tenant=$TenantId; Name=$org[0].displayName; Domain=$domain[0].name; OperatorId=$operatorId}
+}
+function Read-AppCollection($spId,$relation,$fields) {
+    $path="$base/servicePrincipals/$spId/$relation"
+    $uri="$($path)?`$select=$fields"
+    $seen=@{}
+    while ($uri) {
+        if (!$uri.StartsWith($path+'?',[StringComparison]::OrdinalIgnoreCase) -or $seen.ContainsKey($uri)) {
+            throw 'Unexpected pagination for this enterprise application.'
+        }
+        $seen[$uri]=$true
+        $page=Invoke-MgGraphRequest -Method GET -Uri $uri
+        if ($page.value -isnot [Collections.IList]) { throw "Incomplete $relation response." }
+        $page.value
+        $uri=[string]$page.'@odata.nextLink'
+    }
+}
+function Read-EnterpriseApp([guid]$client) {
+    $filter=[uri]::EscapeDataString("appId eq '$client'")
+    $enterprise=Invoke-MgGraphRequest -Method GET -Uri "$base/servicePrincipals?`$filter=$filter&`$select=id,appId,accountEnabled,appRoleAssignmentRequired"
+    if ($enterprise.value -isnot [Collections.IList] -or $enterprise.value.Count -gt 1 -or $enterprise.'@odata.nextLink') {
+        throw "Cannot identify one enterprise app for client $client. Verify the registration and service principal in Entra."
+    }
+    # None: an earlier setup stopped after the registration, or the enterprise app was deleted.
+    if (!$enterprise.value.Count) { return }
+    $sp=$enterprise.value[0]
+    if (!$sp.id -or [guid]$sp.id -eq [guid]::Empty -or
+        $sp.appId -ne $client.ToString() -or $sp.accountEnabled -ne $true -or $sp.appRoleAssignmentRequired -ne $true) {
+        throw "Verify the enterprise app for client $client. It must be enabled with Assignment required set to Yes before reuse."
+    }
+    $sp
+}
+function New-EnterpriseApp([guid]$client) {
+    # A new registration can take a moment to appear. Entra allows one enterprise app per client, so a repeat cannot add a second.
+    foreach ($pause in 2,4,8,15,0) {
+        try {
+            $sp=New-Resource 'servicePrincipals' @{appId=$client.ToString();appRoleAssignmentRequired=$true}
+            break
+        } catch {
+            $failure=$_.Exception.Message
+            $sp=Read-EnterpriseApp $client
+            if ($sp) { break }
+            if (!$pause) { throw "The registration exists but its enterprise app could not be created for client $client. Run setup again to finish. $failure" }
+            Start-Sleep -Seconds $pause
+        }
+    }
+    if (!$sp.id -or [guid]$sp.id -eq [guid]::Empty -or $sp.appId -ne $client.ToString() -or $sp.appRoleAssignmentRequired -ne $true) {
+        throw 'Verify assignment protection in Enterprise applications before granting consent.'
+    }
+    $sp
+}
+function Read-Registration {
+    $filter=[uri]::EscapeDataString("displayName eq '$Name'")
+    $fields='id,appId,displayName,signInAudience,publicClient,requiredResourceAccess'
+    $matches=Invoke-MgGraphRequest -Method GET -Uri "$base/applications?`$filter=$filter&`$select=$fields"
+    if ($matches.value -isnot [Collections.IList] -or $matches.value.Count -gt 1 -or $matches.'@odata.nextLink') {
+        throw "Cannot confirm one registration named $Name. Resolve duplicate names or connect by verified client ID instead."
+    }
+    if (!$matches.value.Count) { return }
+    $app=$matches.value[0]
+    if ($app.displayName -ne $Name -or !$app.id -or !$app.appId -or [guid]$app.id -eq [guid]::Empty -or
+        [guid]$app.appId -in @([guid]::Empty,$TenantId) -or $app.signInAudience -ne 'AzureADMyOrg' -or
+        ($app.publicClient.redirectUris -notcontains 'http://localhost' -and $app.publicClient.redirectUris -notcontains 'http://localhost/') -or
+        $app.requiredResourceAccess -isnot [Collections.IList]) {
+        throw "Cannot confirm a compatible $Name desktop client. Check the single-tenant audience, http://localhost desktop redirect and permissions in Entra."
+    }
+    $client=[guid]$app.appId
+    $sp=Read-EnterpriseApp $client
+
+    # PATCH replaces the whole collection. Keep all resources, roles and unrelated scopes.
+    $resources=@(foreach ($resource in $app.requiredResourceAccess) {
+        if (!$resource.resourceAppId -or $resource.resourceAccess -isnot [Collections.IList]) { throw 'Incomplete API permissions. Review the app manually.' }
+        $entries=@(foreach ($entry in $resource.resourceAccess) {
+            if (!$entry.id -or $entry.type -cnotin @('Role','Scope')) { throw 'Unexpected API permission. Review the app manually.' }
+            [ordered]@{id=([guid]$entry.id).ToString();type=$entry.type}
+        })
+        [ordered]@{resourceAppId=([guid]$resource.resourceAppId).ToString();resourceAccess=$entries}
+    })
+    $before=ConvertTo-Json -InputObject $resources -Depth 9 -Compress
+    $graphEntries=@($resources | Where-Object resourceAppId -eq $graphId)
+    if ($graphEntries.Count -gt 1) { throw 'Multiple Microsoft Graph entries. Review API permissions in Entra.' }
+    if (!$graphEntries.Count) {
+        $graphEntries=@([ordered]@{resourceAppId=$graphId;resourceAccess=@()})
+        $resources+=$graphEntries
+    }
+    $configured=@($graphEntries[0].resourceAccess | Where-Object type -eq 'Scope' | ForEach-Object { $_.id })
+    $missing=@(for ($i=0;$i -lt $access.Count;$i++) {
+        if ($configured -notcontains $access[$i].id) {
+            $graphEntries[0].resourceAccess+=@($access[$i])
+            $requested[$i]
+        }
+    })
+    $assigned=$false
+    if ($existingId -and $sp) {
+        $assignments=@(Read-AppCollection $sp.id 'appRoleAssignedTo' 'principalId,resourceId,appRoleId' |
+            Where-Object { $_.principalId -eq $existingId.ToString() -and $_.resourceId -eq $sp.id })
+        $assigned=$assignments.Count -gt 0
+    }
+    $address=Get-WindowsAddress $client
+    [pscustomobject]@{App=$app;Sp=$sp;Resources=$resources;Missing=$missing;Assigned=$assigned
+        Address=$address;AddAddress=$app.publicClient.redirectUris -notcontains $address
+        Snapshot="$($app.displayName)|$($app.id)|$client|$($sp.id)|$assigned|$($app.publicClient.redirectUris -join ' ')|$before"}
+}
+function Read-Consent($spId) {
+    # Use only tenant-wide grants on the local Graph service principal. A user's
+    # individual consent does not cover the rest of the operator team.
+    try {
+        $granted=@()
+        $other=$false
+        foreach ($grant in @(Read-AppCollection $spId 'oauth2PermissionGrants' 'clientId,resourceId,consentType,scope')) {
+            if ($grant.clientId -ne $spId -or !$grant.resourceId -or $grant.consentType -notin @('Principal','AllPrincipals')) { throw 'Incomplete grant.' }
+            if ($grant.consentType -ne 'AllPrincipals') { continue }
+            if ($grant.resourceId -ne $graph[0].id) { $other=$true; continue }
+            if (!$grant.scope) { throw 'Missing scope information.' }
+            $granted+=@($grant.scope -split '\s+' | Where-Object { $_ })
+        }
+        $pending=@($requested | Where-Object { $granted -cnotcontains $_ })
+        if (!$pending.Count) { return 'Granted' }
+        Write-Host "Needs tenant-wide consent | $($pending -join ', ')"
+        if ($other -or @($granted | Where-Object { $requested -cnotcontains $_ }).Count) { return 'AdditionalGrants' }
+        return 'Missing'
+    } catch { return 'Unknown' }
+}
+function Confirm-Directory {
+    $fresh=Read-Directory
+    if ($fresh.OperatorId -ne $directory.OperatorId) { throw 'Administrator changed. Sign in with the same account for preview and creation. No registration changes made.' }
+    if ($fresh.Domain -ne $directory.Domain -or $fresh.Name -ne $directory.Name) { throw 'Directory context changed.' }
+}
+function Find-OperatorGroup {
+    $filter=[uri]::EscapeDataString("displayName eq '$groupName'")
+    $fields='id,displayName,securityEnabled,mailEnabled,groupTypes,onPremisesSyncEnabled,isAssignableToRole'
+    $result=Invoke-MgGraphRequest -Method GET -Uri "$base/groups?`$filter=$filter&`$select=$fields"
+    if ($result.value -isnot [Collections.IList] -or $result.value.Count -gt 1 -or $result.'@odata.nextLink') {
+        throw "Cannot identify one $groupName group. Check for duplicate names and group read access. No changes made."
+    }
+    if (!$result.value.Count) { return }
+    $candidate=$result.value[0]
+    $fieldsPresent=if ($candidate -is [Collections.IDictionary]) { $candidate.Keys } else { $candidate.PSObject.Properties.Name }
+    $id=[guid]::Empty
+    if ($candidate.displayName -ne $groupName -or
+        ![guid]::TryParse([string]$candidate.id,[ref]$id) -or $id -eq [guid]::Empty -or
+        $candidate.securityEnabled -isnot [bool] -or !$candidate.securityEnabled -or
+        $candidate.mailEnabled -isnot [bool] -or $candidate.mailEnabled -or
+        $candidate.groupTypes -isnot [Collections.IList] -or $candidate.groupTypes.Count -ne 0 -or
+        $fieldsPresent -notcontains 'onPremisesSyncEnabled' -or $null -ne $candidate.onPremisesSyncEnabled -or
+        $fieldsPresent -notcontains 'isAssignableToRole' -or $candidate.isAssignableToRole) {
+        throw "Cannot safely reuse $groupName. Verify this is a cloud-only, assigned security group without mail or directory roles, or choose individual assignment. No changes made."
+    }
+    return [pscustomobject]@{Id=$id;Name=$candidate.displayName}
+}
+function New-Resource($path,$payload) {
+    Invoke-MgGraphRequest -Method POST -Uri "$base/$path" -ContentType 'application/json' -Body ($payload | ConvertTo-Json -Depth 9 -Compress)
+}
+$read=@('Organization.Read.All','User.Read','Application.Read.All')
+$write=@('Organization.Read.All','User.Read','Application.ReadWrite.All')
+if ($createGroup) {
+    $read+='GroupMember.Read.All'
+    $write+=@('Group.ReadWrite.All','AppRoleAssignment.ReadWrite.All')
+}
+$setup=if ($Apply) { $write } else { $read }
+$connected=$false
+$consent="Unknown"
+$completedClientId=[guid]::Empty
+try {
+    . Initialize-Graph
+    Connect-MgGraph -TenantId $TenantId -Scopes $setup -ContextScope Process -NoWelcome -ErrorAction Stop | Out-Null
+    $connected=$true
+    $directory=Read-Directory
+    Write-Host "External tenant | $($directory.Name) | $TenantId | $($directory.Domain)"
+    Write-Host "Administrator object ID in this tenant | $($directory.OperatorId)"
+    $graph=@((Invoke-MgGraphRequest -Method GET -Uri "$base/servicePrincipals?`$filter=appId%20eq%20'$graphId'&`$select=id,oauth2PermissionScopes").value)
+    if ($graph.Count -ne 1 -or !$graph[0].id -or [guid]$graph[0].id -eq [guid]::Empty) { throw 'Cannot resolve Microsoft Graph.' }
+    $access=@(foreach ($permission in $requested) {
+        $match=@($graph[0].oauth2PermissionScopes | Where-Object { $_.isEnabled -and $_.value -ceq $permission })
+        if ($match.Count -ne 1 -or !$match[0].id) { throw "Delegated permission unavailable: $permission" }
+        @{id=([guid]$match[0].id).ToString();type='Scope'}
+    })
+    $existingId=$null
+    if ($createGroup) {
+        $operatorGroup=Find-OperatorGroup
+        if ($operatorGroup) { $existingId=$operatorGroup.Id; $groupName=$operatorGroup.Name }
+    }
+    $plan=Read-Registration
+    $consent='New'
+    if ($plan) {
+        Write-Host "Existing desktop app | $($plan.App.displayName) | Client ID $($plan.App.appId)"
+        Write-Host "Registration object ID | $($plan.App.id) | Enterprise app ID $($plan.Sp.id ?? 'missing')"
+        if (!$plan.Sp) { Write-Warning 'This registration has no enterprise app. An earlier setup may have stopped early, or the enterprise app was deleted. Setup can create it with assignment required.' }
+        Write-Host 'Verify these IDs, owners and redirect URIs in Entra. Existing permissions and assignments will be preserved.'
+        if (@($plan.App.publicClient.redirectUris | Where-Object { $_ -notin @('http://localhost','http://localhost/',$plan.Address) }).Count) { Write-Warning 'This client has additional desktop redirects. Verify each redirect before reuse.' }
+        $configured=@($requested | Where-Object { $plan.Missing -notcontains $_ })
+        Write-Host "Already configured | $($configured -join ', ')"
+        if ($plan.Missing.Count) { Write-Host "Add delegated permissions | $($plan.Missing -join ', ')" }
+        else { Write-Host 'All selected delegated permissions are configured.' }
+        if ($plan.AddAddress) { Write-Host "Add the Windows sign-in address that PowerShell needs | $($plan.Address)" }
+        # Without an enterprise app there can be no grants yet.
+        $consent=if ($plan.Sp) { Read-Consent $plan.Sp.id } else { 'Missing' }
+        if ($consent -eq 'Unknown' -and ($Apply -or $Guided)) {
+            Write-Host 'Cannot read tenant-wide grants. Checking requires Directory.Read.All in the PowerShell setup session only.'
+            if ((Read-Host 'Type CHECK to sign in with this read permission, or press Enter for manual consent review') -eq 'CHECK') {
+                Disconnect-MgGraph -ErrorAction Stop | Out-Null
+                $connected=$false
+                Connect-MgGraph -TenantId $TenantId -Scopes ($setup+'Directory.Read.All') -ContextScope Process -NoWelcome -ErrorAction Stop | Out-Null
+                $connected=$true
+                Confirm-Directory
+                $consent=Read-Consent $plan.Sp.id
+            }
+        }
+        switch ($consent) {
+            Granted { Write-Host 'Tenant-wide consent covers every selected permission. No consent prompt needed.' }
+            Unknown { Write-Warning 'Consent could not be verified. Review API permissions and grants manually in Entra.' }
+            AdditionalGrants { Write-Warning 'Additional tenant-wide grants exist. Review all grants manually before consenting to avoid revoking access.' }
+        }
+    } else {
+        Write-Host "New desktop app | $Name | browser and Windows sign-in | assignment required"
+        Write-Host "Delegated permissions to configure | $($requested -join ', ')"
+    }
+    $assign=$createGroup -and !$plan.Assigned
+    if ($plan.Assigned) { Write-Host "Already assigned | $groupName | $existingId" }
+    elseif ($existingId) {
+        Write-Host "Existing security group | $groupName | $existingId"
+        Write-Warning 'Assigning this group gives its direct members access to the app. Review members and owners in Entra first. Membership will not change.'
+    } elseif ($createGroup) { Write-Host "New empty security group | $groupName | assigned to this enterprise app" }
+    else { Write-Host 'Manage operator assignments in Enterprise applications. Existing assignments will remain unchanged.' }
+    if (!$Apply -and !$Guided) { Write-Host 'Preview only. No changes made.'; return }
+    if ($plan -and (Read-Host "Type USE APP to reuse client $($plan.App.appId) or press Enter to stop") -ne 'USE APP') {
+        Write-Host 'Stopped. No changes made.'
+        return
+    }
+    if ($assign -and $existingId -and (Read-Host "Type REUSE to assign $groupName ($existingId) or press Enter to stop") -ne 'REUSE') {
+        Write-Host 'Stopped. No changes made.'
+        return
+    }
+    $changeApp=!$plan -or $plan.Missing.Count -gt 0 -or $plan.AddAddress
+    $addEnterprise=$plan -and !$plan.Sp
+    if ($changeApp -or $addEnterprise -or $assign) {
+        if ($Guided) {
+            $write=@('Organization.Read.All','User.Read')
+            if ($changeApp -or $addEnterprise) { $write+='Application.ReadWrite.All' } else { $write+='Application.Read.All' }
+            if ($assign) { $write+='AppRoleAssignment.ReadWrite.All' }
+            if ($createGroup) {
+                if ($existingId) { $write+='GroupMember.Read.All' } else { $write+='Group.ReadWrite.All' }
+            }
+        }
+        Write-Host "Setup permissions for changes | $($write -join ', ')"
+        Write-Host "Confirm the external tenant | $($directory.Name) | $TenantId"
+        if ($Guided) { Write-Host 'Press Enter to stop here. To proceed, confirm below and sign in again with the same administrator.' }
+        $answer=Read-Host "Type the external tenant default domain ($($directory.Domain)) to apply changes to $Name"
+        if ($Guided -and [string]::IsNullOrWhiteSpace($answer)) { Write-Host 'Preview only. No changes made.'; return }
+        if ($answer -ne $directory.Domain) { throw 'Confirmation failed. No changes made.' }
+        if ($Guided) {
+            Disconnect-MgGraph -ErrorAction Stop | Out-Null
+            $connected=$false
+            Connect-MgGraph -TenantId $TenantId -Scopes $write -ContextScope Process -NoWelcome -ErrorAction Stop | Out-Null
+            $connected=$true
+        }
+    } else { Write-Host 'No registration or assignment changes needed.' }
+    Confirm-Directory
+    if ($createGroup) {
+        $currentGroup=Find-OperatorGroup
+        if ($existingId -ne $currentGroup.Id -or ($existingId -and $groupName -ne $currentGroup.Name)) {
+            throw 'Operator group changed after preview. Review the group again. No changes made.'
+        }
+    }
+    $current=Read-Registration
+    if ($current.Snapshot -cne $plan.Snapshot) {
+        throw 'Registration, permissions or assignment changed after preview. Run a new preview. No changes made.'
+    }
+    if ($plan) {
+        $app=$current.App
+        $sp=$current.Sp
+        if ($changeApp) {
+            $changes=@{}
+            if ($plan.Missing.Count) { $changes.requiredResourceAccess=$current.Resources }
+            # PATCH replaces the list, so every address that is already there goes back in.
+            if ($plan.AddAddress) { $changes.publicClient=@{redirectUris=@($app.publicClient.redirectUris)+$plan.Address} }
+            $body=$changes | ConvertTo-Json -Depth 9 -Compress
+            Invoke-MgGraphRequest -Method PATCH -Uri "$base/applications/$($app.id)" -ContentType 'application/json' -Body $body | Out-Null
+            if ($plan.Missing.Count) { Write-Host "Added delegated permissions | $($plan.Missing -join ', ')" }
+            if ($plan.AddAddress) { Write-Host "Added the Windows sign-in address | $($plan.Address)" }
+        }
+        if ($addEnterprise) {
+            $sp=New-EnterpriseApp $app.appId
+            Write-Host "Created enterprise app | $($sp.id) | assignment required"
+        }
+    } else {
+        $app=New-Resource 'applications' @{
+            displayName=$Name; signInAudience='AzureADMyOrg'
+            publicClient=@{redirectUris=@('http://localhost')}
+            requiredResourceAccess=@(@{resourceAppId=$graphId;resourceAccess=$access})
+        }
+        if (!$app.appId -or [guid]$app.appId -in @([guid]::Empty,$TenantId)) { throw 'Check registration creation in Entra.' }
+        Write-Host "Application (client) ID | $($app.appId)"
+        $sp=New-EnterpriseApp $app.appId
+        # The address contains the client ID, so it can only be added once the registration exists.
+        $address=Get-WindowsAddress $app.appId
+        $body=@{publicClient=@{redirectUris=@('http://localhost',$address)}} | ConvertTo-Json -Depth 9 -Compress
+        foreach ($pause in 2,4,8,0) {
+            try { Invoke-MgGraphRequest -Method PATCH -Uri "$base/applications/$($app.id)" -ContentType 'application/json' -Body $body | Out-Null; break }
+            catch {
+                if ($pause) { Start-Sleep -Seconds $pause }
+                else { Write-Warning "The Windows sign-in address was not added, so PowerShell cannot sign in with this app yet. Run setup again, or add it in Entra under Authentication | $address" }
+            }
+        }
+    }
+    if ($assign) {
+        $groupId=$existingId
+        if (!$groupId) {
+            $group=New-Resource 'groups' @{
+                displayName=$groupName; mailEnabled=$false; securityEnabled=$true; groupTypes=@()
+                mailNickname="eeid-$($app.appId)"
+            }
+            if (!$group.id -or [guid]$group.id -eq [guid]::Empty) { throw 'Check group creation in Entra.' }
+            $groupId=[guid]$group.id
+        }
+        Write-Host "Security group ID | $groupId"
+        $assignment=New-Resource "servicePrincipals/$($sp.id)/appRoleAssignedTo" @{
+            principalId=$groupId.ToString();resourceId=$sp.id;appRoleId=[guid]::Empty.ToString()
+        }
+        if ($assignment.principalId -ne $groupId.ToString() -or $assignment.resourceId -ne $sp.id -or $assignment.appRoleId -ne [guid]::Empty.ToString()) { throw 'Verify the group assignment before granting consent.' }
+    }
+    Write-Host 'Verify operator assignments and review API permissions in Entra before granting any consent.'
+    if ($ResultPipe) { Write-Host 'Return to the app to finish connecting. You can leave this window open.' }
+    $completedClientId=[guid]$app.appId
+    [pscustomobject]@{TenantId=$TenantId;ClientId=$app.appId;EnterpriseAppId=$sp.id;Consent=$consent;Reused=[bool]$plan}
+} finally {
+    try { if ($connected) { Disconnect-MgGraph -ErrorAction Stop | Out-Null } }
+    catch { Write-Warning 'Graph sign-out failed. Close this PowerShell session to end the process-scoped session.' }
+    if ($Guided -and $ResultPipe) { Send-SetupResult $completedClientId }
+}

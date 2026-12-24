@@ -1,0 +1,20 @@
+    function Test-ExtensionSchema {
+        foreach ($app in @($mapping.App | Where-Object { $_ } | Sort-Object -Unique)) {
+            $schema = @(Read-AllPages "applications(appId='$app')/extensionProperties" -ExtensionSchema)
+            foreach ($field in $mapping | Where-Object App -eq $app) {
+                $valid = @($schema | Where-Object {
+                    $_.name -ceq $field.Name -and $_.dataType -ceq $field.Type -and
+                    $_.targetObjects -contains 'User' -and !$_.isSyncedFromOnPremises -and !$_.isMultiValued
+                })
+                if ($valid.Count -ne 1) { throw 'Extension definition mismatch.' }
+            }
+        }
+    }
+    function ConvertTo-FieldValue([string]$Text,[string]$Type) {
+        switch ($Type) {
+            'String' { $Text }
+            'Integer' { [int]::Parse($Text, [cultureinfo]::InvariantCulture) }
+            'Boolean' { [bool]::Parse($Text) }
+            default { throw 'Unknown type.' }
+        }
+    }

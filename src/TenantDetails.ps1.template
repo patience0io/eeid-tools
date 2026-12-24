@@ -1,0 +1,6 @@
+[pscustomobject]@{
+    TenantId = $TenantId
+    DisplayName = $tenant.Name
+    TenantType = 'CIAM'
+    DefaultIssuer = $tenant.Domain
+}

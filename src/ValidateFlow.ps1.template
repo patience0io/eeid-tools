@@ -1,0 +1,260 @@
+#Requires -Version 7.4
+# EEID Tools | Registers SSO Test App for one external tenant and user flow.
+# https://github.com/patience0io/eeid-tools-sso-test-app
+# Run in a fresh session. Preview by default. Use -Apply and confirm to create.
+# After a failed flow link, use -ResumeClientId <application-client-id> to preview that link alone.
+# Install-Module -Name Microsoft.Graph.Authentication -Scope CurrentUser
+[CmdletBinding()]
+param([switch]$Apply,[guid]$ResumeClientId)
+$ErrorActionPreference='Stop'
+$tenant=[guid]'__TENANT__'
+$client=[guid]'__CLIENT__'
+$flow=[guid]'__FLOW__'
+$expectedName=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__NAME__'))
+$dedicated=__DEDICATED__
+$teamName="EEID Testers - OIDC - $expectedName"
+$alias="eeid-test-oidc-$($flow.ToString('N'))"
+$resume=$PSBoundParameters.ContainsKey('ResumeClientId')
+if($resume -and (!$ResumeClientId -or $ResumeClientId -eq $client)){throw 'Resume requires a separate OIDC test application client ID.'}
+$flows='identity/authenticationEventsFlows'
+$links="$flows/$flow/conditions/applications/includeApplications"
+$redirect='__REDIRECT__'
+$wanted=@('openid','profile','email')
+$base='https://graph.microsoft.com/v1.0'
+$graphId='00000003-0000-0000-c000-000000000000'
+$name="EEID Tools - User Flow Validation - $expectedName"
+if($name.Length -gt 256 -or $expectedName -match '[\p{Cc}\p{Cf}]' -or !$expectedName.Trim()){throw 'Invalid flow name.'}
+try {
+    Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
+    Get-Command -Name Connect-MgGraph,Get-MgContext,Invoke-MgGraphRequest,Disconnect-MgGraph -ErrorAction Stop | Out-Null
+} catch {throw 'Install or repair Microsoft.Graph.Authentication in PowerShell 7.4+. Run Install-Module -Name Microsoft.Graph.Authentication -Scope CurrentUser'}
+function Read-Resource($path) { Invoke-MgGraphRequest -Method GET -Uri "$base/$path" -ErrorAction Stop }
+function Read-List($path) {
+    $prefix="$base/"+$path.Split('?')[0]+'?'
+    $seen=[Collections.Generic.HashSet[string]]::new()
+    do {
+        if(!$seen.Add($path)){throw 'Repeated Graph page. Check the directory in Entra.'}
+        $response=Read-Resource $path
+        if($null -eq $response.value){throw 'Incomplete directory results. Check the directory in Entra.'}
+        $response.value
+        $next=$response.'@odata.nextLink'
+        if(!$next){break}
+        if(!$next.StartsWith($prefix,[StringComparison]::Ordinal)){throw 'Unexpected Graph page.'}
+        $path=$next.Substring($base.Length+1)
+    }while($true)
+}
+function New-Resource($path,$body) {
+    Invoke-MgGraphRequest -Method POST -Uri "$base/$path" -ContentType 'application/json' -Body ($body|ConvertTo-Json -Depth 10 -Compress) -ErrorAction Stop
+}
+function Test-Directory {
+    $context=Get-MgContext
+    if($context.AuthType -notin 'Delegated','UserProvidedAccessToken' -or $context.TenantId -ne "$tenant"){throw 'Unexpected tenant or authentication type.'}
+    $orgs=@(Read-List 'organization?$select=id,displayName,tenantType,verifiedDomains')
+    if($orgs.Count -ne 1 -or $orgs[0].id -ne "$tenant" -or $orgs[0].tenantType -ne 'CIAM'){throw 'Expected the selected external tenant.'}
+    $domains=@($orgs[0].verifiedDomains | Where-Object isDefault)
+    if($domains.Count -ne 1 -or !$domains[0].name){throw 'Cannot verify the default domain.'}
+    $current=Read-Resource "identity/authenticationEventsFlows/$flow"
+    if($current.id -ne "$flow" -or $current.displayName -cne $expectedName -or $current.'@odata.type' -ne '#microsoft.graph.externalUsersSelfServiceSignUpEventsFlow'){
+        throw 'The selected flow changed. Refresh and export again.'
+    }
+    if(!$resume){
+        $filter=[uri]::EscapeDataString("displayName eq '$($name.Replace("'","''"))'")
+        foreach($kind in 'applications','servicePrincipals'){
+            $existing=@(Read-List "$($kind)?`$filter=$filter&`$select=id,appId")
+            if($existing.Count){
+                if($existing.Count -eq 1 -and $existing[0].appId){
+                    Write-Warning "If this is your partially created test app, verify the client ID in Entra and preview with -ResumeClientId $($existing[0].appId)"
+                }
+                throw 'This name is already in use. Inspect the existing test app before retrying.'
+            }
+        }
+    }
+    $me=Read-Resource 'me?$select=id,displayName'
+    if(!([guid]$me.id)){throw 'Cannot verify the operator.'}
+    $hosts=@($orgs[0].verifiedDomains.name | Where-Object {$_ -match '^[a-z0-9-]+\.onmicrosoft\.com$'})
+    [pscustomobject]@{Sub=$(if($hosts.Count -eq 1){$hosts[0].Split('.')[0].ToLowerInvariant()});Domain=$domains[0].name;TenantName=$orgs[0].displayName;Operator=[guid]$me.id;Name=$me.displayName}
+}
+function Assert-NewTeam {
+    # Never attach a group found by display name or nickname.
+    foreach($lookup in @("displayName eq '$($teamName.Replace("'","''"))'","mailNickname eq '$alias'")){
+        $query='groups?$select=id&$filter='+[uri]::EscapeDataString($lookup)
+        if(@(Read-List $query).Count){throw 'Tester group name or alias already exists. Check partial resources and app access. No existing group will be reused.'}
+    }
+}
+function Confirm-Tenant($directory,$action){
+    Write-Host "Confirm tenant | $($directory.TenantName) | $tenant"
+    $answer=Read-Host "To $action, type this tenant's default domain exactly as shown [$($directory.Domain)]"
+    if($answer.Trim() -ne $directory.Domain){throw 'Confirmation failed. No changes made.'}
+}
+# The profile holds IDs and addresses only. SSO Test App imports it, so nobody has to type them.
+function Save-Profile($directory,$appId){
+    if(!$directory.Sub){Write-Warning "Cannot tell this tenant's sign-in address. Enter the client ID $appId in the test app's Setup Guide.";return}
+    $authority="https://$($directory.Sub).ciamlogin.com/$tenant"
+    $settings=[ordered]@{name=$name;protocol='OIDC';tenantType='ciam';tenantName=$directory.Sub;tenantId="$tenant";clientType='public';clientId="$appId"
+        scope=($wanted -join ' ');responseMode='fragment';authorizationEndpoint="$authority/oauth2/v2.0/authorize";tokenEndpoint="$authority/oauth2/v2.0/token"
+        jwksUri="$authority/discovery/v2.0/keys";endSessionEndpoint="$authority/oauth2/v2.0/logout"} | ConvertTo-Json
+    $file=Join-Path $PSScriptRoot "SSO-Test-App-$appId.json"
+    try{
+        [IO.File]::WriteAllText($file,$settings)
+        Write-Host "Profile for SSO Test App | $file"
+    }catch{Write-Host "Save this as a .json file and import it in SSO Test App:`n$settings"}
+}
+function Show-NextStep{
+    Write-Host "1. In Entra, open App registrations > $name > API permissions and grant admin consent."
+    Write-Host "2. Start SSO Test App at $redirect, then choose Tools > Custom Sign-in Builder > Import JSON. Pick the profile file and load it."
+    Write-Host '3. Launch the sign-in with a test customer. The results page shows every claim. Do not share it.'
+}
+function Test-FlowLink($appId){
+    return [bool](@(Read-List $links | Where-Object { $_.appId -eq "$appId" }).Count)
+}
+function Add-FlowLink([guid]$appId){
+    $delays=@(2,4,8,16,30)
+    for($attempt=0; ;$attempt++){
+        if(Test-FlowLink $appId){Write-Host 'This flow already includes the test app.';return}
+        try {
+            $link=New-Resource $links @{'@odata.type'='#microsoft.graph.authenticationConditionApplication';appId="$appId"}
+            if($link.appId -ne "$appId"){throw 'Verify the user flow association.'}
+            Write-Host "Linked client $appId to $expectedName."
+            return
+        } catch {
+            $detail="$($_.ErrorDetails.Message) $($_.Exception.Message)"
+            $status=$_.Exception.Response.StatusCode
+            if(!$status){$status=$_.Exception.ResponseStatusCode}
+            if(($status -and [int]$status -ne 400) -or $detail -notmatch 'AADB2C' -or
+                $detail -notmatch "The application id $appId is invalid"){throw}
+            if($attempt -ge $delays.Count){
+                if(Test-FlowLink $appId){return}
+                throw "Entra still rejects client $appId for flow $flow. Check its eligibility and existing flow associations in Entra. No new registration is needed."
+            }
+            $delay=$delays[$attempt]
+            Write-Warning "The flow service does not recognize client $appId yet. Rechecking the link in $delay seconds."
+            Start-Sleep -Seconds $delay
+        }
+    }
+}
+function Test-ResumeTarget($directory){
+    $registration=Read-Resource "applications(appId='$ResumeClientId')?`$select=appId,displayName,signInAudience,web,spa,publicClient"
+    $enterprise=Read-Resource "servicePrincipals(appId='$ResumeClientId')?`$select=id,appId,displayName,accountEnabled,appRoleAssignmentRequired,appOwnerOrganizationId,preferredSingleSignOnMode"
+    $uris=@($registration.web.redirectUris)+@($registration.spa.redirectUris)+@($registration.publicClient.redirectUris) | Where-Object {$_}
+    if($registration.appId -ne "$ResumeClientId" -or $enterprise.appId -ne "$ResumeClientId" -or
+        $registration.displayName -cne $name -or $enterprise.displayName -cne $name -or
+        $registration.signInAudience -ne 'AzureADMyOrg' -or $enterprise.appOwnerOrganizationId -ne "$tenant" -or
+        $enterprise.preferredSingleSignOnMode -eq 'saml' -or $enterprise.accountEnabled -ne $true -or
+        $enterprise.appRoleAssignmentRequired -ne $true -or !$enterprise.id -or
+        @($uris).Count -ne 1 -or $registration.spa.redirectUris -cnotcontains $redirect -or
+        $registration.web.implicitGrantSettings.enableIdTokenIssuance -or
+        $registration.web.implicitGrantSettings.enableAccessTokenIssuance){
+        throw 'The selected app does not match this OIDC setup. Verify the tenant, flow name, redirect, token settings and assignment requirement.'
+    }
+    $assigned=@(Read-List "servicePrincipals/$([guid]$enterprise.id)/appRoleAssignedTo")
+    if($assigned.Count -ne 1 -or $assigned[0].resourceId -ne $enterprise.id -or !$assigned[0].principalId -or
+        $assigned[0].principalType -notin 'User','Group' -or $assigned[0].appRoleId -ne [guid]::Empty.ToString()){
+        throw 'Expected exactly one existing test assignment. Review the enterprise app in Entra.'
+    }
+    $tester=$assigned[0]
+    if($dedicated){
+        if($tester.principalType -ne 'Group'){throw 'Expected the dedicated tester group.'}
+        $team=Read-Resource ('groups/'+[guid]$tester.principalId+'?$select=id,displayName,mailNickname,securityEnabled,mailEnabled,groupTypes,onPremisesSyncEnabled,isAssignableToRole')
+        if($team.id -ne $tester.principalId -or $team.displayName -cne $teamName -or $team.mailNickname -ne $alias -or
+            $team.securityEnabled -ne $true -or $team.mailEnabled -ne $false -or $team.groupTypes -isnot [array] -or $team.groupTypes.Count -or
+            $null -ne $team.onPremisesSyncEnabled -or $team.isAssignableToRole){throw 'The assigned group does not match the expected test group. Review app access.'}
+    }elseif($tester.principalType -ne 'User' -or $tester.principalId -ne "$($directory.Operator)"){throw 'The assigned operator changed.'}
+    foreach($other in Read-List $flows){
+        if($other.'@odata.type' -ne '#microsoft.graph.externalUsersSelfServiceSignUpEventsFlow' -or $other.id -eq "$flow"){continue}
+        $otherLinks=Read-List "$flows/$([guid]$other.id)/conditions/applications/includeApplications"
+        if($otherLinks.appId -contains "$ResumeClientId"){throw 'This client belongs to another user flow. No reassignment attempted.'}
+    }
+    Write-Host "Existing assignment | $($tester.principalType) | $($tester.principalDisplayName) | $($tester.principalId)"
+    return "$($enterprise.id)/$($tester.principalId)"
+}
+$scopes=@('Organization.Read.All','Application.Read.All','User.Read')
+if($Apply -and !$resume){$scopes+=@('Application.ReadWrite.All','AppRoleAssignment.ReadWrite.All')}
+if($dedicated){
+    if($Apply -and !$resume){$scopes+='Group.ReadWrite.All'}else{$scopes+='GroupMember.Read.All'}
+}
+if($Apply){$scopes+='EventListener.ReadWrite.All'}
+else{$scopes+='EventListener.Read.All'}
+Connect-MgGraph -TenantId $tenant -Scopes $scopes -ContextScope Process -NoWelcome -ErrorAction Stop | Out-Null
+$started=$false
+$linkPending=$false
+try {
+    $directory=Test-Directory
+    Write-Host "External tenant | $($directory.TenantName) | $tenant | $($directory.Domain)"
+    Write-Host "Application | $name | Flow $flow"
+    Write-Host "Assignment required | $redirect | Delegated $($wanted -join ', ') only | No automatic consent"
+    if($resume){
+        Write-Host "Link only | Existing client ID $ResumeClientId | No new app, assignment or consent"
+        $pinned=Test-ResumeTarget $directory
+        if(Test-FlowLink $ResumeClientId){Write-Host 'Already linked. No changes needed.';return}
+        if(!$Apply){Write-Host 'Preview only. Add -Apply to confirm this association.';return}
+        Confirm-Tenant $directory 'link the existing test app'
+        $again=Test-Directory
+        if($again.Domain -ne $directory.Domain -or $again.Operator -ne $directory.Operator -or (Test-ResumeTarget $again) -ne $pinned){
+            throw 'The operator or test assignment changed. Preview again.'
+        }
+        Add-FlowLink $ResumeClientId
+        Save-Profile $directory $ResumeClientId
+        Show-NextStep
+        return
+    }
+    if($dedicated){
+        Assert-NewTeam
+        Write-Host "New empty security group | $teamName | $alias"
+        Write-Host 'Only this test app gets the new group. No operator assignments or memberships will be copied.'
+    }else{
+        $principal=$directory.Operator
+        if($principal -eq [guid]::Empty){throw 'Invalid operator.'}
+        Write-Host "Assign signed-in operator only | $($directory.Name) | $principal"
+    }
+    $resource=@(Read-List "servicePrincipals?`$filter=appId%20eq%20'$graphId'&`$select=oauth2PermissionScopes")
+    $granted=@(foreach($scope in $wanted){
+        $match=@($resource.oauth2PermissionScopes | Where-Object {$_.value -ceq $scope -and $_.isEnabled})
+        if($resource.Count -ne 1 -or $match.Count -ne 1 -or !$match[0].id){throw "Cannot resolve the Microsoft Graph permission $scope."}
+        @{id=([guid]$match[0].id).ToString();type='Scope'}
+    })
+    if(!$Apply){Write-Host 'Preview only. Review the access and rerun with -Apply to confirm creation.';return}
+    Confirm-Tenant $directory 'create this test app'
+    $again=Test-Directory
+    if($again.Domain -ne $directory.Domain -or $again.Operator -ne $directory.Operator){throw 'Directory context changed.'}
+    if($dedicated){Assert-NewTeam}
+    $body=@{displayName=$name;signInAudience='AzureADMyOrg'}
+    $body.requiredResourceAccess=@(@{resourceAppId=$graphId;resourceAccess=$granted})
+    $body.spa=@{redirectUris=@($redirect)}
+    $started=$true
+    $app=New-Resource 'applications' $body
+    if(!$app.appId){throw 'Check application creation in Entra.'}
+    $id=([guid]$app.appId).ToString()
+    Write-Host "Client ID | $id"
+    $principalBody=@{appId=$id;appRoleAssignmentRequired=$true}
+    $sp=New-Resource 'servicePrincipals' $principalBody
+    if(!$sp.id -or $sp.appRoleAssignmentRequired -ne $true -or $sp.appId -ne $id){throw 'Verify assignment protection in Entra.'}
+    $spId=([guid]$sp.id).ToString()
+    if($dedicated){
+        $team=New-Resource 'groups' @{
+            displayName=$teamName;mailNickname=$alias;mailEnabled=$false;securityEnabled=$true;groupTypes=@()
+            description="Synthetic testers only. OIDC client $id, flow $flow. Do not assign to operator apps."
+        }
+        if(!$team.id -or [guid]$team.id -eq [guid]::Empty -or $team.displayName -cne $teamName -or $team.mailNickname -ne $alias -or
+            $team.securityEnabled -ne $true -or $team.mailEnabled -ne $false -or $team.groupTypes -isnot [array] -or $team.groupTypes.Count){
+            throw 'Cannot verify the new tester group. Review the app and group in Entra before continuing.'
+        }
+        $principal=[guid]$team.id
+        Write-Host "Tester group | $teamName | $principal"
+        Write-Host 'After setup, refresh Applications > Manage access. Check the group ID, then add synthetic testers as direct members.'
+    }
+    $assignment=New-Resource "servicePrincipals/$spId/appRoleAssignedTo" @{principalId="$principal";resourceId=$spId;appRoleId=[guid]::Empty.ToString()}
+    if($assignment.principalId -ne "$principal" -or $assignment.resourceId -ne $spId -or $assignment.appRoleId -ne [guid]::Empty.ToString()){throw 'Verify test app assignment.'}
+    $linkPending=$true
+    Add-FlowLink $id
+    $linkPending=$false
+    Save-Profile $directory $id
+    Show-NextStep
+    Write-Host 'Only assigned accounts can complete sign-in. Remove the disposable app when testing is complete.'
+} catch {
+    if($linkPending){
+        Write-Warning "App and assignment created. Check the flow link before retrying. To preview just the missing link, rerun this file with -ResumeClientId $id (omit -Apply)."
+    }elseif($started){Write-Warning 'Creation may be partial. Inspect the client, service principal, tester group, assignments and flow before retrying. No automatic rollback.'}
+    throw
+} finally {
+    try {Disconnect-MgGraph -ErrorAction Stop | Out-Null} catch {Write-Warning 'Close this process to end the Graph session.'}
+}

@@ -1,0 +1,116 @@
+# Users
+
+Open **Users** to work with customer accounts. You can prepare files and scripts without connecting. Everything that reads or changes the tenant needs a [connection](connect.md).
+
+| Task | What it does |
+| --- | --- |
+| [Create users](#create-users) | Adds one customer, or many from a CSV |
+| [Update profiles](#update-profiles) | Changes details for one person or many |
+| [Convert users](convert-users.md) | Changes how people sign in |
+| [Find users](#find-users) | Shows one person, or saves a list |
+| [Username setup](#username-setup) | Lets customers sign in with a username |
+| [Turn sign-in on or off](#turn-sign-in-on-or-off) | Blocks people, or lets them back in |
+
+To delete or restore someone, use **Users** in the Entra admin center. Entra keeps deleted users for 30 days.
+
+## CSV files
+
+Use comma-separated UTF-8 with a header row and one person per row. **CSV UTF-8 (Comma delimited)** in Excel is right. You can keep the file open in Excel, but save it first, because unsaved changes aren't included. Never put passwords in the file.
+
+The guided setups can write the file for you. To try one without a tenant, load a [sample](../samples).
+
+## Create users
+
+### One customer
+
+Choose **One customer**, how they sign in, and fill in the form. Email and display name are required. **Custom attributes** and the other details are optional and start closed. **Check** looks for the email address first and shows what will be stored. If someone already uses that address, nothing is created and you can open that person instead.
+
+Afterwards, **Open this person** shows their page, where you can add them to groups.
+
+### Several customers
+
+Choose **Help me prepare a CSV** or **I already have a CSV**. The first asks how customers sign in and what to store, then saves a template with the right columns. With your own file, common column names are matched for you, and any other column is left out until you choose what it is.
+
+| AccountType | How they sign in | Good to know |
+| --- | --- | --- |
+| `Password` | Email and password | The app creates a random password and throws it away. Customers choose their own with **Forgot password** |
+| `EmailOTP` | A code sent by email | No [passkeys](sign-in.md#passkeys) yet, and hard to change to a password later. Microsoft doesn't document how to create these, so let customers register themselves if you can |
+| `Federated` | Their employer's Entra account | Pilot with one employee first. Needs `SourceDomain` (the workforce tenant's onmicrosoft.com domain) and `SourceObjectId` (the employee's Entra object ID) |
+
+A file without an `AccountType` column creates password accounts.
+
+**Test Forgot password first.** Create one test customer and [reset the password](https://learn.microsoft.com/en-us/entra/external-id/customers/how-to-enable-password-reset-customers) in your real user flow. If that doesn't work, nobody you create with a password can sign in. No welcome email is sent.
+
+**Details** decides what else to store:
+
+- **First name, last name and username.** A username only works for customers with a password, after the [tenant allows it](#username-setup).
+- **Other details**, such as department, city, employee ID, language and usage location. The mobile phone is a contact number and isn't used for sign-in codes. Usage location is two capital letters, such as US.
+- **Custom attributes in this tenant.** The app and the script check each name and type before they create anyone. For an attribute that belongs to another app, use its full name as the column header, such as `extension_33333333333333333333333333333333_Tier`.
+
+A value that doesn't fit makes its row **Invalid**, and the row is skipped. So is every copy of a repeated email address, and anyone whose address already belongs to an account.
+
+**Check and create** shows the result for each row. You then confirm the number and the tenant's domain. If you choose **Stop**, no new accounts are started, and the app waits up to 45 seconds for the ones already sent.
+
+If a row says **Unknown**, the answer from Entra was lost. Check that person in Entra before you try again. Running the same file again is safe, because existing accounts are skipped.
+
+## Update profiles
+
+For **One person**, search for them and change what you need. This is the same page as [Inspect one user](#inspect-one-user).
+
+For several people, choose **Help me prepare a CSV** for an empty template or, when connected, a file filled with the current values. With your own file, the app suggests a match for each column and flags attributes that aren't in the tenant.
+
+- **Match people** by object ID, which works for everyone, or by the email they sign in with, by password or email code.
+- **Blank cells keep the current value.** This task can't clear a value. Use [Inspect one user](#inspect-one-user) for that.
+- **Usernames** are updated on their own, because they change how someone signs in.
+- Employee IDs are text, so keep leading zeros. Microsoft Graph may refuse the fax number. If it does, the app says so.
+- This task never creates accounts.
+
+**Check and update** lists the old and new value for each person. Each person is read again just before the change. **Conflict** means something changed in between, so check again. Changes made before you stop stay in place.
+
+Custom attributes come from the tenant's b2c-extensions-app. For another app's attribute, choose **Directory extension** and look it up with that app's client ID. The app supports [text, whole numbers and true or false](https://learn.microsoft.com/en-us/graph/api/resources/extensionproperty?view=graph-rest-1.0), and never creates an attribute here.
+
+## Find users
+
+### Inspect one user
+
+1. **Find:** enter a name, email, username or object ID. Enter all of an email address. Part of a name is enough.
+2. **Details:** see custom attributes, common attributes, sign-in and groups. Clear a box to remove its value. Display name and usage location can't be blank.
+3. **Review:** compare each value before and after, then choose **Save changes**.
+
+**Everything else** lists read-only properties. **Show second factors and last sign-in** reads them only when you ask, because they need more access.
+
+- Administrators and accounts synced from on-premises are read-only here.
+- Usernames can be added or changed for customers who sign in with an email and password. They can't be removed.
+- Only cloud security groups with assigned members can be changed. If a smart group's rule still matches someone you remove, its next run adds them back.
+- If a value changed in Entra after you opened the page, nothing is saved. If one part of a save fails, the page says what was saved and what wasn't.
+
+### Reports
+
+**Pull a report** lists many people at once. **Configuration → Open reports** opens the same page.
+
+| Report | What you get |
+| --- | --- |
+| Tenant users | Every account, including guests and disabled ones. Tick **Include usernames** to add them |
+| People who signed in to an app | One row per person with the number of successful sign-ins and the latest time, for 24 hours, 7 days or 30 days |
+
+- For app sign-ins, search for the app by name or paste its client ID. Failed attempts aren't included.
+- Entra only returns the sign-ins it still keeps, so an empty report doesn't mean that nobody ever signed in. Reading sign-in logs also needs a [role such as Reports Reader](https://learn.microsoft.com/en-us/graph/api/signin-list?view=graph-rest-1.0) and can need a license.
+- Double-click a row to inspect that person.
+- **Export CSV** saves a list of real people. Keep it somewhere private. Text that a spreadsheet could run as a formula is made harmless.
+
+## Username setup
+
+Customers with a password can also sign in with a [username](https://learn.microsoft.com/en-us/entra/external-id/customers/how-to-sign-in-alias). The guide has three parts: allow it for the tenant, collect it during sign-up, and give usernames to existing customers.
+
+**Check policy** uses a Graph beta address and needs `SignInIdentifier.Read.All`. You can check it in Entra instead. The saved script previews by default. Turning the policy on asks for `SignInIdentifier.ReadWrite.All` in your PowerShell session.
+
+## Turn sign-in on or off
+
+Choose **Turn off** or **Turn on**, then pick one person or a CSV with an object ID, email or username column. A report saved from **Find users** works too. A list can have up to 5,000 rows.
+
+- Only customers can be changed. Administrators, guests, work accounts and accounts synced from on-premises are left out, with the reason.
+- The account, its groups and its details stay as they are.
+- Apps that are already open can keep working until that sign-in ends, usually within an hour.
+- When you turn sign-in back on, people get back the groups and app access they still have.
+
+Each person is read again before the change. The last step lists who was changed, and **Save the results** writes that list to a CSV. Choose **Save as PowerShell** to do the same in a script. The script contains the object IDs, so keep it private.

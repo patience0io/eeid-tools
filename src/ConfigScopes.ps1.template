@@ -1,0 +1,2 @@
+if ($Areas -contains 'flows') { $scopes += 'EventListener.Read.All' }
+if ($Areas -contains 'authentication') { $scopes += 'Policy.Read.AuthenticationMethod' }

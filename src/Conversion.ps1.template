@@ -1,0 +1,73 @@
+# Moves customers from a password to emailed codes. The account and its ID stay the same.
+# Keep the CSV and journal private. Going back later needs a new account with a new ID.
+$root = 'https://graph.microsoft.com/v1.0/'
+$fields = 'id,identities,accountEnabled,userType,creationType,onPremisesSyncEnabled,mail,userPrincipalName'
+function Assert-Flow {
+    if (!(Test-LocalProvider)) { Write-Warning 'The target provider must exist in this tenant and match the selected flow.'; throw 'Check target provider.' }
+}
+function Get-Login($user) {
+    $user.identities | Where-Object signInType -ne 'userPrincipalName'
+}
+function Get-Plan($row) {
+    $id=[guid]$row.Fields[$objectIndex]
+    $email=$row.Fields[$columns[0]].Trim()
+    $user=Read-Directory ('users/'+$id+'?$select='+$fields)
+    $upn=@($user.identities | Where-Object signInType -eq 'userPrincipalName')
+    $login=@(Get-Login $user)
+    if ($user.id -ne "$id" -or $user.userType -ne 'Member' -or $user.creationType -in 'Invitation','EmailVerified' -or $user.onPremisesSyncEnabled -or
+        $user.accountEnabled -ne $true -or $user.identities.Count -ne 2 -or $upn.Count -ne 1 -or $upn[0].issuerAssignedId -ne $user.userPrincipalName) { throw 'Unexpected account.' }
+    if ($login.Count -ne 1 -or $login[0].signInType -ne 'emailAddress' -or $login[0].issuer -ne $tenant.Domain -or $login[0].issuerAssignedId -ne $email -or
+        ($user.mail -and $user.mail -ne $email) -or (Find-EmailIdentity $email) -ne $id) { throw 'Source identity mismatch.' }
+    [pscustomobject]@{Email=$email;Identities=@($upn[0],[ordered]@{signInType='federated';issuer='mail';issuerAssignedId=$email})}
+}
+function Write-Stage($row,$stage) {
+    $row.Status=$stage
+    $line=$row | Select-Object Record,Status,UserId
+    $writer.WriteLine((@{TenantId=$TenantId;Flow=$flowId;Target=$target;CsvHash=$expectedFile;At=[datetime]::UtcNow.ToString('o');Row=$line} | ConvertTo-Json -Depth 6 -Compress))
+    $writer.Flush()
+}
+function Show-Plan { $records | Select-Object Record,Status,UserId }
+Assert-Flow
+Write-Warning 'These customers lose their password and any passkey. Email code customers cannot use passkeys today, and going back needs a new account with a new ID.'
+$plans=@{}
+foreach ($row in $records) {
+    $row.UserId=[guid]$row.Fields[$objectIndex]
+    try {
+        $plans[$row.Record]=Get-Plan $row
+        $row.Status='Preview in-place OTP'
+    } catch { $row.Status='Blocked - verify the account and its identities' }
+}
+if (!$Apply) { Show-Plan; return }
+Show-Plan | Format-List | Out-Host
+if (!$Journal -or $plans.Count -ne $records.Count) { Write-Warning 'Supply a fresh journal and resolve all blocked rows. No changes made.'; Show-Plan; return }
+Write-Host 'Try this with one test customer first. There is no automatic way back.'
+if ((Read-Host "Type $($tenant.Domain) to continue") -ne $tenant.Domain -or (Read-Host 'Type OTP PILOT') -cne 'OTP PILOT') { throw 'Not confirmed.' }
+$fresh = Get-VerifiedTenant
+if ($fresh.Name -ne $tenant.Name -or $fresh.Domain -ne $tenant.Domain) { throw 'Changed tenant.' }
+Assert-Flow
+$stream=[IO.File]::Open($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Journal),[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read)
+$writer=[IO.StreamWriter]::new($stream)
+try {
+    foreach ($row in $records) { Write-Stage $row 'Not run' }
+    foreach ($row in $records) {
+        try {
+            $plan=$plans[$row.Record]
+            Assert-Flow
+            if (((Get-Plan $row) | ConvertTo-Json -Depth 6 -Compress) -cne ($plan | ConvertTo-Json -Depth 6 -Compress)) { throw 'Stale preview.' }
+            Write-Stage $row 'Pending identity change'
+            $response=Invoke-MgGraphRequest -Method PATCH -Uri ($root+"users/$($row.UserId)") -Body (@{identities=$plan.Identities} | ConvertTo-Json -Depth 6 -Compress) -ContentType 'application/json' -OutputType HttpResponseMessage -SkipHttpErrorCheck
+            try { if ([int]$response.StatusCode -ne 204) { throw 'Write unconfirmed.' } } finally { $response.Dispose() }
+            Write-Stage $row 'Identity changed'
+            $null=Read-Settled {
+                $login=Get-Login (Read-Directory ('users/'+$row.UserId+'?$select='+$fields))
+                if ($login.signInType -eq 'federated' -and $login.issuer -eq 'mail' -and $login.issuerAssignedId -eq $plan.Email) { $login }
+            } 'Verify identity.'
+            Write-Stage $row 'Identity updated - test OTP sign-in'
+        } catch {
+            Write-Stage $row "Stopped - verify after $($row.Status)"
+            Write-Warning 'Stopped. Inspect the account and the journal before any further changes.'
+            break
+        }
+    }
+} finally { $writer.Dispose() }
+Show-Plan

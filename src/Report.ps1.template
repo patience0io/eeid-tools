@@ -1,0 +1,73 @@
+function Protect-Cell([string]$value) {
+    if ($value -match '^\s*[=+@-]') { return "'"+$value }
+    return $value
+}
+function Stamp([datetimeoffset]$time) { $time.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ",[cultureinfo]::InvariantCulture) }
+$end=[datetimeoffset]::FromUnixTimeSeconds([datetimeoffset]::UtcNow.ToUnixTimeSeconds())
+$until=Stamp $end
+$from=''
+$targetId=''
+$rows=@{}
+$seen=@{}
+if ($report -eq 'TenantUsers') {
+    $path='users?$select=id,displayName,userPrincipalName,mail'
+    if($IncludeUsername){$path+=',identities'}
+} else {
+    $targetId="$ReportId"
+    $start=$end.AddDays(-$Days)
+    $from=Stamp $start
+    $path='auditLogs/signIns?$filter='+[uri]::EscapeDataString("appId eq '$ReportId' and createdDateTime ge $from and createdDateTime le $until")
+    Write-Host "Successful sign-ins available in retained logs | $from to $until"
+}
+Read-AllPages $path | ForEach-Object {
+    $item=$_
+    $include=$true
+    $id=$item.id
+    $type='user'
+    $display=$item.displayName
+    $mail=$item.mail
+    $successes=$null
+    $latest=''
+    if ($report -eq 'AppSignIns') {
+        $id=$item.userId
+        $include=$item.appId -eq "$ReportId" -and $null -ne $item.status.errorCode -and $item.status.errorCode -eq 0 -and
+            $id -and [guid]$id -ne [guid]::Empty -and !$seen[$item.id]
+        if ($include) {
+            $time=[datetimeoffset]$item.createdDateTime
+            $include=$time -ge $start -and $time -le $end
+            if ($include) {
+                $seen[$item.id]=$true
+                $type='user'
+                $mail=''
+                $display=$item.userDisplayName
+                $latest=Stamp $time
+                $successes=1
+                if ($rows.ContainsKey($id)) {
+                    $successes+=$rows[$id].Successes
+                    if ($rows[$id].LatestUtc -gt $latest) {
+                        $rows[$id].Successes=$successes
+                        $include=$false
+                    }
+                }
+            }
+        }
+    }
+    if ($include) {
+        $rows[$id]=[pscustomobject][ordered]@{
+            TenantId="$TenantId";Report=$report;TargetId=$targetId;FromUtc=$from;UntilUtc=$until
+            ObjectId=([guid]$id).ToString();Type=(Protect-Cell $type);DisplayName=(Protect-Cell $display)
+            UserPrincipalName=(Protect-Cell $item.userPrincipalName);Mail=(Protect-Cell $mail)
+            Successes=$successes;LatestUtc=$latest
+            Username=if($IncludeUsername){Protect-Cell ([string](($item.identities|Where-Object signInType -eq userName).issuerAssignedId))}else{''}
+        }
+    }
+}
+$result=@($rows.Values | Sort-Object DisplayName,ObjectId)
+if ($ExportPath) {
+    if ($result.Count) { $result | Export-Csv -LiteralPath $ExportPath -Encoding utf8BOM -NoTypeInformation -NoClobber }
+    else {
+        'TenantId,Report,TargetId,FromUtc,UntilUtc,ObjectId,Type,DisplayName,UserPrincipalName,Mail,Successes,LatestUtc,Username' |
+            Out-File -LiteralPath $ExportPath -Encoding utf8BOM -NoClobber
+    }
+    Write-Host "Exported $($result.Count) rows."
+} else { $result }

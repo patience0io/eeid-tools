@@ -1,0 +1,104 @@
+<UserControl x:Class="Eeid.DomainGuide" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" FontFamily="Segoe UI" FontSize="14" Foreground="#162F42">
+ <UserControl.Resources>
+  <BooleanToVisibilityConverter x:Key="Shown"/>
+  <Style x:Key="Heading" TargetType="TextBlock">
+   <Setter Property="Foreground" Value="#162F42"/><Setter Property="FontSize" Value="19"/><Setter Property="FontWeight" Value="SemiBold"/>
+   <Setter Property="Margin" Value="0,0,0,10"/><Setter Property="TextWrapping" Value="Wrap"/>
+  </Style>
+  <Style x:Key="Hint" TargetType="Border">
+   <Setter Property="CornerRadius" Value="8"/><Setter Property="Padding" Value="14,10"/>
+   <Setter Property="Background" Value="#E7F5F2"/><Setter Property="Margin" Value="0,4,0,0"/>
+  </Style>
+  <DataTemplate x:Key="CopyRow">
+   <DockPanel Margin="0,0,0,7">
+    <Button DockPanel.Dock="Right" Content="Copy" Tag="{Binding Value}" Click="CopyValue" Visibility="{Binding Ready,Converter={StaticResource Shown}}" Style="{DynamicResource Quiet}" Padding="11,5" FontSize="13" Margin="8,0,0,0" VerticalAlignment="Bottom" AutomationProperties.Name="{Binding Label,StringFormat='Copy {0}'}"/>
+    <StackPanel>
+     <TextBlock Text="{Binding Label}" FontSize="13" FontWeight="SemiBold" Foreground="#405970"/>
+     <TextBox Text="{Binding Value,Mode=OneWay}" IsReadOnly="True" FontFamily="Consolas" FontSize="13" Padding="8,5" Margin="0,3,0,0" Background="#F6F9FB" TextWrapping="Wrap" AutomationProperties.Name="{Binding Label}"/>
+    </StackPanel>
+   </DockPanel>
+  </DataTemplate>
+ </UserControl.Resources>
+ <Border CornerRadius="14" Background="White" Margin="14">
+  <Border.Effect><DropShadowEffect ShadowDepth="3" BlurRadius="14" Opacity=".28"/></Border.Effect>
+  <DockPanel>
+   <Border DockPanel.Dock="Top" CornerRadius="14,14,0,0" Background="#123B4A" Padding="23,15" MouseLeftButtonDown="DragHeader">
+    <DockPanel>
+     <Button Content="✕" Click="CloseGuide" DockPanel.Dock="Right" Background="#285160" Padding="10,6" AutomationProperties.Name="Close custom domain guide"/>
+     <Border CornerRadius="11" Width="46" Height="46" Background="#126C69" Margin="0,0,15,0">
+      <TextBlock FontFamily="Segoe MDL2 Assets" FontSize="23" Foreground="White" Text="&#xE774;" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+     </Border>
+     <StackPanel>
+      <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="#8DE2DC" Text="BRANDING     /     SETUP GUIDE"/>
+      <TextBlock FontSize="23" FontWeight="SemiBold" Foreground="White" Text="Sign in on your own domain"/>
+     </StackPanel>
+    </DockPanel>
+   </Border>
+   <Border DockPanel.Dock="Bottom" Background="#F3F7FA" CornerRadius="0,0,14,14" Padding="24,12">
+    <DockPanel>
+     <Button x:Name="Next" DockPanel.Dock="Right" Click="NextPage" Content="Next   →" MinWidth="90"/>
+     <Button Style="{DynamicResource Quiet}" Click="OpenDocs" DockPanel.Dock="Left" Content="Microsoft Learn  ↗"/>
+     <TextBlock x:Name="Feedback" VerticalAlignment="Center" Margin="14,0" FontSize="13" TextWrapping="Wrap" Foreground="#895114" AutomationProperties.LiveSetting="Polite"/>
+    </DockPanel>
+   </Border>
+   <TabControl x:Name="Pages" Style="{DynamicResource GuideTabs}" Margin="24,14,24,0" SelectionChanged="ChangePage" AutomationProperties.Name="Custom domain steps">
+    <TabItem Header="Plan">
+     <StackPanel>
+      <TextBlock Style="{StaticResource Heading}" Text="Which address will customers see?"/>
+      <TextBlock Text="Sign-in hostname" FontWeight="SemiBold"/>
+      <TextBox x:Name="Host" MaxLength="260" Margin="0,4,0,8" TextChanged="ChangePlan" AutomationProperties.Name="Sign-in hostname" ToolTip="login.contoso.com"/>
+      <UniformGrid Columns="2">
+       <StackPanel Margin="0,0,6,0"><TextBlock Text="Tenant subdomain" FontWeight="SemiBold"/><TextBox x:Name="Subdomain" MaxLength="120" Margin="0,4,0,0" TextChanged="ChangePlan" AutomationProperties.Name="Tenant subdomain" ToolTip="The part before .ciamlogin.com"/></StackPanel>
+       <StackPanel Margin="6,0,0,0"><TextBlock Text="Tenant ID" FontWeight="SemiBold"/><TextBox x:Name="TenantId" MaxLength="40" Margin="0,4,0,0" TextChanged="ChangePlan" AutomationProperties.Name="Tenant ID"/></StackPanel>
+      </UniformGrid>
+      <ItemsControl x:Name="Needs" ItemTemplate="{DynamicResource GuideRow}" Margin="0,14,0,0"/>
+      <Border Style="{StaticResource Hint}">
+       <TextBlock TextWrapping="Wrap" Foreground="#124F50"><Bold>Azure charges apply.</Bold> Front Door Standard has a monthly base fee of about $35 USD plus usage. Check current pricing before you deploy.</TextBlock>
+      </Border>
+     </StackPanel>
+    </TabItem>
+    <TabItem Header="1. Entra">
+     <StackPanel>
+      <TextBlock Style="{StaticResource Heading}" Text="Verify the hostname in Entra"/>
+      <ItemsControl x:Name="VerifySteps" ItemTemplate="{DynamicResource GuideRow}"/>
+      <ItemsControl x:Name="VerifyRecord" ItemTemplate="{StaticResource CopyRow}" Margin="0,6,0,0"/>
+     </StackPanel>
+    </TabItem>
+    <TabItem Header="2. Front Door">
+     <StackPanel>
+      <TextBlock Style="{StaticResource Heading}" Text="Deploy Azure Front Door"/>
+      <DockPanel Margin="0,0,0,10">
+       <Button x:Name="SaveFile" DockPanel.Dock="Right" Click="SaveTemplate" Content="Save Bicep file…" Margin="12,0,0,0" VerticalAlignment="Center"/>
+       <TextBlock TextWrapping="Wrap" Foreground="#405970" Text="Save the file, open PowerShell in its folder, then run these with Azure CLI. This app doesn’t deploy anything."/>
+      </DockPanel>
+      <ItemsControl x:Name="Commands" ItemTemplate="{StaticResource CopyRow}"/>
+     </StackPanel>
+    </TabItem>
+    <TabItem Header="3. DNS">
+     <StackPanel>
+      <TextBlock Style="{StaticResource Heading}" Text="Point the hostname at Front Door"/>
+      <ItemsControl x:Name="Records" ItemTemplate="{StaticResource CopyRow}"/>
+      <ItemsControl x:Name="DnsSteps" ItemTemplate="{DynamicResource GuideRow}" Margin="0,8,0,0"/>
+      <Border Style="{StaticResource Hint}">
+       <TextBlock TextWrapping="Wrap" Foreground="#124F50"><Bold>To undo later,</Bold> move your apps back first. Then delete the CNAME, the Azure resource group and the custom URL domain in Entra, in that order.</TextBlock>
+      </Border>
+     </StackPanel>
+    </TabItem>
+    <TabItem Header="4. Test">
+     <StackPanel>
+      <TextBlock Style="{StaticResource Heading}" Text="Check it, then move your apps"/>
+      <Border BorderBrush="#D8E4EB" BorderThickness="1" CornerRadius="9" Padding="14,11" Margin="0,0,0,10">
+       <DockPanel>
+        <Button x:Name="CheckHost" DockPanel.Dock="Right" Click="CheckDomain" Content="Check domain" Margin="12,0,0,0" VerticalAlignment="Center"/>
+        <TextBlock x:Name="CheckResult" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+       </DockPanel>
+      </Border>
+      <ItemsControl x:Name="TestSteps" ItemTemplate="{DynamicResource GuideRow}"/>
+      <ItemsControl x:Name="Addresses" ItemTemplate="{StaticResource CopyRow}" Margin="0,4,0,0"/>
+     </StackPanel>
+    </TabItem>
+   </TabControl>
+  </DockPanel>
+ </Border>
+</UserControl>

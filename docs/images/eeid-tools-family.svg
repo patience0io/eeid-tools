@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" role="img" aria-labelledby="t d">
+  <title id="t">Three tools for Entra External ID</title>
+  <desc id="d">Administrators run the tenant with Tools for Entra External ID, a Windows app. Customers manage their own account in Account Portal, a website you host. Developers and support check sign-in with SSO Test App. All three work with your external tenant.</desc>
+  <style>
+    text { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; font-size: 14px; fill: #242424; }
+    .page { fill: #ffffff; stroke: #d1d1d1; }
+    .card { fill: #fafafa; stroke: #d1d1d1; }
+    .who { font-size: 17px; font-weight: 600; } .job, .note { font-size: 13px; fill: #616161; }
+    .tool { font-size: 17px; font-weight: 600; fill: #ffffff; } .kind { font-size: 13px; fill: #ffffff; }
+    .icon { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    .tick { fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+    .line { fill: none; stroke-width: 1.8; }
+    .a { stroke: #0f6cbd; } .b { stroke: #7a4fb5; } .c { stroke: #03787c; }
+    .fa { fill: #0f6cbd; } .fb { fill: #7a4fb5; } .fc { fill: #03787c; }
+    .ta { fill: #ebf3fc; } .tb { fill: #f3ecfa; } .tc { fill: #e3f4f4; }
+    .tenant { fill: #f0f0f0; stroke: #8a8a8a; } .big { font-size: 17px; font-weight: 600; }
+    @media (prefers-color-scheme: dark) {
+      text { fill: #f0f0f0; } .page { fill: #1f1f1f; stroke: #525252; } .card { fill: #292929; stroke: #525252; }
+      .job, .note { fill: #c7c7c7; } .tool, .kind { fill: #ffffff; }
+      .a { stroke: #62abf5; } .b { stroke: #b99be0; } .c { stroke: #4fc3c7; }
+      .ha { fill: #62abf5; } .hb { fill: #b99be0; } .hc { fill: #4fc3c7; }
+      .ta { fill: #10304d; } .tb { fill: #37294a; } .tc { fill: #0d3b3d; }
+      .tenant { fill: #333333; stroke: #a0a0a0; }
+    }
+  </style>
+  <defs>
+    <marker id="ma" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path class="fa ha" d="M0 0 L10 5 L0 10 z"/></marker>
+    <marker id="mb" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path class="fb hb" d="M0 0 L10 5 L0 10 z"/></marker>
+    <marker id="mc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path class="fc hc" d="M0 0 L10 5 L0 10 z"/></marker>
+  </defs>
+  <rect class="page" x="0.5" y="0.5" width="999" height="539" rx="12"/>
+
+  <!-- Tools for Entra External ID -->
+  <circle class="ta" cx="53" cy="50" r="25"/>
+  <g class="icon a" transform="translate(53 50)"><rect x="-13" y="-12" width="26" height="18" rx="2.5"/><path d="M-6 12 H6 M0 6 V12"/></g>
+  <text class="who" x="89" y="46">Administrators</text>
+  <text class="job" x="89" y="65">run the tenant</text>
+  <rect class="card" x="25" y="92" width="306" height="308" rx="10"/>
+  <path class="fa" d="M25 158 V102 a10 10 0 0 1 10 -10 H321 a10 10 0 0 1 10 10 V158 z"/>
+  <text class="tool" x="43" y="121">Tools for Entra External ID</text>
+  <text class="kind" x="43" y="142">Windows app, on your computer</text>
+  <circle class="ta" cx="53" cy="184" r="10"/><path class="tick a" d="M48.5 184 l3.2 3.4 l6 -6.6"/>
+  <text x="73" y="189">Create and update customers in bulk</text>
+  <circle class="ta" cx="53" cy="220" r="10"/><path class="tick a" d="M48.5 220 l3.2 3.4 l6 -6.6"/>
+  <text x="73" y="225">See and edit custom attributes</text>
+  <circle class="ta" cx="53" cy="256" r="10"/><path class="tick a" d="M48.5 256 l3.2 3.4 l6 -6.6"/>
+  <text x="73" y="261">Keep groups in step with attributes</text>
+  <circle class="ta" cx="53" cy="292" r="10"/><path class="tick a" d="M48.5 292 l3.2 3.4 l6 -6.6"/>
+  <text x="73" y="297">Require MFA without lockouts</text>
+  <circle class="ta" cx="53" cy="328" r="10"/><path class="tick a" d="M48.5 328 l3.2 3.4 l6 -6.6"/>
+  <text x="73" y="333">Move customers to a password</text>
+  <circle class="ta" cx="53" cy="364" r="10"/><path class="tick a" d="M48.5 364 l3.2 3.4 l6 -6.6"/>
+  <text x="73" y="369">Save and compare tenant settings</text>
+  <path class="line a" d="M178.0 404 V460" marker-start="url(#ma)" marker-end="url(#ma)"/>
+  <text class="note" x="190.0" y="437">Microsoft Graph</text>
+
+  <!-- Account Portal -->
+  <circle class="tb" cx="375" cy="50" r="25"/>
+  <g class="icon b" transform="translate(375 50)"><circle cx="0" cy="-5" r="6.5"/><path d="M-12 13 C-12 0 12 0 12 13"/></g>
+  <text class="who" x="411" y="46">Customers</text>
+  <text class="job" x="411" y="65">manage their own account</text>
+  <rect class="card" x="347" y="92" width="306" height="308" rx="10"/>
+  <path class="fb" d="M347 158 V102 a10 10 0 0 1 10 -10 H643 a10 10 0 0 1 10 10 V158 z"/>
+  <text class="tool" x="365" y="121">Account Portal</text>
+  <text class="kind" x="365" y="142">Website, in your Azure subscription</text>
+  <circle class="tb" cx="375" cy="184" r="10"/><path class="tick b" d="M370.5 184 l3.2 3.4 l6 -6.6"/>
+  <text x="395" y="189">Add and remove passkeys</text>
+  <circle class="tb" cx="375" cy="220" r="10"/><path class="tick b" d="M370.5 220 l3.2 3.4 l6 -6.6"/>
+  <text x="395" y="225">Optional: see and edit their profile</text>
+  <circle class="tb" cx="375" cy="256" r="10"/><path class="tick b" d="M370.5 256 l3.2 3.4 l6 -6.6"/>
+  <text x="395" y="261">Optional: see their groups</text>
+  <circle class="tb" cx="375" cy="292" r="10"/><path class="tick b" d="M370.5 292 l3.2 3.4 l6 -6.6"/>
+  <text x="395" y="297">Optional: change password</text>
+  <circle class="tb" cx="375" cy="328" r="10"/><path class="tick b" d="M370.5 328 l3.2 3.4 l6 -6.6"/>
+  <text x="395" y="333">Optional: change username or email</text>
+  <circle class="tb" cx="375" cy="364" r="10"/><path class="tick b" d="M370.5 364 l3.2 3.4 l6 -6.6"/>
+  <text x="395" y="369">Optional: ask to move to a password</text>
+  <path class="line b" d="M500.0 404 V460" marker-start="url(#mb)" marker-end="url(#mb)"/>
+  <text class="note" x="512.0" y="437">Sign-in, passkeys and Graph</text>
+
+  <!-- SSO Test App -->
+  <circle class="tc" cx="697" cy="50" r="25"/>
+  <g class="icon c" transform="translate(697 50)"><path d="M0 -14 L12 -9 V0 C12 7 6 12 0 14 C-6 12 -12 7 -12 0 V-9 Z"/><path d="M-5 0 L-1 4 L6 -4"/></g>
+  <text class="who" x="733" y="46">Developers and support</text>
+  <text class="job" x="733" y="65">check that sign-in works</text>
+  <rect class="card" x="669" y="92" width="306" height="308" rx="10"/>
+  <path class="fc" d="M669 158 V102 a10 10 0 0 1 10 -10 H965 a10 10 0 0 1 10 10 V158 z"/>
+  <text class="tool" x="687" y="121">SSO Test App</text>
+  <text class="kind" x="687" y="142">Website, on your computer or shared</text>
+  <circle class="tc" cx="697" cy="184" r="10"/><path class="tick c" d="M692.5 184 l3.2 3.4 l6 -6.6"/>
+  <text x="717" y="189">Sign in with OIDC or SAML</text>
+  <circle class="tc" cx="697" cy="220" r="10"/><path class="tick c" d="M692.5 220 l3.2 3.4 l6 -6.6"/>
+  <text x="717" y="225">Read every claim in plain English</text>
+  <circle class="tc" cx="697" cy="256" r="10"/><path class="tick c" d="M692.5 256 l3.2 3.4 l6 -6.6"/>
+  <text x="717" y="261">See if a sign-in used MFA</text>
+  <circle class="tc" cx="697" cy="292" r="10"/><path class="tick c" d="M692.5 292 l3.2 3.4 l6 -6.6"/>
+  <text x="717" y="297">Compare two sign-ins</text>
+  <circle class="tc" cx="697" cy="328" r="10"/><path class="tick c" d="M692.5 328 l3.2 3.4 l6 -6.6"/>
+  <text x="717" y="333">Decode tokens and errors offline</text>
+  <circle class="tc" cx="697" cy="364" r="10"/><path class="tick c" d="M692.5 364 l3.2 3.4 l6 -6.6"/>
+  <text x="717" y="369">Test sign-out</text>
+  <path class="line c" d="M822.0 404 V460" marker-start="url(#mc)" marker-end="url(#mc)"/>
+  <text class="note" x="834.0" y="437">OIDC and SAML</text>
+
+  <rect class="tenant" x="25" y="464" width="950" height="54" rx="10"/>
+  <text class="big" x="500" y="488" text-anchor="middle">Your Entra External ID tenant</text>
+  <text class="note" x="500" y="507" text-anchor="middle">Hosted by Microsoft</text>
+</svg>

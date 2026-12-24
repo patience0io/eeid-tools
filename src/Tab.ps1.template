@@ -1,0 +1,201 @@
+#Requires -Version 7.4
+# EEID Tools | Starts a PowerShell tab in the app
+# The app runs this file. The tab uses the app's sign-in: it asks for access when it needs it, and gets a token that
+# ends by itself. The sign-in itself stays in the app. Nothing here is written to disk.
+param([Parameter(Mandatory)][string]$Link)
+
+$global:EeidTab = & {
+    $pipe = [IO.Pipes.NamedPipeClientStream]::new('.',$Link,[IO.Pipes.PipeDirection]::InOut,[IO.Pipes.PipeOptions]::CurrentUserOnly)
+    $pipe.Connect(15000)
+    $plain = [Text.UTF8Encoding]::new($false)
+    $reader = [IO.StreamReader]::new($pipe,$plain,$false,4096,$true)
+    $writer = [IO.StreamWriter]::new($pipe,$plain,4096,$true)
+    $writer.AutoFlush = $true
+    $work = $reader.ReadLine() | ConvertFrom-Json -AsHashtable
+    [pscustomobject]@{
+        Name=$work.name; Tenant=$work.tenantName; TenantId=[guid]$work.tenant; Domain=$work.domain; ClientId=[guid]$work.client; User=$work.user
+        Run=[bool]$work.run; Work=$null; Module=$null; Reader=$reader; Writer=$writer; Connected=$false; Scopes=@(); Renew=[DateTimeOffset]::MinValue; Expires=[DateTimeOffset]::MinValue; Warned=''
+    }
+}
+
+function global:Send-EeidTab([hashtable]$Message) {
+    try { $global:EeidTab.Writer.WriteLine(($Message | ConvertTo-Json -Compress -Depth 4)) } catch { }
+}
+
+# Returns nothing when connected, otherwise the reason. Without -Browser it never asks the person for anything.
+function global:Connect-EeidTab([string[]]$Scopes,[switch]$Browser) {
+    $tab = $global:EeidTab
+    Send-EeidTab @{ scopes=@($Scopes); browser=[bool]$Browser }
+    try { $answer = $tab.Reader.ReadLine() | ConvertFrom-Json -AsHashtable } catch { $answer = $null }
+    if (!$answer) { return 'closed' }
+    if (!$answer.token) { return [string]$answer.error }
+    $retry = $null
+    if ($tab.Connected) { $retry = (Microsoft.Graph.Authentication\Get-MgRequestContext).MaxRetry }
+    try { Microsoft.Graph.Authentication\Connect-MgGraph -AccessToken (ConvertTo-SecureString $answer.token -AsPlainText -Force) -NoWelcome -ErrorAction Stop | Out-Null }
+    catch { return "Microsoft Graph PowerShell refused the sign-in. $($_.Exception.Message)" }
+    # A script can turn off repeats. A new token must not turn them on again.
+    if ($null -ne $retry) { Microsoft.Graph.Authentication\Set-MgRequestContext -MaxRetry $retry | Out-Null }
+    $tab.Connected = $true
+    $tab.Scopes = @($Scopes)
+    $tab.Expires = [DateTimeOffset]::Parse($(if ($answer.expires -is [datetime]) { $answer.expires.ToUniversalTime().ToString('O') } else { "$($answer.expires)" }),[cultureinfo]::InvariantCulture)
+    $tab.Renew = $tab.Expires.AddMinutes(-5)
+    $tab.Warned = ''
+}
+
+function global:Update-EeidTab {
+    $tab = $global:EeidTab
+    $reason = Connect-EeidTab $tab.Scopes
+    if (!$reason) { return }
+    # The token still works for a few minutes. Ask again soon, but not with every request.
+    $tab.Renew = [DateTimeOffset]::UtcNow.AddSeconds(30)
+    if ([DateTimeOffset]::UtcNow -lt $tab.Expires -or $tab.Warned -eq $reason) { return }
+    $tab.Warned = $reason
+    if ($reason -eq 'closed') { $reason = 'The app that signed this tab in is closed.' }
+    Write-Warning "This tab is no longer signed in. $reason"
+}
+
+# Scripts sign in by themselves. In a tab, that means using the sign-in that is already there.
+function global:Connect-MgGraph {
+    param([Alias('AppId')][string]$ClientId,[Alias('Audience','Tenant')][string]$TenantId,[string[]]$Scopes)
+    $tab = $global:EeidTab
+    if ($TenantId -and $TenantId -ne "$($tab.TenantId)" -and $TenantId -ne $tab.Domain) {
+        throw "This tab belongs to $($tab.Name) ($($tab.Domain)). Open a tab for the other tenant and run it there."
+    }
+    $PSBoundParameters.TenantId = "$($tab.TenantId)"
+    $special = @($args | Where-Object { $_ -is [string] -and $_ -match '^-(AccessToken|Cert|Identity|ManagedIdentity|ClientSecret|EnvironmentVariable|UseDevice|Device)' }).Count
+    if (!$special -and (!$ClientId -or $ClientId -eq "$($tab.ClientId)")) {
+        if (!$Scopes) { $Scopes = 'Organization.Read.All' }
+        $reason = Connect-EeidTab $Scopes -Browser:([bool]$ClientId)
+        if (!$reason) { return }
+        if ($ClientId) {
+            if ($reason -eq 'closed') { $reason = 'Open the app and connect to this tenant first.' }
+            Write-Warning $reason
+            throw 'Not signed in.'
+        }
+    }
+    # Setup scripts use Microsoft's own app, with permissions this registration doesn't have.
+    Write-Host 'This script signs in by itself. The sign-in window can open behind this one.' -ForegroundColor Yellow
+    Send-EeidTab @{ state='waiting' }
+    try {
+        Microsoft.Graph.Authentication\Connect-MgGraph @PSBoundParameters @args
+        $tab.Connected = $false
+    } finally { Send-EeidTab @{ state='running' } }
+}
+
+# Renews access in time, so a long script isn't cut off halfway.
+function global:Invoke-MgGraphRequest {
+    $tab = $global:EeidTab
+    if ($tab.Connected -and [DateTimeOffset]::UtcNow -ge $tab.Renew) { Update-EeidTab }
+    if ($MyInvocation.ExpectingInput) { $input | Microsoft.Graph.Authentication\Invoke-MgGraphRequest @args }
+    else { Microsoft.Graph.Authentication\Invoke-MgGraphRequest @args }
+}
+
+# The app shows when a tab waits for an answer, even while its panel is closed.
+function global:Read-Host {
+    Send-EeidTab @{ state='waiting' }
+    try { Microsoft.PowerShell.Utility\Read-Host @args }
+    finally { Send-EeidTab @{ state='running' } }
+}
+
+# The app hands over one script at a time. Nothing comes back when there is none.
+function global:Receive-AppScript {
+    $tab = $global:EeidTab
+    Send-EeidTab @{ work=$true }
+    try { $answer = $tab.Reader.ReadLine() | ConvertFrom-Json -AsHashtable } catch { $answer = $null }
+    $tab.Work = if ($answer.script) { $answer }
+}
+
+# Runs what the app handed over, and leaves the tab open and signed in. The name is only there to be read.
+function global:Start-AppScript([string]$Name) {
+    $tab = $global:EeidTab
+    $work = $tab.Work
+    $tab.Work = $null
+    if (!$work) { Write-Warning 'The app starts this command by itself. Choose the task there.'; return }
+    $result = 'stopped'
+    try {
+        # From here on Ctrl+C ends the script. Before, the prompt could still swallow it.
+        Send-EeidTab @{ state='started' }
+        $parameters = @{}
+        foreach ($name in $work.parameters.Keys) {
+            # A parameter without a value is a switch.
+            $parameters[$name] = if ($null -eq $work.parameters[$name]) { $true } else { $work.parameters[$name] }
+        }
+        $global:LASTEXITCODE = 0
+        # Out-Host prints a closing table right away. Otherwise it can get lost.
+        & $work.script @parameters | Out-Host
+        $result = if ($global:LASTEXITCODE) { 'failed' } else { 'done' }
+    } catch {
+        $result = 'failed'
+        $_ | Out-Host
+    } finally {
+        if ($result -ne 'stopped') { Send-EeidTab @{ state=$result } }
+        # A script can sign out, or sign in as another app. The prompt takes the app's sign-in again.
+        $tab.Connected = $false
+        $tab.Renew = $tab.Expires = [DateTimeOffset]::MinValue
+        $tab.Warned = ''
+    }
+    Write-Host ''
+    if ($result -eq 'done') { Write-Host 'The script has ended.' -ForegroundColor Green }
+    else { Write-Host 'The script ended with an error.' -ForegroundColor Red }
+    Write-Host ''
+}
+
+function global:Initialize-EeidTab {
+    $tab = $global:EeidTab
+    $tab.Module = $false
+    try {
+        Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0 -Scope Global -ErrorAction Stop
+        $tab.Module = $true
+    } catch {
+        Write-Warning 'Microsoft.Graph.Authentication 2.42 or later is missing. Install it once, then open a new tab: Install-Module Microsoft.Graph.Authentication -Scope CurrentUser'
+    }
+}
+
+function global:prompt {
+    $tab = $global:EeidTab
+    # A script that was stopped before it began must not start later.
+    $tab.Work = $null
+    if ($null -eq $tab.Module) { Initialize-EeidTab }
+    # A script signs out when it ends. The tab stays signed in until it is closed.
+    if ($tab.Module -and ([DateTimeOffset]::UtcNow -ge $tab.Renew -or ($tab.Connected -and !(Microsoft.Graph.Authentication\Get-MgContext)))) {
+        $tab.Scopes = @('Organization.Read.All')
+        Update-EeidTab
+    }
+    Send-EeidTab @{ state='ready'; takes=$tab.Takes }
+    $place = Split-Path -Leaf $PWD.ProviderPath
+    "$($tab.Name)  $(if ($place) { $place } else { $PWD.ProviderPath })> "
+}
+
+if (Get-Command PSReadLine\PSConsoleHostReadLine -ErrorAction Ignore) {
+    $EeidTab | Add-Member Takes $true
+    function global:PSConsoleHostReadLine {
+        # The app presses F24, a key that keyboards don't have, to start a script at this prompt. Set each time, because changing the edit mode drops it.
+        PSReadLine\Set-PSReadLineKeyHandler -Chord F24 -BriefDescription 'Start-AppScript' -ScriptBlock {
+            Receive-AppScript
+            if (!$global:EeidTab.Work) { return }
+            [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine()
+            [Microsoft.PowerShell.PSConsoleReadLine]::Insert("Start-AppScript '$($global:EeidTab.Work.title -replace "'","''")'")
+            [Microsoft.PowerShell.PSConsoleReadLine]::AcceptLine()
+        }
+        $line = PSReadLine\PSConsoleHostReadLine
+        Send-EeidTab @{ state='running' }
+        $line
+    }
+} else { $EeidTab | Add-Member Takes $false }
+
+if ($EeidTab.Run) {
+    Receive-AppScript
+    Start-AppScript
+} else {
+    $EeidTab.Scopes = @('Organization.Read.All')
+    Write-Host "$($EeidTab.Tenant)" -ForegroundColor Cyan -NoNewline
+    Write-Host "  $($EeidTab.Domain)"
+    Initialize-EeidTab
+    if ($EeidTab.Module) {
+        $reason = Connect-EeidTab $EeidTab.Scopes
+        if ($reason) { Write-Warning "Not signed in. $(if ($reason -eq 'closed') { 'Open the app and connect to this tenant.' } else { $reason })" }
+        else { Write-Host "Signed in as $($EeidTab.User). Commands here can change this tenant." }
+    }
+    Write-Host ''
+}
+Remove-Variable Link -ErrorAction Ignore

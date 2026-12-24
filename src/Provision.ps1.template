@@ -1,0 +1,137 @@
+function Get-AccountKind($Fields) {
+    if ($typeIndex -lt 0) { return 'Password' }
+    return $Fields[$typeIndex].Trim()
+}
+function Get-WorkforceIssuer($Fields) {
+    "https://login.microsoftonline.com/$($Fields[$domainIndex].Trim().ToLowerInvariant())/v2.0$TenantId"
+}
+function Find-Account($Fields) {
+    $email=$Fields[$columns[0]].Trim()
+    $id=Find-EmailIdentity $email
+    if($usernameIndex -ge 0 -and $Fields[$usernameIndex].Trim()){
+        $owner=Find-Identity $Fields[$usernameIndex].Trim()
+        if($owner -and $owner -ne $id){throw "Username already used."}
+    }
+    if ($id) { return $id }
+    if ((Get-AccountKind $Fields) -eq 'Federated') {
+        $id=Find-Identity ([guid]$Fields[$subjectIndex]).ToString() (Get-WorkforceIssuer $Fields)
+        if ($id) { return $id }
+    }
+    $mail=$email.Replace("'","''")
+    $data=Read-Directory ('users?$select=id&$filter=' + [uri]::EscapeDataString("mail eq '$mail'"))
+    if ($data.value -isnot [array] -or $data.value.Count -gt 1 -or $data.'@odata.nextLink') { throw 'Ambiguous mail.' }
+    if ($data.value.Count) {
+        if (!$data.value[0].id) { throw 'Missing ID.' }
+        return [guid]$data.value[0].id
+    }
+}
+function New-RandomPassword {
+    do { $v=[Security.Cryptography.RandomNumberGenerator]::GetString('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!_%',24) }
+    until ($v -cmatch '[a-z]' -and $v -cmatch '[A-Z]' -and $v -match '[0-9]' -and $v -match '[!_%]')
+    $v
+}
+function New-Account($record) {
+    $Fields=$record.Fields
+    $kind=Get-AccountKind $Fields
+    $payload = @{
+        accountEnabled = $true
+        displayName = $Fields[$columns[1]].Trim()
+        identities = @(@{ signInType='emailAddress'; issuer=$tenant.Domain; issuerAssignedId=$Fields[$columns[0]].Trim() })
+        passwordPolicies = 'DisablePasswordExpiration'
+        passwordProfile = @{
+            forceChangePasswordNextSignIn = $false
+            password = (New-RandomPassword)
+        }
+    }
+    if($kind -eq 'Password' -and $usernameIndex -ge 0 -and $Fields[$usernameIndex].Trim()){
+        $payload.identities+=@{signInType='userName';issuer=$tenant.Domain;issuerAssignedId=$Fields[$usernameIndex].Trim()}
+    }
+    if ($kind -ne 'Password') {
+        $payload.Remove('passwordPolicies')
+        $payload.Remove('passwordProfile')
+        $payload.mail=$Fields[$columns[0]].Trim()
+        if ($kind -eq 'EmailOTP') {
+            $payload.identities=@(@{ signInType='federated'; issuer='mail'; issuerAssignedId=$payload.mail })
+        } elseif ($kind -eq 'Federated') {
+            $payload.identities=@(@{ signInType='federated'; issuer=(Get-WorkforceIssuer $Fields); issuerAssignedId=([guid]$Fields[$subjectIndex]).ToString() })
+        } else { throw 'Check AccountType.' }
+    }
+    if ($columns[2] -ge 0 -and $Fields[$columns[2]].Trim()) { $payload.givenName = $Fields[$columns[2]].Trim() }
+    if ($columns[3] -ge 0 -and $Fields[$columns[3]].Trim()) { $payload.surname = $Fields[$columns[3]].Trim() }
+    foreach ($field in $mapping) {
+        $text = $Fields[$field.Column].Trim()
+        if ($text) { $payload[$field.Name] = ConvertTo-FieldValue $text $field.Type }
+    }
+    $response = Invoke-MgGraphRequest -Method POST -Uri 'https://graph.microsoft.com/v1.0/users' -Body ($payload | ConvertTo-Json -Depth 5 -Compress) -ContentType 'application/json' -OutputType HttpResponseMessage -SkipHttpErrorCheck
+    try {
+        if (!$response.IsSuccessStatusCode) { throw 'Check tenant before rerun.' }
+        $created = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+        if (!$created.id -or [guid]$created.id -eq [guid]::Empty) { throw 'Missing object ID.' }
+        $record.UserId=[guid]$created.id
+        if ($payload.identities.Count -gt 1) {
+            # The account exists. A slow read must not turn a confirmed creation into an uncertain one.
+            $alias=$payload.identities[1]
+            try {
+                $null=Read-Settled {
+                    $seen=Read-Directory ('users/'+$record.UserId+'?$select=id,identities')
+                    if ($seen.id -eq "$($record.UserId)" -and @($seen.identities | Where-Object { $_.signInType -eq 'userName' -and
+                        $_.issuer -eq $alias.issuer -and $_.issuerAssignedId -eq $alias.issuerAssignedId }).Count -eq 1) { $seen }
+                } 'Username unconfirmed.'
+            } catch { Write-Warning "Record $($record.Record) was created as $($record.UserId). Its username is not confirmed yet. Check it in Entra." }
+        }
+    } finally { $response.Dispose() }
+}
+
+    Test-ExtensionSchema
+    if ($mapping) { Write-Host "Also stores | $($mapping.Name -join ', ')" }
+    foreach ($row in $records) {
+        if ($row.Status -eq 'Excluded') { continue }
+        try {
+            $row.UserId = Find-Account $row.Fields
+            $row.Status = if ($row.UserId) { 'Existing' } else { 'Ready' }
+        } catch { $row.Status = 'Check failed' }
+    }
+    $ready = @($records | Where-Object Status -eq 'Ready')
+    $passwords=@($ready | ForEach-Object { Get-AccountKind $_.Fields }) -contains 'Password'
+    if ($passwords) {
+        Write-Host 'Password accounts | Random password, never saved. Each person sets their own with Forgot password.'
+        if ($ReviewRecovery) {
+            foreach($method in 'email','sms'){
+                try {
+                    $policy=Read-Directory "policies/authenticationMethodsPolicy/authenticationMethodConfigurations/$method"
+                    $coverage=if ($policy.state -eq 'disabled') {'disabled'} elseif ($policy.state -eq 'enabled' -and $policy.includeTargets.id -contains 'all_users' -and $null -ne $policy.excludeTargets -and !$policy.excludeTargets.Count) {'enabled for all'} else {'verify group targeting'}
+                    Write-Host "Recovery method | $method | $coverage"
+                } catch { Write-Warning "Cannot verify $method policy." }
+            }
+        } else { Write-Warning 'Recovery unverified. Use -ReviewRecovery for a delegated policy check.' }
+        Write-Warning 'Test Forgot password with a new customer first. SMS needs an enrolled number.'
+    }
+    if ($Apply -and $records.Status -contains 'Check failed') {
+        Write-Warning 'Directory checks failed. No accounts were created.'
+    } elseif ($Apply -and $ready.Count) {
+        Write-Host "Ready record numbers: $($ready.Record -join ', ')"
+        $kinds=@($ready | ForEach-Object { Get-AccountKind $_.Fields })
+        $kinds | Group-Object | Format-Table Count,Name | Out-Host
+        Write-Host "Create $($ready.Count) accounts. Verify recovery and workforce federation settings first."
+        if ($passwords -and (Read-Host 'Type RESET TESTED after verifying recovery') -cne 'RESET TESTED') { Write-Warning 'No users created.'; Write-Report; return }
+        if ((Read-Host "Type $($tenant.Domain) to create accounts") -eq $tenant.Domain) {
+            $fresh = Get-VerifiedTenant
+            if ($fresh.Domain -ne $tenant.Domain -or $fresh.Name -ne $tenant.Name) { throw 'Tenant changed.' }
+            Test-ExtensionSchema
+            foreach ($row in $ready) {
+                try { $row.UserId = Find-Account $row.Fields }
+                catch { $row.Status = 'Check failed'; break }
+                if ($row.UserId) { $row.Status = 'Existing'; continue }
+                try {
+                    New-Account $row
+                    $row.Status = 'Created'
+                } catch {
+                    $row.Status = 'Unknown'
+                    Write-Warning 'Stopped. Check this record in the tenant before rerunning.'
+                    break
+                }
+            }
+        } else { Write-Warning 'Confirmation did not match. No accounts were created.' }
+    }
+
+    Write-Report

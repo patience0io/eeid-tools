@@ -1,0 +1,199 @@
+#Requires -Version 7.4
+# EEID Tools | Test app for one external tenant and user flow.
+# Preview by default. Use -Apply and confirm to make changes. Run it again to finish a setup that stopped partway.
+# Everyone who can register in this flow can use the app. Delete it when you finish testing.
+# Install-Module -Name Microsoft.Graph.Authentication -Scope CurrentUser
+[CmdletBinding()]
+param([switch]$Apply,[switch]$SkipConsent)
+$ErrorActionPreference='Stop'
+$tenant=[guid]'__TENANT__'
+$client=[guid]'__CLIENT__'
+$flow=[guid]'__FLOW__'
+$flowName=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__NAME__'))
+$name="EEID Tools - Customer Sign-in Lab - $flowName"
+$redirect='http://localhost'
+$graphId='00000003-0000-0000-c000-000000000000'
+$wanted='openid','profile','offline_access'
+$base='https://graph.microsoft.com/v1.0'
+$flows='identity/authenticationEventsFlows'
+$links="$flows/$flow/conditions/applications/includeApplications"
+if($name.Length -gt 256 -or $flowName -match '[\p{Cc}\p{Cf}]' -or !$flowName.Trim()){throw 'Invalid flow name.'}
+try {
+    Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
+    Get-Command -Name Connect-MgGraph,Get-MgContext,Invoke-MgGraphRequest,Disconnect-MgGraph -ErrorAction Stop | Out-Null
+} catch {throw 'Install-Module Microsoft.Graph.Authentication -Scope CurrentUser in PowerShell 7.4+ first.'}
+
+function Read-Resource($path){Invoke-MgGraphRequest -Method GET -Uri "$base/$path" -ErrorAction Stop}
+function Read-List($path) {
+    $prefix="$base/$(($path -split '\?')[0])"
+    $seen=[Collections.Generic.HashSet[string]]::new()
+    do {
+        if(!$seen.Add($path)){throw 'Repeated Graph page. Check the directory in Entra.'}
+        $response=Read-Resource $path
+        if($null -eq $response.value){throw 'Incomplete directory results. Check the directory in Entra.'}
+        $response.value
+        $next=$response.'@odata.nextLink'
+        if(!$next){break}
+        if(!$next.StartsWith($prefix,[StringComparison]::Ordinal)){throw 'Unexpected Graph page.'}
+        $path=$next.Substring($base.Length+1)
+    }while($true)
+}
+function New-Resource($path,$body) {
+    Invoke-MgGraphRequest -Method POST -Uri "$base/$path" -ContentType 'application/json' -Body ($body|ConvertTo-Json -Depth 10 -Compress) -ErrorAction Stop
+}
+# A new app takes a moment to reach every part of Entra. A refused request created nothing, so it's safe to repeat.
+function New-DependentResource($path,$body) {
+    $delays=@(2,4,8,16,30)
+    for($attempt=0; ;$attempt++){
+        try {return New-Resource $path $body}
+        catch {
+            $detail="$($_.ErrorDetails.Message) $($_.Exception.Message)"
+            if($attempt -ge $delays.Count -or $detail -notmatch 'does not reference a valid application object|Request_ResourceNotFound|does not exist or one of its queried'){throw}
+            Write-Host "Waiting $($delays[$attempt]) seconds for Entra to recognize the new app."
+            Start-Sleep -Seconds $delays[$attempt]
+        }
+    }
+}
+function Read-Directory {
+    $context=Get-MgContext
+    if($context.AuthType -notin 'Delegated','UserProvidedAccessToken' -or $context.TenantId -ne "$tenant"){throw 'Unexpected tenant or authentication type.'}
+    $orgs=@(Read-List 'organization?$select=id,displayName,tenantType,verifiedDomains')
+    if($orgs.Count -ne 1 -or $orgs[0].id -ne "$tenant" -or $orgs[0].tenantType -ne 'CIAM'){throw 'Expected the selected external tenant.'}
+    $domains=@($orgs[0].verifiedDomains | Where-Object isDefault)
+    if($domains.Count -ne 1 -or !$domains[0].name){throw 'Cannot verify the default domain.'}
+    $current=Read-Resource "$flows/$flow"
+    if($current.id -ne "$flow" -or $current.displayName -cne $flowName -or $current.'@odata.type' -ne '#microsoft.graph.externalUsersSelfServiceSignUpEventsFlow'){
+        throw 'The selected flow changed. Choose Check again in the wizard and save this script again.'
+    }
+    $graph=@(Read-List "servicePrincipals?`$filter=appId%20eq%20'$graphId'&`$select=id,oauth2PermissionScopes")
+    if($graph.Count -ne 1 -or !$graph[0].id){throw 'Cannot resolve Microsoft Graph.'}
+    $scopes=foreach($value in $wanted){
+        $match=@($graph[0].oauth2PermissionScopes | Where-Object {$_.value -ceq $value -and $_.isEnabled})
+        if($match.Count -ne 1 -or !$match[0].id){throw "Cannot resolve the $value permission."}
+        ([guid]$match[0].id).ToString()
+    }
+    [pscustomobject]@{Domain=$domains[0].name;Name=$orgs[0].displayName;Graph=([guid]$graph[0].id).ToString();Scopes=@($scopes)}
+}
+function Test-Same($left,$right){return (@($left|Sort-Object) -join '|') -eq (@($right|Sort-Object) -join '|')}
+# Finds what an earlier run created. Anything that doesn't match exactly is never changed.
+function Find-TestApp($directory) {
+    $filter=[uri]::EscapeDataString("displayName eq '$($name.Replace("'","''"))'")
+    $apps=@(Read-List "applications?`$filter=$filter&`$select=id,appId,displayName,signInAudience,publicClient,web,spa,requiredResourceAccess")
+    if($apps.Count -gt 1){throw 'More than one app has this name. Delete the extra test apps in Entra first.'}
+    $found=[pscustomobject]@{AppId=$null;Enterprise=$null;Linked=$false;Consented=$false}
+    if(!$apps.Count){return $found}
+    $app=$apps[0]
+    $access=@($app.requiredResourceAccess)
+    if(!$app.appId -or $app.appId -eq "$client" -or $app.displayName -cne $name -or $app.signInAudience -ne 'AzureADMyOrg' -or
+        !(Test-Same @($app.publicClient.redirectUris) @($redirect)) -or @($app.web.redirectUris|Where-Object {$_}).Count -or @($app.spa.redirectUris|Where-Object {$_}).Count -or
+        $access.Count -ne 1 -or $access[0].resourceAppId -ne $graphId -or !(Test-Same @($access[0].resourceAccess.id) $directory.Scopes) -or
+        @($access[0].resourceAccess|Where-Object {$_.type -ne 'Scope'}).Count){
+        throw 'An app with this name has different settings. Review or delete it in Entra. No existing app will be changed.'
+    }
+    $found.AppId=([guid]$app.appId).ToString()
+    foreach($other in Read-List $flows){
+        if($other.'@odata.type' -ne '#microsoft.graph.externalUsersSelfServiceSignUpEventsFlow'){continue}
+        if(@(Read-List "$flows/$([guid]$other.id)/conditions/applications/includeApplications").appId -notcontains $found.AppId){continue}
+        if($other.id -ne "$flow"){throw 'The test app is linked to another user flow. Unlink it in Entra first.'}
+        $found.Linked=$true
+    }
+    $enterprises=@(Read-List "servicePrincipals?`$filter=appId%20eq%20'$($found.AppId)'&`$select=id,appId,accountEnabled,appRoleAssignmentRequired")
+    if(!$enterprises.Count){return $found}
+    if($enterprises.Count -ne 1 -or $enterprises[0].accountEnabled -ne $true -or $enterprises[0].appRoleAssignmentRequired -ne $false){
+        throw 'The enterprise app was turned off or requires assignment. Review it in Entra.'
+    }
+    $found.Enterprise=([guid]$enterprises[0].id).ToString()
+    foreach($grant in Read-List "servicePrincipals/$($found.Enterprise)/oauth2PermissionGrants"){
+        if($grant.consentType -ne 'AllPrincipals' -or $grant.resourceId -ne $directory.Graph){continue}
+        $granted=@($grant.scope -split '\s+'|Where-Object {$_})
+        if(@($wanted|Where-Object {$granted -cnotcontains $_}).Count){throw 'The test app has a different consent. Review it in Entra.'}
+        $found.Consented=$true
+    }
+    return $found
+}
+function Test-FlowLink($appId){return [bool](@(Read-List $links | Where-Object {$_.appId -eq $appId}).Count)}
+function Add-FlowLink($appId) {
+    # The flow service can take a while to recognize a new app.
+    $delays=@(2,4,8,16,30)
+    for($attempt=0; ;$attempt++){
+        if(Test-FlowLink $appId){return}
+        try {
+            $link=New-Resource $links @{'@odata.type'='#microsoft.graph.authenticationConditionApplication';appId=$appId}
+            if($link.appId -ne $appId){throw 'Verify the user flow association.'}
+            return
+        } catch {
+            $detail="$($_.ErrorDetails.Message) $($_.Exception.Message)"
+            $status=$_.Exception.Response.StatusCode
+            if(!$status){$status=$_.Exception.ResponseStatusCode}
+            if(($status -and [int]$status -ne 400) -or $detail -notmatch "The application id $appId is invalid"){throw}
+            if($attempt -ge $delays.Count){
+                if(Test-FlowLink $appId){return}
+                throw "Entra doesn't accept the new app for this flow yet. Wait a few minutes and run this script again."
+            }
+            Write-Host "Waiting $($delays[$attempt]) seconds for the flow service to recognize the new app."
+            Start-Sleep -Seconds $delays[$attempt]
+        }
+    }
+}
+
+$scopes=@('Organization.Read.All','Application.Read.All','EventListener.Read.All','Directory.Read.All')
+if($Apply){
+    $scopes=@('Organization.Read.All','Application.ReadWrite.All','EventListener.ReadWrite.All','Directory.Read.All')
+    if(!$SkipConsent){$scopes+='DelegatedPermissionGrant.ReadWrite.All'}
+}
+Connect-MgGraph -TenantId $tenant -Scopes $scopes -ContextScope Process -NoWelcome -ErrorAction Stop | Out-Null
+$started=$false
+try {
+    $directory=Read-Directory
+    $found=Find-TestApp $directory
+    function Show-Step($done,$text){Write-Host "$(if($done){'Done already'}else{'To do       '}) | $text"}
+    Write-Host "External tenant | $($directory.Name) | $tenant | $($directory.Domain)"
+    Write-Host "User flow       | $flowName | $flow"
+    Write-Host ''
+    Show-Step $found.AppId "Create the app '$name' with $redirect and no secret"
+    Show-Step $found.Enterprise 'Turn it on for new customers. Assignment stays off'
+    if($SkipConsent){Write-Host 'Skipped      | Approve openid, profile and offline_access. Grant admin consent in Entra yourself'}
+    else{Show-Step $found.Consented 'Approve openid, profile and offline_access for this app, for everyone in the tenant'}
+    Show-Step $found.Linked 'Link the app to the user flow'
+    Write-Host ''
+    if($found.AppId -and $found.Enterprise -and $found.Linked -and ($found.Consented -or $SkipConsent)){
+        Write-Host "The test app is ready. Client ID $($found.AppId). Choose Check again in the app."
+        return
+    }
+    Write-Warning 'Everyone who can register in this flow can use this app. Use it only for testing.'
+    if(!$Apply){Write-Host 'Preview only. Run again with -Apply to make these changes.';return}
+    $answer=Read-Host "To create the test app, type this tenant's default domain exactly as shown [$($directory.Domain)]"
+    if($answer.Trim() -ne $directory.Domain){throw 'Confirmation failed. No changes made.'}
+    $again=Read-Directory
+    $latest=Find-TestApp $again
+    if($again.Domain -ne $directory.Domain -or ($latest|ConvertTo-Json -Compress) -ne ($found|ConvertTo-Json -Compress)){throw 'The tenant changed. Run the script again. No changes made.'}
+
+    $started=$true
+    if(!$found.AppId){
+        $created=New-Resource 'applications' @{
+            displayName=$name;signInAudience='AzureADMyOrg';publicClient=@{redirectUris=@($redirect)}
+            requiredResourceAccess=@(@{resourceAppId=$graphId;resourceAccess=@($directory.Scopes|ForEach-Object {@{id=$_;type='Scope'}})})}
+        if(!$created.appId){throw 'Check the app registration in Entra.'}
+        $found.AppId=([guid]$created.appId).ToString()
+        Write-Host "Created the app. Client ID $($found.AppId)"
+    }
+    if(!$found.Enterprise){
+        $enterprise=New-DependentResource 'servicePrincipals' @{appId=$found.AppId;accountEnabled=$true;appRoleAssignmentRequired=$false}
+        if(!$enterprise.id){throw 'Check the enterprise app in Entra.'}
+        $found.Enterprise=([guid]$enterprise.id).ToString()
+        Write-Host 'Turned it on for new customers.'
+    }
+    if(!$SkipConsent -and !$found.Consented){
+        $grant=New-DependentResource 'oauth2PermissionGrants' @{clientId=$found.Enterprise;consentType='AllPrincipals';resourceId=$directory.Graph;scope=($wanted -join ' ')}
+        if(!$grant.id){throw 'Check admin consent in Entra.'}
+        Write-Host 'Approved sign-in, basic profile and offline access.'
+    }
+    if(!$found.Linked){Add-FlowLink $found.AppId;Write-Host 'Linked the app to the user flow.'}
+    Write-Host ''
+    Write-Host 'The test app is ready. Go back to the app and choose Check again.'
+} catch {
+    if($started){Write-Warning 'Setup stopped partway. Run this script again to continue. It reuses what was created.'}
+    throw
+} finally {
+    try {Disconnect-MgGraph -ErrorAction Stop | Out-Null} catch {Write-Warning 'Close this session to disconnect.'}
+}

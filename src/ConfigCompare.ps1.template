@@ -1,0 +1,40 @@
+function Test-UniqueKeys([System.Text.Json.JsonElement]$Node) {
+    if ($Node.ValueKind -eq 'Object') {
+        $keys = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($p in $Node.EnumerateObject()) {
+            if (!$keys.Add($p.Name)) { throw 'Duplicate JSON property.' }
+            Test-UniqueKeys $p.Value
+        }
+    } elseif ($Node.ValueKind -eq 'Array') {
+        foreach ($child in $Node.EnumerateArray()) { Test-UniqueKeys $child }
+    }
+}
+function Read-ConfigFile([string]$Path) {
+    $text = [IO.File]::ReadAllText((Get-Item -LiteralPath $Path).FullName)
+    $json = [System.Text.Json.JsonDocument]::Parse($text, [System.Text.Json.JsonDocumentOptions]::new())
+    try { Test-UniqueKeys $json.RootElement } finally { $json.Dispose() }
+    $null=[Eeid.Archive.Snapshot]::Parse($text)
+    return $text
+}
+$source = Read-ConfigFile $Template
+$meta = $source | ConvertFrom-Json -Depth 80
+$Areas = @($Areas | Where-Object { $null -ne $meta.$_ })
+if (!$Areas.Count) { throw 'No selected areas in template.' }
+Write-Host "Source | $($meta.tenantName) | $($meta.tenantId)"
+function Get-SnapshotPlan([string]$TargetJson) {
+    $script:operations=[Eeid.Archive.Restore]::Compare($source,$TargetJson,$Areas)
+    for ($i=0;$i -lt $script:operations.Length;$i++) {
+        $op=$script:operations[$i]
+        [pscustomobject]@{Index=$i;Area=$op.Area;Setting=$op.Setting;Before=$op.Before;After=$op.After;Action=$op.Action;Result='';
+            Check=[Eeid.Archive.Snapshot]::Hash([Text.Encoding]::UTF8.GetBytes("$($op.Method) $($op.Path) $($op.Payload)"))}
+    }
+}
+if ($CompareWith) {
+    if ($Apply) { throw 'File comparison cannot be applied.' }
+    $other = Read-ConfigFile $CompareWith
+    $name = $other | ConvertFrom-Json -Depth 80
+    Write-Host "Destination file | $($name.tenantName) | $($name.tenantId)"
+    Get-SnapshotPlan $other
+    return
+}
+if ($ValidateOnly) { $Areas; return }

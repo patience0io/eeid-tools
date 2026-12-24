@@ -1,0 +1,9 @@
+$TenantId=[guid]$expectedTenant
+if($ClientId -ne [guid]'__CLIENT__'){throw 'Unexpected registration.'}
+$turnOn=__ON__
+$ids=[guid[]]@(
+    __IDS__
+)
+$word=if($turnOn){'on'}else{'off'}
+if($ids.Count -notin (1..5000) -or [guid]::Empty -in $ids -or @($ids|Sort-Object -Unique).Count -ne $ids.Count){throw 'Use each user ID once.'}
+if($ValidateOnly){Write-Host "Turn sign-in $word | $TenantId | $($ids.Count) people";return}

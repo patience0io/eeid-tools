@@ -1,0 +1,75 @@
+if ($ClientId -eq $target) { throw 'Use a separate administrative client.' }
+$path="servicePrincipals/$enterprise"
+function Read-AccessPlan {
+    $app=Read-Directory ($path+'?$select=id,appId,displayName,appRoles,accountEnabled,appRoleAssignmentRequired,servicePrincipalType')
+    if ($app.id -ne "$enterprise" -or $app.appId -ne "$target" -or $app.accountEnabled -ne $true -or
+        $app.servicePrincipalType -ne 'Application' -or $app.appRoleAssignmentRequired -ne $required) { throw 'Application changed.' }
+    $grants=@(Read-AllPages ($path+'/appRoleAssignedTo?$select=id,principalId,resourceId,principalType,appRoleId') -ExtensionSchema)
+    [string[]]$ids=@(foreach ($g in $grants) {
+        if ($g.resourceId -ne "$enterprise" -or $g.id -notmatch '^[A-Za-z0-9_-]+$') { throw 'Unexpected assignment.' }
+        $g.id
+    })
+    [array]::Sort($ids,[StringComparer]::Ordinal)
+    $current=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes(($ids -join "`n"))))
+    if ($stamp -cne $current) { throw 'Assignments changed. Review again.' }
+    $people=@($grants | Where-Object { $_.principalType -in 'Group','User' })
+    $matched=@($grants | Where-Object { $_.principalType -eq 'Group' -and $_.principalId -eq "$group" -and $_.appRoleId -eq "$role" })
+    $assignment=$null
+    $label=$null
+    if ($action -eq 'Assign') {
+        if ($matched.Count -or $app.appRoles -isnot [array]) { throw 'Check role assignments.' }
+        if ($role -eq [guid]::Empty) {
+            if ($app.appRoles.Count) { throw 'Select an app role.' }
+            $label='Default access'
+        } else {
+            $selected=@($app.appRoles | Where-Object { $_.id -eq "$role" -and $_.isEnabled -and $_.allowedMemberTypes -contains 'User' })
+            if ($selected.Count -ne 1) { throw 'Role unavailable.' }
+            $label=$selected[0].displayName
+        }
+        $team=Read-Directory ("groups/$group"+'?$select=id,displayName,securityEnabled,mailEnabled,groupTypes,onPremisesSyncEnabled,isAssignableToRole')
+        if($testerName){
+            if($team.displayName -cne $testerName){throw 'Select the dedicated tester group.'}
+            $names='EEID Tools - Full administration','EEID Tools - Help desk'
+            $filter=(@($names|ForEach-Object {"displayName eq '$_'"})+"appId eq '$ClientId'") -join ' or '
+            $tools=@(Read-AllPages ('servicePrincipals?$select=id,appId&$filter='+[uri]::EscapeDataString($filter)))
+            if($tools.appId -notcontains "$ClientId"){throw 'Cannot verify operator assignments.'}
+            foreach($desktop in $tools){
+                foreach($grant in Read-AllPages ('servicePrincipals/'+[guid]$desktop.id+'/appRoleAssignedTo?$select=principalId,principalType,resourceId') -ExtensionSchema){
+                    if($grant.resourceId -ne $desktop.id -or !$grant.principalId -or $grant.principalId -eq "$group"){throw 'Unsafe or unverifiable operator assignment.'}
+                }
+            }
+        }
+        if ($team.id -ne "$group" -or $team.securityEnabled -ne $true -or $team.mailEnabled -ne $false -or
+            $team.groupTypes -isnot [array] -or $team.groupTypes.Count -or !$team.PSObject.Properties['onPremisesSyncEnabled'] -or
+            $null -ne $team.onPremisesSyncEnabled -or !$team.PSObject.Properties['isAssignableToRole'] -or $team.isAssignableToRole) { throw 'Group not eligible.' }
+        $label="$($team.displayName) | $label"
+    } elseif ($action -eq 'Unassign') {
+        if ($matched.Count -ne 1 -or ($required -and $people.Count -le 1)) { throw 'Check remaining assignments.' }
+        $assignment=$matched[0].id
+    } elseif ($action -eq 'Require') {
+        if (!$people.Count -or $required) { throw 'Check assigned groups and users.' }
+    } elseif ($action -ne 'Open' -or !$required) { throw 'Unexpected action.' }
+    [pscustomobject]@{Name=$app.displayName;Assignment=$assignment;Details=$label}
+}
+$review=Read-AccessPlan
+Write-Host "Enterprise app | $($review.Name) | Client $target | Object $enterprise"
+Write-Host "Assignment required | $required | Proposed action | $action"
+if ($action -in 'Assign','Unassign') { Write-Host "Group $group | App role $role | $($review.Details)" }
+if ($action -eq 'Open') { Write-Warning 'Unassigned directory users could gain access.' }
+if ($action -in 'Require','Unassign') { Write-Warning 'Users may lose access. Verify remaining assignments and membership.' }
+if (!$Apply) { Write-Host 'Preview only. No changes made.'; return }
+if ((Read-Host "Type $($tenant.Domain) to confirm") -ne $tenant.Domain) { throw 'Confirmation failed.' }
+if ((Get-VerifiedTenant).Domain -ne $tenant.Domain) { throw 'Tenant changed.' }
+$fresh=Read-AccessPlan
+if ($fresh.Name -cne $review.Name -or $fresh.Assignment -cne $review.Assignment -or $fresh.Details -cne $review.Details) { throw 'Review changes again.' }
+$uri="https://graph.microsoft.com/v1.0/$path"
+if ($action -eq 'Assign') {
+    $body=@{principalId=$group;resourceId=$enterprise;appRoleId=$role}
+    Invoke-MgGraphRequest -Method POST -Uri "$uri/appRoleAssignedTo" -ContentType 'application/json' -Body ($body | ConvertTo-Json) | Out-Null
+} elseif ($action -eq 'Unassign') {
+    Invoke-MgGraphRequest -Method DELETE -Uri "$uri/appRoleAssignedTo/$($fresh.Assignment)" | Out-Null
+} else {
+    $body=@{appRoleAssignmentRequired=($action -eq 'Require')}
+    Invoke-MgGraphRequest -Method PATCH -Uri $uri -ContentType 'application/json' -Body ($body | ConvertTo-Json) | Out-Null
+}
+Write-Host 'Request accepted. Verify access after directory replication.'

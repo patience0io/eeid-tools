@@ -1,0 +1,8 @@
+$json = Get-SnapshotJson
+$destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ExportPath)
+$stream = [IO.File]::Open($destination,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+try {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+    $stream.Write($bytes,0,$bytes.Length)
+} finally { $stream.Dispose() }
+Write-Host "Saved $destination"

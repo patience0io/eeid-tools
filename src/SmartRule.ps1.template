@@ -1,0 +1,39 @@
+function Test-Eligible($User) {
+    # Administrators and guests from other tenants are not customers.
+    $signIns=@($User.identities | Where-Object { $_.signInType -in 'emailAddress','userName' -or
+        ($_.signInType -eq 'federated' -and $_.issuer -notin 'ExternalAzureAD','MicrosoftAccount') })
+    return $User.accountEnabled -eq $true -and $User.userType -eq 'Member' -and $signIns.Count -gt 0
+}
+function Test-SmartRule($User,$Conditions,[bool]$Any) {
+    $pass=!$Any
+    $missing=$false
+    foreach($c in $Conditions){
+        $v=$User.($c.Attribute)
+        if([string]::IsNullOrWhiteSpace([string]$v)){ $missing=$true; continue }
+        if($c.Operator -in 'Today or later','Before today'){
+            $day=[datetime]::MinValue
+            # A blank value or anything except a date such as 2026-12-31 can't be decided.
+            if($v -is [datetime] -or !([datetime]::TryParseExact(([string]$v).Trim(),'yyyy-MM-dd',[cultureinfo]::InvariantCulture,'None',[ref]$day))){ $missing=$true; continue }
+            $past=$day -lt [datetime]::UtcNow.Date
+            $ok=if($c.Operator -eq 'Before today'){$past}else{!$past}
+            if($Any){$pass=$pass -or $ok}else{$pass=$pass -and $ok}
+            continue
+        }
+        $same=switch($c.Type){
+            'String' {if($v -isnot [string]){throw 'Invalid string'};[string]::Equals($v.Trim(),$c.Expected,[StringComparison]::OrdinalIgnoreCase)}
+            'Integer' {if($v -isnot [int] -and $v -isnot [long]){throw 'Invalid integer'};[int]$v -eq $c.Expected}
+            'Boolean' {if($v -isnot [bool]){throw 'Invalid boolean'};$v -eq $c.Expected}
+            default {throw 'Unsupported type'}
+        }
+        $ok=switch($c.Operator){
+            'Equals' {$same}
+            'Not equal' {!$same}
+            'Present' {$true}
+            default {throw 'Unsupported operator'}
+        }
+        if($Any){$pass=$pass -or $ok}else{$pass=$pass -and $ok}
+    }
+    if($missing -and !($Any -and $pass)){return 'Unknown'}
+    if($pass){return 'Match'}
+    return 'Outside'
+}

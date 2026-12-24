@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="{{SCHEME}}">
+  <title>Sign in · {{ORGANIZATION}}</title>
+  <!--
+    Sign-in page for Microsoft Entra External ID.
+    Upload it under your branding theme's Custom HTML. It needs a custom domain.
+    Microsoft renders sign-in inside #sisuBox. Keep that element unique and empty.
+    This page loads no scripts, fonts or images from other sites.
+  -->
+  <style>
+    :root {
+      color-scheme: {{SCHEME}};
+      --page: {{PAGE}};
+      --card: {{CARD}};
+      --text: {{TEXT}};
+      --muted: {{MUTED}};
+      --line: {{LINE}};
+      --link: {{LINK}};
+      --art: {{ART}};
+      --shadow: 0 24px 64px rgba(0, 0, 0, .22);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --page: {{DPAGE}};
+        --card: {{DCARD}};
+        --text: {{DTEXT}};
+        --muted: {{DMUTED}};
+        --line: {{DLINE}};
+        --link: {{DLINK}};
+{{DART}}        --shadow: 0 24px 64px rgba(0, 0, 0, .5);
+      }
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      color: var(--text);
+      background: var(--page);
+      font: 1rem/1.55 "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+
+    /* Stays still while long sign-in steps scroll. */
+    .art {
+      position: fixed;
+      inset: 0;
+      background: var(--page) var(--art) center / cover no-repeat;
+    }
+
+    .bar, footer { position: relative; background: var(--card); }
+
+    .bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px 24px;
+      padding: 14px clamp(20px, 4vw, 48px);
+    }
+
+    .brand { display: flex; align-items: center; gap: 12px; min-width: 0; font-weight: 600; font-size: 1.0625rem; overflow-wrap: anywhere; }
+    .mark { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; color: #ffffff; background: {{TILE}}; }
+    .mark svg { width: 22px; height: 22px; }
+    .logo { display: block; height: 36px; max-width: min(260px, 100%); object-fit: contain; object-position: left; }
+    .day + .night { display: none; }
+    .help { font-size: .9375rem; }
+
+    .account { position: relative; display: grid; place-items: center; min-width: 0; padding: 40px 16px; }
+
+    /* Only the frame around the box is ours. The space is reserved to limit movement while it loads. */
+    .frame {
+      width: 100%;
+      max-width: 440px;
+      border-radius: {{RADIUS}};
+      background: var(--card);
+      box-shadow: var(--shadow);
+      overflow: clip;
+    }
+
+    .welcome { padding: 32px 40px 0; text-align: center; }
+    h1 { margin: 0; font-size: 1.625rem; font-weight: 650; line-height: 1.2; letter-spacing: -.01em; overflow-wrap: anywhere; }
+    .welcome p { margin: 8px 0 0; color: var(--muted); }
+    #sisuBox { min-width: 0; min-height: 320px; }
+
+    footer {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 6px 22px;
+      padding: 14px 24px;
+      color: var(--muted);
+      font-size: .875rem;
+    }
+
+    a { color: var(--link); text-underline-offset: 3px; }
+    a:focus-visible { outline: 3px solid var(--link); outline-offset: 4px; border-radius: 3px; }
+
+    @media (prefers-color-scheme: dark) {
+      .day:has(+ .night) { display: none; }
+      .day + .night { display: block; }
+    }
+
+    @media (max-width: 480px) {
+      .account { padding: 16px 12px; align-items: start; }
+      .welcome { padding: 24px 20px 0; }
+    }
+
+    @media (forced-colors: active) {
+      .mark, .frame { border: 1px solid CanvasText; }
+      .art { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="art" aria-hidden="true"></div>
+
+  <header class="bar">
+    <div class="brand">{{BRAND}}</div>{{HELP}}
+  </header>
+
+  <main class="account" aria-labelledby="page-heading">
+    <div class="frame">
+      <div class="welcome">
+        <h1 id="page-heading">{{HEADLINE}}</h1>
+        <p>{{MESSAGE}}</p>
+      </div>
+      <div id="sisuBox"></div>
+    </div>
+  </main>
+
+  <footer>
+    <span>{{ORGANIZATION}}</span>{{LINKS}}
+  </footer>
+</body>
+</html>

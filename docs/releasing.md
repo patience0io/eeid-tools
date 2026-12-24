@@ -1,0 +1,53 @@
+# Releasing
+
+Tools for Entra External ID follows the same model as Patience0's PKI Foundry.
+
+## Where the source lives
+
+Patience0 develops in a private repository and publishes reviewed snapshots, without history, to the public one. Merged contributions are carried back, so the two stay the same. Files marked `export-ignore` in `.gitattributes`, such as working plans, never leave the private repository.
+
+## Version
+
+The version is in one place, `<Version>` in `Directory.Build.props`. The app, its error details and the file properties read it from there.
+
+- **0.x** is a public preview.
+- **1.0** follows when every feature has passed on a real tenant, or carries a Preview tag that says why not.
+
+## Before each release
+
+- [ ] `<Version>` is set, and `CHANGELOG.md` has a section with the same version and a date
+- [ ] `.\tests\Run-Checks.ps1` passes
+- [ ] `.\.github\scripts\Test-PublicContent.ps1 -Path .` finds nothing
+- [ ] Features that changed were tried on a test tenant
+- [ ] [Account Portal](https://github.com/patience0io/eeid-tools-account-portal) and [SSO Test App](https://github.com/patience0io/eeid-tools-sso-test-app) are public under these exact names. The app, guides and scripts link to them, and the names are set in `src/Companions.cs`
+- [ ] [Third-party notices](../THIRD-PARTY-NOTICES.md) match the libraries in the build
+- [ ] The guides and pictures match the app
+- [ ] Someone who doesn't know the app can start it and connect with only the [README](../README.md)
+
+## Release process
+
+Until a signed release is published, use the [source instructions](../README.md#get-started). Each source snapshot includes only reviewed files and a source identifier. Contributions are merged on the public repository, then ported back into development before the next snapshot.
+
+Only a manual dispatch of [Release](../.github/workflows/release.yml) from the public repository's main branch can create a draft. Merging a PR runs CI and cannot trigger signing. A maintainer must configure a protected GitHub environment called `release` with a main-only branch policy, an approval requirement and an Azure federated identity scoped to that environment.
+
+1. Verify the main commit and its successful CI run. Choose **Actions → Release → Run workflow**, select main and enter the exact version without a leading v. Unreleased changelog sections, duplicate tags or drafts, and a changed main commit stop the process.
+2. Review the commit and build results before approving the signing job. The build runs the content scan and [full checks](development.md), then publishes a Windows x64 candidate. The signing job checks the file inventory, hashes, version and Microsoft signatures before using Azure Artifact Signing.
+3. Verify the draft ZIP, checksum and provenance. Test the app on clean Windows x64 with the .NET 10 Desktop Runtime. Test PowerShell tasks with PowerShell 7.4 or later and a lab tenant. Review the notes, tag target and preview flag.
+4. Publish the draft manually after verification. Versions starting with `0.` are prereleases. If anything fails, leave the draft unpublished and investigate the run before retrying.
+
+## Verify a download
+
+For example, download `EeidTools-0.9.0-win-x64.zip` and `SHA256SUMS.txt` into an empty directory. Adjust the version as needed.
+
+```powershell
+$zip = 'EeidTools-0.9.0-win-x64.zip'
+$hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+if ((Get-Content SHA256SUMS.txt -Raw).Trim() -ne "$hash  $zip") { throw 'Checksum mismatch' }
+gh attestation verify $zip --repo patience0io/eeid-tools --signer-workflow patience0io/eeid-tools/.github/workflows/release.yml
+if ($LASTEXITCODE) { throw 'Provenance check failed' }
+Expand-Archive -LiteralPath $zip -DestinationPath .\app
+Get-ChildItem .\app -File | Where-Object Extension -In '.exe','.dll' |
+    Get-AuthenticodeSignature | Select-Object Path, Status, SignerCertificate, TimeStamperCertificate
+```
+
+Check that every signature is valid. Expect timestamped Patience0 signatures on `EeidTools.exe` and `EeidTools.dll`. The two Microsoft libraries retain their original signatures. Embedded templates are part of the signed application. Tenant-specific PowerShell files saved later are unsigned. Review each generated file before running it.

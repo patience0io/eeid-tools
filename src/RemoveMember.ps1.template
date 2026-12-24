@@ -1,0 +1,3 @@
+if ($row.Action -eq 'Remove') {
+    $response = Invoke-MgGraphRequest -Method DELETE -Uri ($base + '/' + $row.UserId + '/$ref') -OutputType HttpResponseMessage -SkipHttpErrorCheck
+}

@@ -1,0 +1,8 @@
+# Compile the embedded helper only. Snapshot files are parsed as data.
+if (!('Eeid.Archive.Snapshot' -as [type])) {
+    Add-Type -TypeDefinition @'
+@CORE@
+'@
+}
+if (!$Areas.Count) { throw 'Choose at least one area.' }
+$Areas = @('branding','flows','authentication' | Where-Object { $Areas -contains $_ })

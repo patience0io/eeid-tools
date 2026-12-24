@@ -1,0 +1,4 @@
+AccountType,Email,DisplayName,GivenName,Surname,SourceDomain,SourceObjectId
+Password,alex@example.org,Alex Rivera,Alex,Rivera,,
+EmailOTP,sam@example.org,Sam Patel,Sam,Patel,,
+Federated,lee@example.org,Lee Chen,Lee,Chen,workforce.onmicrosoft.com,11111111-1111-1111-1111-111111111111

@@ -1,0 +1,435 @@
+# Moves customers from emailed codes to a password. Keep the CSV and the journal private, and keep them together.
+# Entra doesn't allow adding a password to an account that only uses codes. Those customers get a NEW account with a
+# NEW ID, and the original is disabled and renamed. Nothing is deleted. Groups follow later, with -Finish.
+$root = 'https://graph.microsoft.com/v1.0/'
+$resetMethod = '3ddfcfc8-9383-446f-83cc-3ab9be4be18f'
+$secondFactors = 'phone','softwareOath','microsoftAuthenticator','fido2'
+$details = @('displayName','givenName','surname','jobTitle','companyName','department','officeLocation','employeeId','streetAddress','city','state','postalCode','country',
+    'usageLocation','preferredLanguage','mobilePhone','businessPhones','otherMails','ageGroup','consentProvidedForMinor')
+$fields = (@('id','identities','accountEnabled','userType','creationType','onPremisesSyncEnabled','mail','proxyAddresses') + $details) -join ','
+$picked = @($Only -split ',' | Where-Object { "$_".Trim() } | ForEach-Object { [int]"$_".Trim() })
+$script:why = $null
+
+# Only these messages reach the journal and the screen. Graph's own text can repeat a customer's address.
+function Stop-Row([string]$Reason) { $script:why=$Reason; throw 'Stopped.' }
+function Get-Reason([string]$Fallback) {
+    $reason=if ($script:why) { $script:why } else { $Fallback }
+    $script:why=$null
+    return $reason
+}
+# Reads can lag behind a write. Failed tries along the way are not the reason for a later failure.
+function Wait-For([scriptblock]$Read,[string]$Reason) {
+    try { $value=Read-Settled $Read 'Not confirmed.' } catch { $script:why=$null; Stop-Row $Reason }
+    $script:why=$null
+    return $value
+}
+function Write-Stage($row,[string]$stage) {
+    $row.Status=$stage
+    $line=$row | Select-Object Record,Status,State,UserId,NewId,InPlace,AddedEmail,HadMail,Creating,Started,Groups,Apps,Attributes
+    $writer.WriteLine((@{TenantId=$TenantId;Flow=$flowId;Target=$target;CsvHash=$expectedFile;Column=$columns[0];At=[datetime]::UtcNow.ToString('o');Row=$line} | ConvertTo-Json -Depth 6 -Compress))
+    $writer.Flush()
+}
+# Every step is in the journal before and after it happens. A clear refusal can be sent again.
+# An unclear answer is repeated only for a PATCH, which gives the same result twice.
+function Send-Step($row,[string]$Step,[string]$Method,[string]$Path,$Body,[switch]$Release,[switch]$Beta) {
+    Write-Stage $row "Pending: $Step"
+    $options=@{}
+    if ($null -ne $Body) { $options.Body=$Body | ConvertTo-Json -Depth 8 -Compress; $options.ContentType='application/json' }
+    $address=$(if ($Beta) { 'https://graph.microsoft.com/beta/' } else { $root })+$Path
+    $again=@(429)
+    # A new account can take a few seconds to exist everywhere.
+    if ($row.NewId -and $Path.StartsWith("users/$($row.NewId)")) { $again+=403,404 }
+    if ($Release) { $again+=400,409 }
+    if ($Method -eq 'PATCH') { $again+=500,502,503,504 }
+    foreach ($pause in 2,3,3,4,8,8,0) {
+        try { $response=Invoke-MgGraphRequest -Method $Method -Uri $address @options -OutputType HttpResponseMessage -SkipHttpErrorCheck }
+        catch {
+            if ($Method -ne 'PATCH' -or !$pause) { Stop-Row "no clear answer to: $Step" }
+            Start-Sleep -Seconds $pause
+            continue
+        }
+        if (!$pause -or [int]$response.StatusCode -notin $again) { break }
+        $wait=0
+        if ($response.Headers.RetryAfter.Delta) { $wait=[Math]::Min(60,$response.Headers.RetryAfter.Delta.TotalSeconds) }
+        $response.Dispose()
+        Start-Sleep -Seconds ([Math]::Max($pause,$wait))
+    }
+    try {
+        $text=if ($response.Content) { $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() }
+        if (!$response.IsSuccessStatusCode) {
+            if ($Path -eq 'users') { $row.Creating=$false }
+            $code=try { ($text | ConvertFrom-Json).error.code } catch { $null }
+            if ("$code" -notmatch '\A\w{1,80}\z') { $code='' }
+            Stop-Row "Graph refused: $Step (HTTP $([int]$response.StatusCode) $code)".Replace(' )',')')
+        }
+        if ($Path -eq 'users') {
+            $id=($text | ConvertFrom-Json).id
+            if (!$id -or [guid]$id -eq [guid]::Empty -or $id -eq "$($row.UserId)") { Stop-Row 'the new account has no ID' }
+            $row.NewId=[guid]$id
+        }
+        Write-Stage $row $Step
+    } finally { $response.Dispose() }
+}
+
+function Read-Account([guid]$Id) {
+    $user=Read-Directory ('users/'+$Id+'?$select='+$fields)
+    if ($user.id -ne "$Id" -or $user.identities -isnot [array]) { Stop-Row 'the account could not be read' }
+    return $user
+}
+function Copy-Identity($Identity,[string]$Value) {
+    [ordered]@{signInType="$($Identity.signInType)";issuer="$($Identity.issuer)";issuerAssignedId=$(if ($Value) { $Value } else { "$($Identity.issuerAssignedId)" })}
+}
+function Test-Holds($Addresses,[string]$Address) {
+    return @($Addresses | Where-Object { ("$_" -replace '^smtp:','') -eq $Address }).Count -gt 0
+}
+function Get-Archive([guid]$Id) { "$Id@archived.invalid" }
+
+# An address counts as used in any of these four places. A disabled account can still hold one.
+function Get-Owners([string]$Email,[string]$Issuer) {
+    $value=$Email.Replace("'","''")
+    $filters=@(foreach ($name in 'mail',$Issuer) { "identities/any(i:i/issuerAssignedId eq '$value' and i/issuer eq '$name')" })
+    $filters+="mail eq '$value'","proxyAddresses/any(p:p eq 'smtp:$value')"
+    @($filters | ForEach-Object { Read-AllPages ('users?$select=id&$filter='+[uri]::EscapeDataString($_)) } | ForEach-Object { "$($_.id)" } | Select-Object -Unique)
+}
+function Read-Groups([guid]$Id) {
+    foreach ($item in Read-AllPages ('users/'+$Id+'/memberOf?$select=id,displayName,groupTypes,isAssignableToRole,mailEnabled,onPremisesSyncEnabled')) {
+        $type="$($item.'@odata.type')"
+        if ($type -eq '#microsoft.graph.directoryRole' -or $item.isAssignableToRole) { Stop-Row 'this is an administrator' }
+        if ($type -ne '#microsoft.graph.group') { continue }
+        $skip=if ('DynamicMembership' -in $item.groupTypes) { 'a rule decides who is a member' }
+            elseif ($item.onPremisesSyncEnabled) { 'it is synced from another directory' }
+            elseif ($item.mailEnabled -and 'Unified' -notin $item.groupTypes) { 'Graph cannot change this kind of group' }
+        [pscustomobject]@{Id="$($item.id)";Name="$($item.displayName)";Skip="$skip"}
+    }
+}
+function Read-Extensions {
+    $response=Invoke-MgGraphRequest -Method POST -Uri ($root+'directoryObjects/getAvailableExtensionProperties') -Body '{"isSyncedFromOnPremises":false}' -ContentType 'application/json' -OutputType HttpResponseMessage -SkipHttpErrorCheck
+    try {
+        if (!$response.IsSuccessStatusCode) { throw 'Custom attributes could not be listed.' }
+        $list=($response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json).value
+        if ($list -isnot [array]) { throw 'Incomplete list.' }
+        @($list | Where-Object { $_.targetObjects -contains 'User' -and $_.name -cmatch '\Aextension_[0-9a-fA-F]{32}_\w{1,256}\z' } | ForEach-Object { $_.name })
+    } finally { $response.Dispose() }
+}
+function Get-Plan($row) {
+    $id=[guid]$row.Fields[$objectIndex]
+    $email=$row.Fields[$columns[0]].Trim()
+    $user=Read-Account $id
+    if ($user.userType -ne 'Member' -or $user.creationType -in 'Invitation','EmailVerified' -or $user.onPremisesSyncEnabled) { Stop-Row 'this is not a cloud customer account' }
+    if ($user.accountEnabled -ne $true) { Stop-Row 'the account is disabled' }
+    $codes=@($user.identities | Where-Object { $_.signInType -eq 'federated' -and $_.issuer -eq 'mail' })
+    $names=@($user.identities | Where-Object signInType -eq 'userPrincipalName')
+    $emails=@($user.identities | Where-Object signInType -eq 'emailAddress')
+    $aliases=@($user.identities | Where-Object signInType -eq 'userName')
+    if ($codes.Count -ne 1) { Stop-Row 'this person does not sign in with an email code' }
+    if ($codes[0].issuerAssignedId -ne $email) { Stop-Row 'the email in the CSV is not the one they sign in with' }
+    if ($names.Count -ne 1 -or $emails.Count -gt 1 -or $aliases.Count -gt 1 -or $user.identities.Count -ne 2+$emails.Count+$aliases.Count -or
+        @($emails | Where-Object issuerAssignedId -ne $email).Count) { Stop-Row 'this person has other ways to sign in' }
+    if ($user.mail -and $user.mail -ne $email) { Stop-Row 'the contact email differs from the sign-in email' }
+    $groups=@(Read-Groups $id | Sort-Object Id)
+    if (@(Get-Owners $email $names[0].issuer | Where-Object { $_ -ne "$id" }).Count) { Stop-Row 'another account already uses this address' }
+    $inPlace=$emails.Count+$aliases.Count -gt 0
+    $profile=[ordered]@{}
+    $apps=@()
+    if (!$inPlace) {
+        foreach ($name in $details) { if ($user.$name) { $profile[$name]=$user.$name } }
+        for ($i=0; $i -lt $extensions.Count; $i+=15) {
+            $batch=$extensions[$i..([Math]::Min($i+14,$extensions.Count-1))]
+            $values=Read-Directory ('users/'+$id+'?$select=id,'+($batch -join ','))
+            foreach ($name in $batch) { if ($null -ne $values.$name) { $profile[$name]=$values.$name } }
+        }
+        # Access that comes from a group follows the group.
+        $apps=@(Read-AllPages "users/$id/appRoleAssignments" -ExtensionSchema | Where-Object principalId -eq "$id" |
+            ForEach-Object { "$($_.resourceDisplayName) (role $($_.appRoleId))" } | Sort-Object)
+    }
+    [pscustomobject]@{Email=$email;Issuer="$($names[0].issuer)";Identities=@($user.identities | ForEach-Object { Copy-Identity $_ });Mail=$user.mail
+        InPlace=$inPlace;AddEmail=!$emails.Count;Groups=$groups;Apps=$apps;Profile=$profile}
+}
+
+# The account stays, disabled. Its address is freed everywhere, or no other account could use it.
+function Set-Aside($row,[guid]$Id,[string]$Email,[string]$Who) {
+    $archive=Get-Archive $Id
+    $account=Read-Account $Id
+    Send-Step $row "$Who disabled" PATCH "users/$Id" @{accountEnabled=$false}
+    Send-Step $row "$Who signed out" POST "users/$Id/revokeSignInSessions"
+    $identities=@(foreach ($item in $account.identities) { if ($item.issuerAssignedId -eq $Email) { Copy-Identity $item $archive } else { Copy-Identity $item } })
+    Send-Step $row "$Who renamed" PATCH "users/$Id" @{identities=$identities}
+    if ($account.mail -eq $Email) { Send-Step $row "$Who contact address changed" PATCH "users/$Id" @{mail=$archive} }
+    $now=Wait-For {
+        $seen=Read-Account $Id
+        if ($seen.mail -ne $Email -and !@($seen.identities | Where-Object issuerAssignedId -eq $Email).Count) { $seen }
+    } "$Who could not be confirmed after renaming"
+    # Changing mail leaves the old address in proxyAddresses. Only the beta API can remove it, in a request of its own.
+    if (Test-Holds $now.proxyAddresses $Email) {
+        $keep=@($now.proxyAddresses | Where-Object { !(Test-Holds @($_) $Email) } | ForEach-Object { "$_" })
+        Send-Step $row "$Who address freed" PATCH "users/$Id" @{proxyAddresses=$keep} -Beta
+    }
+}
+# Password reset sends its code here. A new account can take a few seconds to accept this.
+function Set-ResetEmail($row,[guid]$Id,[string]$Email) {
+    $path="users/$Id/authentication/emailMethods"
+    $current=@((Wait-For { Read-Directory $path } 'the reset email could not be read').value)
+    if (!$current.Count) { Send-Step $row 'Reset email added' POST $path @{emailAddress=$Email} }
+    elseif ($current[0].emailAddress -ne $Email) { Send-Step $row 'Reset email changed' PATCH "$path/$resetMethod" @{emailAddress=$Email} }
+}
+function Convert-Account($row,$plan) {
+    $row.InPlace=$plan.InPlace
+    $row.AddedEmail=$plan.AddEmail
+    $row.HadMail=[bool]$plan.Mail
+    $row.Started=[datetime]::UtcNow.ToString('o')
+    $row.State='started'
+    Write-Stage $row 'Started'
+    $signIn=@{signInType='emailAddress';issuer=$plan.Issuer;issuerAssignedId=$plan.Email}
+    if ($plan.InPlace) {
+        $keep=@($plan.Identities | Where-Object { $_.issuer -ne 'mail' })
+        if ($plan.AddEmail) { $keep+=$signIn }
+        Send-Step $row 'Sign-in changed' PATCH "users/$($row.UserId)" @{identities=$keep}
+        Set-ResetEmail $row $row.UserId $plan.Email
+        Send-Step $row 'Signed out' POST "users/$($row.UserId)/revokeSignInSessions"
+        $id=$row.UserId
+    } else {
+        Set-Aside $row $row.UserId $plan.Email 'Original'
+        # Nobody ever sees this password. The customer replaces it with Forgot password.
+        $body=@{accountEnabled=$true;identities=@($signIn);mail=$plan.Email;passwordPolicies='DisablePasswordExpiration'
+            passwordProfile=@{forceChangePasswordNextSignIn=$false;password=[Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))+'aA1!'}}
+        foreach ($name in $plan.Profile.Keys) { $body[$name]=$plan.Profile[$name] }
+        $row.Creating=$true
+        Send-Step $row 'New account created' POST 'users' $body -Release
+        Set-ResetEmail $row $row.NewId $plan.Email
+        $id=$row.NewId
+    }
+    $null=Wait-For {
+        $seen=Read-Account $id
+        if ($seen.accountEnabled -eq $true -and @($seen.identities | Where-Object { $_.signInType -eq 'emailAddress' -and $_.issuerAssignedId -eq $plan.Email }).Count -eq 1) { $seen }
+    } 'the new sign-in could not be confirmed'
+    $row.State='converted'
+    Write-Stage $row $(if ($plan.InPlace) { 'Converted in place - same ID' } else { 'Converted - finish it after they set up MFA' })
+}
+# Graph's answer to a creation can get lost. Take the account only if it is clearly the one this script made.
+function Find-Created($row,[string]$Email,$original) {
+    $since=if ($row.Started -is [datetime]) { $row.Started.ToUniversalTime() } else { [datetimeoffset]::Parse($row.Started,[cultureinfo]::InvariantCulture).UtcDateTime }
+    $issuer=@($original.identities | Where-Object signInType -eq 'userPrincipalName')[0].issuer
+    foreach ($pause in 2,4,8,8,0) {
+        foreach ($id in @(Get-Owners $Email $issuer | Where-Object { $_ -ne "$($row.UserId)" })) {
+            $user=Read-Directory "users/$id`?`$select=id,displayName,createdDateTime"
+            $made=if ($user.createdDateTime -is [datetime]) { $user.createdDateTime.ToUniversalTime() } else { [datetimeoffset]::Parse($user.createdDateTime,[cultureinfo]::InvariantCulture).UtcDateTime }
+            if ($user.displayName -cne $original.displayName -or $made -lt $since.AddMinutes(-5)) { Stop-Row 'another account now uses this address' }
+            return [guid]$id
+        }
+        if ($pause) { Start-Sleep -Seconds $pause }
+    }
+}
+function Restore-Original($row,[string]$Email) {
+    $path="users/$($row.UserId)"
+    $account=Read-Account $row.UserId
+    if (!$row.InPlace) {
+        if (!$row.NewId -and $row.Creating) { $row.NewId=Find-Created $row $Email $account }
+        if ($row.NewId) {
+            $there=try { Wait-For { Read-Account $row.NewId } 'missing' } catch { $script:why=$null }
+            if ($there) { Set-Aside $row $row.NewId $Email 'New account' }
+            else { Write-Warning "Record $($row.Record): the new account $($row.NewId) was not found, so only the original is changed." }
+        }
+    }
+    # Built from what never changes, so a slow read can't bring back the wrong address.
+    $identities=@($account.identities | Where-Object { $_.issuer -ne 'mail' -and !($_.signInType -eq 'emailAddress' -and $row.AddedEmail) } | ForEach-Object { Copy-Identity $_ })
+    $identities+=@{signInType='federated';issuer='mail';issuerAssignedId=$Email}
+    Send-Step $row 'Original sign-in restored' PATCH $path @{identities=$identities} -Release
+    if ($row.InPlace) { return }
+    # On first, so a problem with the contact address doesn't keep the customer out.
+    Send-Step $row 'Original turned on' PATCH $path @{accountEnabled=$true}
+    if ($row.HadMail) { Send-Step $row 'Original contact address restored' PATCH $path @{mail=$Email} -Release }
+    try {
+        $archive=Get-Archive $row.UserId
+        $held=@((Read-Account $row.UserId).proxyAddresses | Where-Object { $_ })
+        if (Test-Holds $held $archive) {
+            Send-Step $row 'Archived address removed' PATCH $path @{proxyAddresses=@($held | Where-Object { !(Test-Holds @($_) $archive) } | ForEach-Object { "$_" })} -Beta
+        }
+    } catch {
+        $script:why=$null
+        Write-Warning "Record $($row.Record): the original works again, but still lists its archived address in proxyAddresses."
+    }
+}
+
+function Assert-Flow {
+    if (!(Test-LocalProvider)) { Stop-Row 'the user flow must offer email and password' }
+}
+function Show-Rows { $records | Select-Object Record,Status,State,UserId,NewId,InPlace,@{n='Groups';e={$_.Groups -join ','}},@{n='Apps';e={$_.Apps -join ', '}},@{n='Attributes';e={$_.Attributes -join ','}} }
+function Test-Picked($row) { !$picked.Count -or $row.Record -in $picked }
+function Confirm-Change([string]$Phrase) {
+    if ((Read-Host "Type $($tenant.Domain) to continue") -ne $tenant.Domain -or (Read-Host "Type $Phrase") -cne $Phrase) { throw 'Not confirmed.' }
+    $fresh=Get-VerifiedTenant
+    if ($fresh.Name -ne $tenant.Name -or $fresh.Domain -ne $tenant.Domain) { throw 'Changed tenant.' }
+}
+# Entra says no here without the right role, so find out before anything changes.
+function Assert-MethodAccess($row,[guid]$Id) {
+    try { $null=Read-Directory "users/$Id/authentication/emailMethods" }
+    catch { Stop-Row 'you need the Authentication Administrator role, active now, to manage their sign-in methods' }
+}
+function Show-Undo($row) {
+    Write-Warning "Record $($row.Record): the customer may be locked out. Bring the original back now. Run this script again with the same CSV and journal, and add: -Undo -Only $($row.Record) -Apply. In the app, open Convert users and choose Finish or undo a conversion."
+}
+
+foreach ($row in $records) {
+    $row | Add-Member -NotePropertyMembers @{State='planned';NewId=$null;InPlace=$false;AddedEmail=$false;HadMail=$false;Creating=$false;Started=$null;Groups=@();Apps=@();Attributes=@()}
+    $row.UserId=[guid]$row.Fields[$objectIndex]
+}
+if (@($picked | Where-Object { $_ -notin $records.Record }).Count) { throw 'Unknown record number.' }
+$log=if ($Journal) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Journal) }
+if ($Finish -or $Undo) {
+    # The last line about a person says how far they got. A line cut off by a crash is ignored.
+    foreach ($text in [IO.File]::ReadAllLines($log)) {
+        try { $entry=$text | ConvertFrom-Json } catch { continue }
+        if (!$entry.Row) { continue }
+        if ($entry.TenantId -ne "$TenantId" -or $entry.Target -cne $target -or $entry.CsvHash -cne $expectedFile) { throw 'This journal belongs to another file or tenant.' }
+        $row=$records | Where-Object Record -eq $entry.Row.Record
+        if (!$row -or "$($row.UserId)" -ne $entry.Row.UserId) { throw 'The journal does not match the CSV.' }
+        foreach ($name in 'Status','State','InPlace','AddedEmail','HadMail','Creating','Started') { $row.$name=$entry.Row.$name }
+        $row.NewId=if ($entry.Row.NewId) { [guid]$entry.Row.NewId }
+        $row.Apps=@($entry.Row.Apps)
+    }
+}
+if ($Undo) {
+    $chosen=@($records | Where-Object { (Test-Picked $_) -and $_.State -in 'started','attention','converted','finished' })
+    foreach ($row in $chosen) { $row.Status=if ($row.InPlace) { 'Would change back to email codes' } else { 'Would bring back the original and disable the new account' } }
+    Write-Host 'The original accounts work again, with email codes and their groups. New accounts are disabled. Anything apps saved under a new ID stays there.'
+    if (!$chosen.Count) { Write-Warning 'Nobody in this selection can be undone.' }
+    if ($chosen.Count -gt 1 -and !$picked.Count) { Write-Warning 'More than one person. Say who with -Only, such as -Only 2,5.'; Show-Rows; return }
+    if (!$Apply -or !$chosen.Count) { Show-Rows; return }
+    $chosen | Select-Object Record,UserId,NewId,Status | Format-Table | Out-Host
+    Confirm-Change 'BRING BACK ORIGINALS'
+    $writer=[IO.StreamWriter]::new([IO.File]::Open($log,[IO.FileMode]::Append,[IO.FileAccess]::Write,[IO.FileShare]::Read))
+    try {
+        foreach ($row in $chosen) {
+            try {
+                Restore-Original $row $row.Fields[$columns[0]].Trim()
+                $row.State='undone'
+                Write-Stage $row 'Undone - email codes work again'
+            } catch {
+                $row.State='attention'
+                Write-Stage $row "Not undone - $(Get-Reason 'a change could not be confirmed')"
+                Show-Undo $row
+                break
+            }
+        }
+    } finally { $writer.Dispose() }
+    Show-Rows
+    return
+}
+if ($Finish) {
+    $chosen=@($records | Where-Object { (Test-Picked $_) -and $_.State -eq 'converted' })
+    $ready=@()
+    foreach ($row in $chosen) {
+        try {
+            if ($row.InPlace) { $row.Status='Kept its groups - nothing left to do'; $ready+=$row; continue }
+            $email=$row.Fields[$columns[0]].Trim()
+            $new=Read-Account $row.NewId
+            if ($new.accountEnabled -ne $true -or !@($new.identities | Where-Object { $_.signInType -eq 'emailAddress' -and $_.issuerAssignedId -eq $email }).Count) { Stop-Row 'the new account changed since' }
+            $factors=@(Read-AllPages "users/$($row.NewId)/authentication/methods" -ExtensionSchema | ForEach-Object { "$($_.'@odata.type')" -replace '^#microsoft\.graph\.','' -replace 'AuthenticationMethod$','' } | Where-Object { $_ -in $secondFactors })
+            if (!$factors.Count) { $row.Status='Waiting - no second factor yet'; continue }
+            # Read again, because groups can change between the two parts.
+            $has=@(Read-Groups $row.NewId | ForEach-Object Id)
+            $groups=@(Read-Groups $row.UserId)
+            $row.Groups=@($groups | Where-Object { !$_.Skip -and $_.Id -notin $has } | ForEach-Object Id)
+            $row.Status="Ready to finish - $($factors.Count) second factor$(if ($factors.Count -gt 1) { 's' })"
+            $ready+=$row
+            Write-Host "Record $($row.Record) | $($row.NewId)"
+            foreach ($group in $groups) { Write-Host "  $($group.Name) ($($group.Id))$(if ($group.Skip) { " | NOT added, because $($group.Skip)" } elseif ($group.Id -in $has) { ' | already a member' })" }
+            foreach ($app in $row.Apps) { Write-Host "  Assign by hand: $app" }
+        } catch { $row.Status="Blocked - $(Get-Reason 'the account or its sign-in methods could not be read')" }
+    }
+    if (!$Apply -or !$ready.Count) { Show-Rows; return }
+    Write-Warning 'Anyone who can read the mailbox could have set the password and MFA. Ask each person another way, such as by phone, before you give them their groups.'
+    Confirm-Change 'CHECKED EACH PERSON'
+    $writer=[IO.StreamWriter]::new([IO.File]::Open($log,[IO.FileMode]::Append,[IO.FileAccess]::Write,[IO.FileShare]::Read))
+    try {
+        foreach ($row in $ready) {
+            try {
+                foreach ($group in $row.Groups) { Send-Step $row "Added to $group" POST ('groups/'+$group+'/members/$ref') @{'@odata.id'="$($root)directoryObjects/$($row.NewId)"} }
+                $row.State='finished'
+                Write-Stage $row $(if ($row.InPlace) { 'Finished - kept its groups' } else { "Finished - $($row.Groups.Count) groups added" })
+            } catch {
+                Write-Stage $row "Not finished - $(Get-Reason 'a group could not be added')"
+                Write-Warning 'Stopped. You can run -Finish again. It adds only what is missing.'
+                break
+            }
+        }
+    } finally { $writer.Dispose() }
+    Show-Rows
+    return
+}
+
+try { Assert-Flow } catch { Write-Warning "Nothing can be converted: $(Get-Reason 'the user flow could not be read')."; throw }
+try { $extensions=@(Read-Extensions) } catch { Write-Warning 'Custom attributes could not be listed, so nothing can be converted. You need Directory.Read.All.'; throw }
+$reset=$null
+try { $reset=(Read-Directory 'policies/authenticationMethodsPolicy/authenticationMethodConfigurations/email').state } catch { Write-Warning 'Password reset settings could not be read. Check them in Entra.' }
+if ($reset -eq 'disabled') { Write-Warning 'Email codes are off under Authentication methods, so nobody could set a password. Turn them on first.' }
+$plans=@{}
+$chosen=@($records | Where-Object { Test-Picked $_ })
+foreach ($row in $chosen) {
+    try {
+        $plan=Get-Plan $row
+        $row.InPlace=$plan.InPlace
+        $row.Groups=@($plan.Groups | Where-Object { !$_.Skip } | ForEach-Object Id)
+        $row.Apps=$plan.Apps
+        $row.Attributes=@($plan.Profile.Keys)
+        $row.Status=if ($plan.InPlace) { 'Change in place - same ID' } else { 'Replace - new ID' }
+        $plans[$row.Record]=$plan
+        Write-Host "Record $($row.Record) | $($row.UserId) | $($row.Status)"
+        if ($plan.InPlace) { continue }
+        Write-Host "  Copies: $($row.Attributes -join ', ')"
+        foreach ($group in $plan.Groups) { Write-Host "  Group: $($group.Name) ($($group.Id))$(if ($group.Skip) { " | NOT copied, because $($group.Skip)" } else { ' | later, with -Finish' })" }
+        foreach ($app in $plan.Apps) { Write-Host "  NOT copied, assign by hand: $app" }
+    } catch { $row.Status="Blocked - $(Get-Reason 'the account could not be read completely')" }
+}
+$replaced=@($plans.Values | Where-Object { !$_.InPlace }).Count
+if ($replaced) {
+    Write-Warning "$replaced of $($chosen.Count) get a NEW account with a NEW ID. Apps that store data under the old ID see a new person."
+    Write-Warning 'Not copied: authenticator app and phone, apps assigned directly, consents, and anything your apps store. Everyone must set a new password and MFA.'
+}
+if (!$Apply) { Show-Rows; return }
+if (!$Journal -or $plans.Count -ne $chosen.Count -or !$chosen.Count) { Write-Warning 'Add -Journal with a new file name, and fix or leave out every blocked record. No changes made.'; Show-Rows; return }
+if ($reset -eq 'disabled') { Write-Warning 'No changes made.'; Show-Rows; return }
+foreach ($row in $chosen) {
+    try { Assert-MethodAccess $row $row.UserId } catch { Write-Warning "No changes made: $(Get-Reason 'sign-in methods could not be read')."; Show-Rows; return }
+}
+Write-Host 'Before you go on, a test customer must have set a password with Forgot password? in this user flow.'
+if ((Read-Host 'Type RESET TESTED') -cne 'RESET TESTED') { throw 'Not confirmed.' }
+Confirm-Change $(if ($replaced) { 'REPLACE AND ARCHIVE' } else { 'CHANGE IN PLACE' })
+$writer=[IO.StreamWriter]::new([IO.File]::Open($log,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::Read))
+try {
+    foreach ($row in $chosen) { Write-Stage $row 'Not started' }
+    foreach ($row in $chosen) {
+        $plan=$plans[$row.Record]
+        try {
+            Assert-Flow
+            if (((Get-Plan $row) | ConvertTo-Json -Depth 9 -Compress) -cne ($plan | ConvertTo-Json -Depth 9 -Compress)) { Stop-Row 'the account changed since the preview' }
+            Convert-Account $row $plan
+        } catch {
+            $cause=Get-Reason 'a change could not be confirmed'
+            if ($row.State -ne 'started') { Write-Stage $row "Not changed - $cause"; break }
+            Write-Warning "Record $($row.Record) failed: $cause. Bringing the original account back."
+            try {
+                Restore-Original $row $plan.Email
+                $row.State='undone'
+                Write-Stage $row "Restored, nothing converted - $cause"
+            } catch {
+                $row.State='attention'
+                Write-Stage $row "NOT RESTORED - $(Get-Reason 'a change could not be confirmed')"
+                Show-Undo $row
+            }
+            break
+        }
+    }
+} finally {
+    $writer.Dispose()
+    foreach ($row in $chosen | Where-Object State -eq 'started') { Show-Undo $row }
+}
+if (@($chosen | Where-Object State -eq 'converted').Count) {
+    Write-Host ''
+    Write-Host 'Tell each customer:'
+    Write-Host '  1. Close every browser window, open the app and enter the same email address.'
+    Write-Host '  2. On the password page, choose Forgot password? and set a new password.'
+    Write-Host '  3. Sign in and set up MFA. Then contact you.'
+    if (@($chosen | Where-Object { $_.State -eq 'converted' -and !$_.InPlace }).Count) { Write-Host 'Then run this script with the same CSV and journal, and add -Finish to give them their groups. In the app, open Convert users and choose Finish or undo a conversion.' }
+}
+Show-Rows

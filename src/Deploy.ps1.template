@@ -1,0 +1,91 @@
+#Requires -Version 7.4
+# EEID Tools | Pilot deployment | public Azure
+# Preview with no switches. Repeat with -Prepare to create the host if needed.
+# Configure the runtime, authentication package and certificate in Azure before -ImportDraft.
+# This helper never publishes, schedules or executes the runbook.
+[CmdletBinding(DefaultParameterSetName='Review')]
+param(
+    [Parameter(ParameterSetName='Prepare')][switch]$Prepare,
+    [Parameter(ParameterSetName='Import')][switch]$ImportDraft
+)
+$ErrorActionPreference='Stop'
+$target='__TARGET__'
+$hostTenant='__HOST__'
+$subscription='__SUB__'
+$rg='__RG__'
+$account='__ACCOUNT__'
+$region='__REGION__'
+$runtime='__RUNTIME__'
+$book='__BOOK__'
+$source=Get-Content -LiteralPath (Join-Path $PSScriptRoot '__FILE__') -Raw
+if(!(Get-Module -ListAvailable Az.Accounts)){throw 'Install-Module Az.Accounts -Scope CurrentUser (current version)'}
+Disable-AzContextAutosave -Scope Process | Out-Null
+$null=Connect-AzAccount -Tenant $hostTenant -Subscription $subscription -Environment AzureCloud -Scope Process
+$ctx=Get-AzContext
+if($ctx.Tenant.Id -ne $hostTenant -or $ctx.Subscription.Id -ne $subscription -or $ctx.Environment.Name -ne 'AzureCloud'){throw 'Unexpected Azure context.'}
+$token=(Get-AzAccessToken -TenantId $hostTenant -ResourceUrl 'https://management.azure.com/').Token
+if($token -isnot [securestring]){throw 'Update Az.Accounts to use secure tokens.'}
+$base="https://management.azure.com/subscriptions/$subscription"
+function Arm($path,$version='2024-10-23',$body=$null,[switch]$Optional,[switch]$Text){
+    $argsArm=@{Uri="$base$($path)?api-version=$version";Authentication='Bearer';Token=$token;MaximumRedirection=0;SkipHttpErrorCheck=$true}
+    if($null -ne $body){
+        $argsArm.Method='PUT'
+        $argsArm.Headers=@{'If-None-Match'='*'}
+        if($Text){$argsArm.ContentType='text/plain; charset=utf-8';$argsArm.Body=[Text.Encoding]::UTF8.GetBytes($body);$argsArm.Headers=@{}}
+        else{$argsArm.ContentType='application/json';$argsArm.Body=$body|ConvertTo-Json -Depth 8}
+    }
+    $reply=Invoke-WebRequest @argsArm
+    if($Optional -and $reply.StatusCode -eq 404){return}
+    if($reply.StatusCode -notin 200,201,202,204){throw "Azure HTTP $($reply.StatusCode) for $path. Check access, location, provider and existing resources. Inspect partial changes before retrying."}
+    if($null -ne $body){return}
+    if($Text){return [string]$reply.Content}
+    return ($reply.Content|ConvertFrom-Json)
+}
+if((Arm '' '2022-12-01').state -ne 'Enabled'){throw 'Subscription is not enabled.'}
+if((Arm '/providers/Microsoft.Automation' '2021-04-01').registrationState -ne 'Registered'){throw 'Register Microsoft.Automation in this subscription first.'}
+$group="/resourceGroups/$rg"
+$aa="$group/providers/Microsoft.Automation/automationAccounts/$account"
+$run="$aa/runbooks/$book"
+$existing=Arm $group '2022-09-01' -Optional
+$hostInfo=if($existing){Arm $aa -Optional}
+$prior=if($hostInfo){Arm $run -Optional}
+Write-Host "Azure host | $hostTenant | $subscription | $region"
+Write-Host "External target | $target"
+Write-Host "Resource group | $rg | $(if($existing){'Reuse'}else{'Create'})"
+Write-Host "Automation | $account | $(if($hostInfo){'Reuse'}else{'Create Basic'})"
+Write-Host "Runbook | $book | $(if($prior){'Existing - protected'}else{'New draft'})"
+if($hostInfo -and ($hostInfo.location -replace ' ','') -ne $region){throw 'Wrong Automation account region.'}
+if($Prepare){
+    if($hostInfo){Write-Host 'No host changes required.';return}
+    if((Read-Host "Costs may apply. Type CREATE $subscription") -cne "CREATE $subscription"){return}
+    if(!$existing){Arm $group '2022-09-01' @{location=$region}}
+    if(Arm $aa -Optional){throw 'Account appeared during preview.'}
+    Arm $aa -body @{location=$region;properties=@{sku=@{name='Basic'}}}
+    Write-Host "Confirm creation in Azure. Configure $runtime with PowerShell 7.4 and Microsoft.Graph.Authentication, then add the certificate asset."
+    return
+}
+if(!$hostInfo){Write-Host 'Review Azure cost and RBAC. Re-run with -Prepare first.';return}
+if($prior){
+    Write-Host "State | $($prior.properties.state) | Last edit $($prior.properties.lastModifiedTime)"
+    if($ImportDraft){throw 'Existing runbook protected. Review its draft and jobs in Azure.'}
+    return
+}
+$rt=Arm "$aa/runtimeEnvironments/$runtime" -Optional
+$package=if($rt){Arm "$aa/runtimeEnvironments/$runtime/packages/Microsoft.Graph.Authentication" -Optional}
+if($rt.properties.runtime.language -ne 'PowerShell' -or $rt.properties.runtime.version -ne '7.4' -or $package.properties.provisioningState -ne 'Succeeded'){
+    throw 'Check the PowerShell 7.4 runtime and Graph Authentication package in Azure.'
+}
+if(!$ImportDraft){Write-Host 'Ready for -ImportDraft. Review source and certificate access first.';return}
+if((Read-Host "Type DRAFT $target") -cne "DRAFT $target"){return}
+if(Arm $run -Optional){throw 'Runbook appeared during preview.'}
+Arm $run -body @{location=$region;properties=@{draft=@{};runbookType='PowerShell';runtimeEnvironment=$runtime}}
+Arm "$run/draft/content" -body $source -Text
+foreach($attempt in 1..8){
+    Start-Sleep -Seconds 3
+    $saved=Arm "$run/draft/content" -Text -Optional
+    if($saved -and ($saved.Trim() -replace '\r','') -ceq ($source.Trim() -replace '\r','')){
+        Write-Host "Draft verified. Use Azure Test pane with TenantId $target, runtime ClientId and CertificateName. Leave ApplyTo empty."
+        return
+    }
+}
+throw 'Draft verification pending. Inspect Azure. Do not publish.'

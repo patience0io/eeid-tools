@@ -1,0 +1,41 @@
+function Find-Group($entry) {
+    $name = $entry.DisplayName.Replace("'","''")
+    $filter = "displayName eq '$name' or mailNickname eq '$($entry.Alias)'"
+    $found = @(Read-AllPages ('groups?$select=id&$filter=' + [uri]::EscapeDataString($filter)))
+    if ($found.Count) { return [guid]$found[0].id }
+}
+$number = 0
+$results = @(foreach ($spec in $config.Definitions) {
+    $entry = [pscustomobject]@{ TenantId=$TenantId; Record=(++$number); GroupId=$null; DisplayName=$spec.Name; Alias=$spec.Alias; Action='Create'; Status='Preview' }
+    $entry.GroupId = Find-Group $entry
+    if ($entry.GroupId) { $entry.Action='Blocked'; $entry.Status='Blocked' }
+    $entry
+})
+$pending = @($results | Where-Object Action -eq 'Create')
+if ($Apply -and $pending.Count) {
+    foreach ($entry in $results) {
+        Write-Host "$($entry.Action) | $($entry.DisplayName) | $($entry.Alias)"
+        if ($entry.Action -eq 'Create') { $entry.Status='Not run' }
+    }
+    if ((Read-Host "Type $($tenant.Domain) to create $($pending.Count) security groups") -eq $tenant.Domain) {
+        $fresh = Get-VerifiedTenant
+        if ($fresh.Domain -ne $tenant.Domain -or $fresh.Name -ne $tenant.Name) { throw 'Target changed.' }
+        foreach ($entry in $results) {
+            if ((Find-Group $entry) -ne $entry.GroupId) { throw 'Group plan changed.' }
+        }
+        foreach ($entry in $pending) {
+            $body = @{ displayName=$entry.DisplayName; mailNickname=$entry.Alias; securityEnabled=$true; mailEnabled=$false; groupTypes=@() }
+            try {
+                $response = Invoke-MgGraphRequest -Method POST -Uri 'https://graph.microsoft.com/v1.0/groups' -ContentType 'application/json' -Body ($body | ConvertTo-Json -Compress) -OutputType HttpResponseMessage -SkipHttpErrorCheck
+                try {
+                    if ([int]$response.StatusCode -ne 201) { throw 'Unconfirmed create.' }
+                    $created = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+                    if (!$created.id -or [guid]$created.id -eq [guid]::Empty) { throw 'Missing group ID.' }
+                    $entry.GroupId = [guid]$created.id
+                    $entry.Status = 'Completed'
+                } finally { $response.Dispose() }
+            } catch { $entry.Status='Unknown'; Write-Warning 'Stopped. Verify the directory before retrying.'; break }
+        }
+    }
+}
+$results

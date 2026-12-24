@@ -1,0 +1,23 @@
+#Requires -Version 7.4
+# Graph beta. Preview by default. -Apply only enables Username, preserving existing patterns.
+param([switch]$Apply)
+$ErrorActionPreference='Stop'
+$tenant='__TENANT__'
+if(!(Get-Module -ListAvailable Microsoft.Graph.Authentication)){throw 'Install Microsoft.Graph.Authentication first.'}
+if(!(Get-Variable EeidTab -Scope Global -ErrorAction Ignore) -and (Get-MgContext)){throw 'Start a fresh PowerShell session.'}
+$scope=if($Apply){'SignInIdentifier.ReadWrite.All'}else{'SignInIdentifier.Read.All'}
+try{
+    Connect-MgGraph -TenantId $tenant -Scopes @('Organization.Read.All',$scope) -ContextScope Process -NoWelcome
+    $org=(Invoke-MgGraphRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/organization?$select=id,displayName,tenantType').value
+    if($org.Count -ne 1 -or $org[0].id -ne $tenant -or $org[0].tenantType -ne 'CIAM'){throw 'Tenant mismatch'}
+    $url='https://graph.microsoft.com/beta/identity/signInIdentifiers/Username'
+    $policy=Invoke-MgGraphRequest -Method GET -Uri $url
+    if($policy.name -ne 'Username' -or $policy.isEnabled -isnot [bool]){throw 'Unsupported policy'}
+    Write-Host "$($org[0].displayName) | $tenant | Username enabled $($policy.isEnabled)"
+    if(!$Apply -or $policy.isEnabled){return}
+    if((Read-Host 'Review any custom patterns in Entra. Type the external tenant ID to enable username sign-in across the tenant') -ne $tenant){return}
+    if((Get-MgContext).TenantId -ne $tenant){throw 'Tenant changed'}
+    $null=Invoke-MgGraphRequest -Method PATCH -Uri $url -ContentType application/json -Body '{"@odata.type":"#microsoft.graph.usernameSignInIdentifier","name":"Username","isEnabled":true}'
+    if(!(Invoke-MgGraphRequest -Method GET -Uri $url).isEnabled){throw 'Verify policy in Entra.'}
+    Write-Host 'Username enabled. Check collection separately on each sign-up flow.'
+}finally{Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null}

@@ -1,0 +1,96 @@
+#Requires -Version 7.4
+# EEID Tools | @TITLE@
+# Review this script and run it in a fresh PowerShell process.
+# Usage: @USAGE@
+# @GUIDANCE@
+[CmdletBinding()]
+param(
+    [guid]$TenantId,
+    [guid]$ClientId,
+@PARAMETERS@
+    [switch]$ValidateOnly
+)
+$ErrorActionPreference = 'Stop'
+$DebugPreference = $VerbosePreference = 'SilentlyContinue'
+$expectedTenant = '@TENANT@'
+# A tab in the app is already signed in to one tenant, so the IDs are known there.
+$tab = Get-Variable EeidTab -Scope Global -ValueOnly -ErrorAction Ignore
+if ($tab) {
+    if (!$TenantId) { $TenantId = $tab.TenantId }
+    if (!$ClientId) { $ClientId = $tab.ClientId }
+}
+if ($expectedTenant -and $TenantId -and $TenantId -ne [guid]$expectedTenant) { throw 'Tenant differs from the exported tenant.' }
+@INPUT@
+if (!$TenantId -or !$ClientId -or $TenantId -eq [guid]::Empty -or $ClientId -eq [guid]::Empty) {
+    throw 'Supply -TenantId and -ClientId for Graph access.'
+}
+Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0
+if (!$tab -and (Get-MgContext)) { throw 'Start a fresh pwsh -NoProfile session without an existing Graph context.' }
+$scopes = @(@SCOPES@)
+@WRITE_SCOPE@
+
+function Read-Directory([string]$Path,[switch]$PreviewProviders) {
+    if ($PreviewProviders -and $Path.Split('?')[0] -cne 'identity/identityProviders') { throw 'Unexpected preview endpoint.' }
+    $version = if ($PreviewProviders) { 'beta' } else { 'v1.0' }
+    for ($attempt = 0; $attempt -le 4; $attempt++) {
+        $options = @{}
+        if ($Path.EndsWith('/branding')) { $options.Headers = @{ 'Accept-Language' = '0' } }
+        $response = Invoke-MgGraphRequest -Method GET -Uri ("https://graph.microsoft.com/$version/" + $Path) -OutputType HttpResponseMessage -SkipHttpErrorCheck @options
+        try {
+            if ($Path.EndsWith('/branding') -and [int]$response.StatusCode -eq 404) { return $null }
+            if ($response.IsSuccessStatusCode) {
+                $parse = @{}
+                if ($PSVersionTable.PSVersion -ge [version]'7.5') { $parse.DateKind = 'String' }
+                return ($response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json @parse)
+            }
+            if ([int]$response.StatusCode -notin 408,429,500,502,503,504 -or $attempt -eq 4) { throw 'Read failed.' }
+            $retry = $response.Headers.RetryAfter
+            $seconds = [Math]::Pow(2,$attempt)
+            if ($retry.Delta) { $seconds = $retry.Delta.TotalSeconds }
+            elseif ($retry.Date) { $seconds = ($retry.Date - [DateTimeOffset]::UtcNow).TotalSeconds }
+            Start-Sleep -Seconds ([Math]::Max(1.0,[double]$seconds))
+        } finally { $response.Dispose() }
+    }
+}
+
+# Graph reads can lag behind a confirmed write. Repeat the read, never the write.
+# The block returns a value once the expected state is visible, otherwise nothing.
+function Read-Settled([scriptblock]$Read,[string]$Failure) {
+    foreach ($pause in 1,2,4,8,8,0) {
+        $seen = $null
+        try { $seen = & $Read } catch { $seen = $null }
+        if ($null -ne $seen) { return $seen }
+        if ($pause) { Start-Sleep -Seconds $pause }
+    }
+    throw $Failure
+}
+
+function Get-VerifiedTenant {
+    $context = Get-MgContext
+    if ($context.AuthType -ne $(if ($tab) { 'UserProvidedAccessToken' } else { 'Delegated' }) -or $context.TenantId -ne "$TenantId" -or $context.ClientId -ne "$ClientId") { throw 'Unexpected session.' }
+    $orgs = Read-Directory 'organization?$select=id,displayName,tenantType,verifiedDomains'
+    $org = $orgs.value[0]
+    $domains = @($org.verifiedDomains | Where-Object isDefault -eq $true)
+    if ($orgs.value.Count -ne 1 -or $org.id -ne "$TenantId" -or $org.tenantType -ne 'CIAM' -or
+        !$org.displayName -or $domains.Count -ne 1 -or !$domains[0].name) { throw 'External tenant verification failed.' }
+    return [pscustomobject]@{ Name=$org.displayName; Domain=$domains[0].name }
+}
+
+$previousRetry = (Get-MgRequestContext).MaxRetry
+try {
+    try { Connect-MgGraph -ClientId "$ClientId" -TenantId "$TenantId" -Scopes $scopes -ContextScope Process -Environment Global -NoWelcome | Out-Null }
+    catch {
+        if (!$tab) { Write-Warning "Sign-in did not finish. Nothing was changed. If the window showed AADSTS50011, the app registration lacks the address Windows sign-in returns to. Run the app's PowerShell setup again to add it, or add it in Entra under Authentication > Mobile and desktop applications: ms-appx-web://Microsoft.AAD.BrokerPlugin/$ClientId" }
+        throw
+    }
+    Set-MgRequestContext -MaxRetry 0 | Out-Null
+    if ((Get-MgRequestContext).MaxRetry -ne 0) { throw 'Unexpected retry policy.' }
+    $tenant = Get-VerifiedTenant
+    Write-Host "$($tenant.Name) | $TenantId | $($tenant.Domain)"
+@OPERATION@
+} catch {
+    throw 'Graph operation stopped. Verify tenant, IDs, permissions and connectivity before rerunning.'
+} finally {
+    try { Set-MgRequestContext -MaxRetry $previousRetry | Out-Null }
+    finally { Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null }
+}

@@ -1,0 +1,11 @@
+    $matchesTarget = Test-LocalProvider
+    $providerCheck = if ($matchesTarget) { 'Target offered' } else { 'Verify target flow' }
+    Write-Host "$target | $providerCheck | Existing sign-in method unknown. No changes."
+    foreach ($row in $records) {
+        if ($row.Status -eq 'Excluded') { continue }
+        try {
+            $row.UserId = Find-EmailIdentity $row.Fields[$columns[0]].Trim()
+            $row.Status = if ($row.UserId) { 'Review' } elseif ($matchesTarget) { 'Sign-up' } else { 'Check flow' }
+        } catch { $row.Status = 'Check failed' }
+    }
+    Write-Report

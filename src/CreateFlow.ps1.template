@@ -1,0 +1,57 @@
+#Requires -Version 7.4
+# EEID Tools | New customer flow. Preview by default. Run with -Apply to confirm.
+# Install-Module Microsoft.Graph.Authentication -Scope CurrentUser
+[CmdletBinding()]
+param([switch]$Apply)
+$ErrorActionPreference='Stop'
+$tenant=[guid]'__TENANT__'
+$payload=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__BODY__'))
+$flow=$payload|ConvertFrom-Json
+$root='https://graph.microsoft.com/v1.0'
+$path="$root/identity/authenticationEventsFlows"
+try {
+    Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
+    Get-Command Connect-MgGraph,Get-MgContext,Invoke-MgGraphRequest,Disconnect-MgGraph -ErrorAction Stop | Out-Null
+} catch {throw 'Install-Module Microsoft.Graph.Authentication -Scope CurrentUser in PowerShell 7.4+ first.'}
+
+function Test-FlowDestination {
+    $context=Get-MgContext
+    if($context.AuthType -notin 'Delegated','UserProvidedAccessToken' -or $context.TenantId -ne "$tenant"){throw 'Unexpected tenant or authentication type.'}
+    $response=Invoke-MgGraphRequest -Method GET -Uri ($root+'/organization?$select=id,tenantType,verifiedDomains')
+    $org=@($response.value)
+    if($org.Count -ne 1 -or $org[0].id -ne "$tenant" -or $org[0].tenantType -ne 'CIAM'){throw 'Expected the selected external tenant.'}
+    $domain=@($org[0].verifiedDomains | Where-Object isDefault)
+    if($domain.Count -ne 1 -or !$domain[0].name){throw 'Cannot verify the default domain.'}
+    $next=$path
+    $visited=[Collections.Generic.HashSet[string]]::new()
+    while($next){
+        if(($next -cne $path -and !$next.StartsWith($path+'?',[StringComparison]::Ordinal)) -or !$visited.Add($next)){throw 'Unexpected flow pagination.'}
+        $page=Invoke-MgGraphRequest -Method GET -Uri $next
+        if($null -eq $page.value){throw 'Could not retrieve existing flows.'}
+        foreach($item in $page.value){
+            if(!$item.displayName.Trim()){throw 'Could not verify flow names.'}
+            if($item.displayName.Trim() -eq $flow.displayName){throw 'A flow already uses this name. Existing flows are never replaced.'}
+        }
+        $next=$page.'@odata.nextLink'
+    }
+    $domain[0].name
+}
+
+$scope=if($Apply){'EventListener.ReadWrite.All'}else{'EventListener.Read.All'}
+Connect-MgGraph -TenantId $tenant -Scopes @('Organization.Read.All',$scope) -ContextScope Process -NoWelcome | Out-Null
+try {
+    $domain=Test-FlowDestination
+    Write-Host "External tenant | $tenant | $domain"
+    Write-Host 'New user flow only. No app association, policy change or automation deployment.'
+    Write-Host ($flow|ConvertTo-Json -Depth 16)
+    if(!$Apply){Write-Host 'Preview only. Rerun with -Apply to create.';return}
+    if((Read-Host "To create this flow, type the selected tenant's default domain exactly as shown [$domain]").Trim() -ne $domain){throw 'Confirmation failed.'}
+    if((Test-FlowDestination) -ne $domain){throw 'Tenant changed.'}
+    try {
+        $result=Invoke-MgGraphRequest -Method POST -Uri $path -ContentType 'application/json' -Body $payload
+        if(!$result.id -or ([guid]$result.id) -eq [guid]::Empty -or $result.displayName -cne $flow.displayName -or $result.'@odata.type' -cne $flow.'@odata.type'){throw 'Unexpected response.'}
+        Write-Host "Created $($result.id). Go back to the app and choose Check again or Refresh."
+    } catch {throw 'Could not verify creation. Inspect User flows in Entra before retrying.'}
+} finally {
+    try {Disconnect-MgGraph -ErrorAction Stop | Out-Null} catch {Write-Warning 'Close this session to disconnect.'}
+}

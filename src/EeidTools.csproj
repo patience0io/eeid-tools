@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ApplicationIcon>App.ico</ApplicationIcon>
+    <StartupObject>Eeid.Entry</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="App.ico" />
+    <EmbeddedResource Include="../LICENSE;../THIRD-PARTY-NOTICES.md" LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../samples/create-users.csv;../samples/convert-users.csv" LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Automation/*" LogicalName="Automation.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Domain/*" LogicalName="Domain.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Modern/*" LogicalName="Modern.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="*.ps1.template" LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Snapshot.cs;Restore.cs" LogicalName="%(Filename).cs" />
+    <PackageReference Include="Microsoft.Identity.Client" Version="4.93.0" />
+  </ItemGroup>
+</Project>

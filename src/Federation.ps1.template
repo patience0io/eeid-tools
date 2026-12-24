@@ -1,0 +1,30 @@
+$provider = '@PROVIDER@' | ConvertFrom-Json
+$configured = @(Read-AllPages 'identity/identityProviders' -ExtensionSchema -PreviewProviders:$provider.Preview |
+    Where-Object id -CEQ $provider.id)
+$path = "identity/authenticationEventsFlows/$flowId/microsoft.graph.externalUsersSelfServiceSignUpEventsFlow/onAuthenticationMethodLoadStart/microsoft.graph.onAuthenticationMethodLoadStartExternalUsersSelfServiceSignUp/identityProviders"
+$linked = @(Read-AllPages $path -ExtensionSchema | Where-Object id -CEQ $provider.id)
+if ($configured.Count -ne 1 -or $configured[0].issuer -cne $provider.issuer -or
+    $configured[0].'@odata.type' -ne '#microsoft.graph.oidcIdentityProvider' -or $linked.Count -ne 1) {
+    Write-Warning 'Provider or flow changed. Check providers and export again.'
+    throw 'Unable to verify target.'
+}
+function Get-Observation($row) {
+    $id = [guid]$row.Fields[$columns[1]]
+    $user = Read-Directory ('users/'+$id+'?$select=id,mail,accountEnabled,identities')
+    if ($user.id -ne "$id" -or $user.accountEnabled -ne $true -or $user.mail -ne $row.Fields[$columns[0]].Trim()) {
+        return 'Blocked - check ID, enabled state and contact email'
+    }
+    $logins = @($user.identities | Where-Object signInType -ne 'userPrincipalName')
+    if ($logins.Count -ne 1) { return 'Blocked - expected one sign-in identity' }
+    $login=$logins[0]
+    if ($login.signInType -ne 'federated' -or $login.issuer -eq 'mail') { return 'Review - no federated pilot sign-in' }
+    $comparison = if ($provider.Workforce) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+    if (![string]::Equals($login.issuerAssignedId,$row.Fields[$columns[2]],$comparison)) { return 'Subject differs' }
+    if ([string]::Equals($login.issuer,$provider.issuer,[StringComparison]::Ordinal)) { return 'Subject matches - exact issuer' }
+    if ([string]::Equals($login.issuer,($provider.issuer+"$TenantId"),[StringComparison]::Ordinal)) { return 'Subject matches - issuer with tenant suffix' }
+    return 'Subject matches - different issuer'
+}
+foreach ($row in $records) {
+    try { $observation=Get-Observation $row } catch { $observation='Blocked - cannot verify account' }
+    [pscustomobject]@{Record=$row.Record;Target=$target;Observation=$observation}
+}
