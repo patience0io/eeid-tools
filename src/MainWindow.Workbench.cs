@@ -59,7 +59,7 @@ public partial class MainWindow
         ReadSteps("Reading "+PlaceName(graph),parts);
         var data=await graph.Discover(area=>{
             Status.Text="Reading "+area.ToLowerInvariant()+"…";
-            int step=area is "Registrations" or "Enterprise apps" or Graph.Attributes?1:area is Graph.Flows or Graph.Listeners or Graph.Providers or Graph.ExtensionsArea or Graph.EmailPolicy?2:area is Graph.Branding or Graph.Themes?3:0;
+            int step=area is "Registrations" or "Enterprise apps" or Graph.Attributes?1:area is Graph.Flows or Graph.Listeners or Graph.Providers or Graph.ExtensionsArea or Graph.EmailPolicy?2:area is Graph.Branding or Graph.Themes or Graph.ThemeLinks?3:0;
             // A long count of people says how far it is.
             ReadStep(Math.Max(0,step-(helpDesk?1:0)),area.Split(" · ") is [_,var counted]?counted:"");
         },ct,helpDesk);
@@ -80,6 +80,7 @@ public partial class MainWindow
         // The policies are read again on request, and a flow may be gone.
         appPicks.Remove(AppFilters.Mfa);
         if(appPicks.TryGetValue(AppFilters.Flow,out var flows))flows.RemoveWhere(f=>f!=AppFilters.NoFlow && data.In(Graph.Flows).All(i=>i.Name!=f));
+        if(appPicks.TryGetValue(AppFilters.Theme,out var themed))themed.RemoveWhere(t=>t!=AppFilters.NoTheme && data.In(Graph.Themes).All(i=>i.Name!=t));
         ShowPage(currentPage,helpDesk?null:AreaFilter.SelectedItem as string);
         Status.Text="Inventory refreshed  •  "+data.Issues.Count+" access or availability issues";
     }
@@ -175,15 +176,13 @@ public partial class MainWindow
         if(tools) return;
         Dashboard.Visibility=overview?Visibility.Visible:Visibility.Collapsed;
         Explorer.Visibility=overview?Visibility.Collapsed:Visibility.Visible;
-        ModernBanner.Visibility=brand?Visibility.Visible:Visibility.Collapsed;
-        CompanyStrip.Visibility=ModernBanner.Visibility;
         if(brand){DrawModernBanner();DrawCompanyBrand();}
         WorkbenchHint.Text=inventory==null?"READ ONLY   /   NO INVENTORY":$"READ ONLY   /   {inventory.ReadAt.ToLocalTime():dd MMM yyyy   HH:mm:ss}";
         if(apps && inventory!=null)WorkbenchHint.Text=$"INVENTORY   /   {inventory.ReadAt.ToLocalTime():dd MMM yyyy   HH:mm:ss}";
         if(refreshNeeded && inventory!=null) WorkbenchHint.Text="CHANGES ATTEMPTED   /   REFRESH INVENTORY";
         WorkbenchTitle.Text=overview?"Overview":apps?"Apps":brand?"Branding & experience":"Sign-in & user flows";
-        if(helpDesk)WorkbenchTitle.Text=apps?"App access":"Test user flows";
-        MoreActions.Visibility=overview?Visibility.Visible:Visibility.Collapsed;
+        if(helpDesk)WorkbenchTitle.Text=apps?"App access":"Test user sign-in";
+        PlaceNotices();
         OpenSnapshots.Visibility=overview || helpDesk?Visibility.Collapsed:Visibility.Visible;
         OpenSnapshots.Content=apps?"Compare   →":"Snapshots   →";
         ReloadInventory.Content=graph==null?"Connect tenant":"Refresh";
@@ -256,6 +255,7 @@ public partial class MainWindow
         RecordName.Text=row?.Name??"No selection";
         ResetAssignments(row);
         UpdateFlowTest(row);
+        UpdateThemeAssign(row);
         bool app=currentPage==NavApplications;
         AppCard.Visibility=app?Visibility.Visible:Visibility.Collapsed;
         RecordPanel.Visibility=app?Visibility.Collapsed:Visibility.Visible;
@@ -291,8 +291,8 @@ public partial class MainWindow
         var ids=fields.Where(f=>IdFields.Contains(f.Key)).ToArray();
         var rest=fields.Except([..linked,..signUp,..ids]).ToArray();
         var records=helpDesk?[]:row.Related.Distinct().ToArray();
-        if(rest.Length>0)Fold(RecordSections,"record.settings","Settings","",body=>Facts(body,rest),open:true);
-        if(linked.Length+records.Length>0)Fold(RecordSections,"record.links","Connected to",records.Length==0?linked.All(f=>f.Value.StartsWith("None"))?"None":"":records.Length.ToString(),body=>{
+        if(rest.Length>0 && row.Area!=Graph.Themes)Fold(RecordSections,"record.settings","Settings","",body=>Facts(body,rest),open:true);
+        if(linked.Length+records.Length>0)Fold(RecordSections,"record.links",row.Area==Graph.Themes?"Apps using this theme":"Connected to",records.Length==0?linked.All(f=>f.Value.StartsWith("None"))?"None":"":records.Length.ToString(),body=>{
             if(records.Length>0)
             {
                 var links=new WrapPanel{Margin=new Thickness(0,0,0,8)};
@@ -305,8 +305,11 @@ public partial class MainWindow
                 }
                 body.Children.Add(links);
             }
-            Facts(body,linked);
+            if(row.Area!=Graph.Themes)Facts(body,linked);
+            else if(records.Length==0)Words(body,ThemeIssue!=null?"Which apps use it couldn’t be read. Check it in Entra under Custom branding.":row.IsDefaultTheme?"No app was given this theme by name. It is the look for every app without its own theme.":"No app uses this theme yet.");
         },open:true);
+        // What a theme is used for matters more than its settings.
+        if(rest.Length>0 && row.Area==Graph.Themes)Fold(RecordSections,"record.settings","Settings","",body=>Facts(body,rest),open:true);
         if(signUp.Length>0)Fold(RecordSections,"record.signup","Sign-up fields",signUp.FirstOrDefault(f=>f.Key=="Attributes").Value is {} asked && asked!="None listed"?asked.Split('\n',StringSplitOptions.RemoveEmptyEntries).Length.ToString():"",body=>Facts(body,signUp));
         Fold(RecordSections,"record.ids","IDs","",body=>Facts(body,ids.Prepend(new("Identifier",row.Id))));
     }

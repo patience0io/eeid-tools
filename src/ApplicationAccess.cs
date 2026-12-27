@@ -11,7 +11,7 @@ internal record AppGrant(string Id,Guid Principal,string Type,string Name,Guid R
 {
     public string Label=>$"{Name}   ·   {RoleName}";
 }
-internal enum AccessAction { Open, Require, Assign, Unassign }
+internal enum AccessAction { Open, Require, Assign, Unassign, TurnOff, TurnOn }
 
 internal record AccessState(Guid Tenant,Guid Client,Guid Enterprise,string Name,bool Required,bool Enabled,
     AppRole[] Roles,AppGrant[] Grants)
@@ -26,7 +26,9 @@ internal record AccessState(Guid Tenant,Guid Client,Guid Enterprise,string Name,
 
     internal AccessChange Plan(AccessAction action,Guid group=default,Guid role=default,string? assignment=null)
     {
-        if(!Enabled)throw new InvalidDataException("This enterprise application is disabled. Review it in Entra first.");
+        if(action is AccessAction.TurnOff or AccessAction.TurnOn)
+            return Enabled==(action==AccessAction.TurnOff)?new(this,action):throw new InvalidDataException($"Sign-in to this app is already {(Enabled?"on":"off")}.");
+        if(!Enabled)throw new InvalidDataException("Sign-in to this app is off. Turn it on before you change who has access.");
         if(action is AccessAction.Open or AccessAction.Require)
         {
             if(Required==(action==AccessAction.Require))throw new InvalidDataException("This setting is already in effect.");
@@ -52,7 +54,9 @@ internal record AccessState(Guid Tenant,Guid Client,Guid Enterprise,string Name,
 internal record AccessChange(AccessState Before,AccessAction Action,Guid Group=default,Guid Role=default,
     string? Assignment=null,string? GroupName=null,string? RoleName=null,string? TesterName=null)
 {
-    internal string Scope=>Action is AccessAction.Open or AccessAction.Require ? "Application.ReadWrite.All":"AppRoleAssignment.ReadWrite.All";
+    // Turning sign-in on or off concerns the whole app, not who is assigned to it.
+    internal bool Power=>Action is AccessAction.TurnOff or AccessAction.TurnOn;
+    internal string Scope=>Power || Action is AccessAction.Open or AccessAction.Require ? "Application.ReadWrite.All":"AppRoleAssignment.ReadWrite.All";
     internal string Script()
     {
         string read="'Organization.Read.All','Application.Read.All'"+(Action==AccessAction.Assign?",'GroupMember.Read.All'":"");
@@ -70,6 +74,8 @@ internal record AccessChange(AccessState Before,AccessAction Action,Guid Group=d
             .ReplaceLineEndings(Environment.NewLine);
     }
     internal string Preview=>Action switch {
+        AccessAction.TurnOff=>"Sign-in on → Sign-in off\nNobody can sign in to this app, including administrators. People who are already signed in can stay in until their token or the app’s own session ends.\nSettings, assignments and secrets stay as they are.",
+        AccessAction.TurnOn=>"Sign-in off → Sign-in on\n"+(Before.Required?"People and groups that are assigned to the app can sign in again.":"Anyone in the directory can sign in again, subject to other policies."),
         AccessAction.Open=>"Require assignment → Anyone in the directory\nUnassigned users can sign in, subject to other policies. Existing roles stay assigned.",
         AccessAction.Require=>"Anyone in the directory → Require assignment\nUnassigned users can lose access. Verify group members and direct assignments first.",
         AccessAction.Assign=>$"Assign {GroupName} to {RoleName}\nGroup   {Group}\nRole   {Role}\nDirect members receive this role. "+(Before.Required?"Other assignments stay in place.":"Sign-in stays open until you require assignment."),
@@ -156,6 +162,7 @@ public sealed partial class Graph
         }
         else if(change.Action==AccessAction.Unassign)
             await Send(path+"/appRoleAssignedTo/"+change.Assignment,ct,method:HttpMethod.Delete);
+        else if(change.Power)await Send(path,ct,new{accountEnabled=change.Action==AccessAction.TurnOn},HttpMethod.Patch);
         else await Send(path,ct,new{appRoleAssignmentRequired=change.Action==AccessAction.Require},HttpMethod.Patch);
     }
 }

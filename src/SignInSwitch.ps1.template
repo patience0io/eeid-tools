@@ -22,7 +22,7 @@ $changes=@($plan|Where-Object Action -eq "Turn $word")
 if($plan.Action -contains 'Blocked'){Write-Warning 'Remove the blocked people from the list. Nothing was changed.';return}
 if(!$Apply -or !$changes.Count){Write-Host "Preview | $($changes.Count) changes";return}
 if(!$turnOn){Write-Host 'Apps can keep working until the current sign-in ends, usually within an hour.'}
-if((Read-Host "Type external tenant $($tenant.Domain)") -ne $tenant.Domain){return}
+if(!(Confirm-Domain $tenant.Domain 'continue')){return}
 $phrase="$word $($changes.Count)"
 if((Read-Host "Type $phrase") -cne $phrase){return}
 foreach($item in $changes){

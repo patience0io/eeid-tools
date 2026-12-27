@@ -1,7 +1,7 @@
 # EEID Tools | Smart groups
 # Adds people who match and removes people who stop matching. Leave ApplyTo empty to preview.
 # Graph application permissions: User.Read.All + GroupMember.Read.All. GroupMember.ReadWrite.All for changes.
-# Application.Read.All when the rule uses a custom attribute.
+# Application.Read.All when the rule uses a custom attribute. UserAuthenticationMethod.Read.All when it uses MFA.
 param(
     [Parameter(Mandatory)][guid]$TenantId,
     [Parameter(Mandatory)][guid]$ClientId,
@@ -24,13 +24,14 @@ function Read-RemovalTag([string]$Description) {
     if ($until -lt [datetime]::UtcNow.Date) { return & $none "Ignored: the tag ended on $($match.Groups[2].Value)." }
     [pscustomobject]@{Limit=[int]$match.Groups[1].Value;Until=$match.Groups[2].Value;Note=''}
 }
-function Write-Log($text) { Write-Information $text -InformationAction Continue }
+# Azure keeps the output of a job. It does not promise that for the information stream.
+function Write-Log($text) { Write-Output $text }
 $stopped = [Collections.Generic.List[string]]::new()
 try {
-    Open-Directory $TenantId $ClientId $CertificateName
+    Open-Directory $TenantId $ClientId $CertificateName 'GroupMember.ReadWrite.All','Group.ReadWrite.All','Directory.ReadWrite.All'
     $fields = @('id','accountEnabled','userType','identities')
     foreach ($condition in @($rule.Groups.Conditions)) {
-        if ($condition.Attribute -in $fields) { continue }
+        if ($condition.Attribute -in $fields -or $condition.Attribute -like 'mfa*') { continue }
         $fields += $condition.Attribute
         if (!$condition.App) { continue }
         $valid = @(Read-Graph "applications(appId='$($condition.App)')/extensionProperties" | Where-Object {
@@ -55,10 +56,9 @@ try {
     })
     $select = '?$select=' + ($fields -join ',')
     $seen = @{}
-    Read-Graph ('users' + $select + '&$top=500') | ForEach-Object {
-        $user = $_
-        if (!$user.id -or $seen[$user.id]) { throw 'The user list changed while it was read. No changes.' }
-        $seen[$user.id] = $true
+    $waiting = [Collections.Generic.List[object]]::new()
+    $decide = {
+        param($user)
         $customer = Test-Eligible $user
         foreach ($target in $targets) {
             $member = [bool]$target.Members[$user.id]
@@ -70,6 +70,18 @@ try {
             }
         }
     }
+    Read-Graph ('users' + $select + '&$top=500') | ForEach-Object {
+        $user = $_
+        if (!$user.id -or $seen[$user.id]) { throw 'The user list changed while it was read. No changes.' }
+        $seen[$user.id] = $true
+        $customer = Test-Eligible $user
+        $needs = foreach ($target in $targets) {
+            if (($customer -or $target.Members[$user.id]) -and (Test-NeedsMfa $user $target.Conditions $rule.Any)) { $true; break }
+        }
+        if ($needs) { $waiting.Add($user) } else { & $decide $user }
+    }
+    Add-MfaFacts $waiting
+    foreach ($user in $waiting) { & $decide $user }
     foreach ($target in $targets) {
         foreach ($id in $target.People.Keys) { if (!$seen[$id]) { throw 'Some group members were missing from the user list. No changes.' } }
     }
@@ -78,8 +90,10 @@ try {
         $tag = Read-RemovalTag $target.Description
         if ($tag.Note) { Write-Warning "$label $($tag.Note)" }
         $allowed = [Math]::Max([int]$rule.RemoveLimit,$tag.Limit)
-        if ($target.Undecided) { Write-Warning "$label $($target.Undecided) members were kept because an attribute in the rule is blank or not a valid date." }
-        $problem = if ($target.Remove.Count -and !$target.Keep -and !$target.Add.Count) {
+        if ($target.Undecided) { Write-Warning "$label $($target.Undecided) members were kept because an attribute in the rule is blank or not a valid date, or their MFA methods could not be read." }
+        # Everyone can have set up MFA, so a rule about nothing else may leave a group empty.
+        $onlyMfa = !@($target.Conditions | Where-Object { $_.Attribute -notlike 'mfa*' }).Count
+        $problem = if (!$onlyMfa -and $target.Remove.Count -and !$target.Keep -and !$target.Add.Count) {
             'Nobody matches the rule, so the group would be emptied. Check the attribute. The #AllowRemovals tag does not override this.'
         } elseif ($target.Add.Count -gt $rule.Limit) {
             "$($target.Add.Count) people would be added. The limit is $($rule.Limit)."
@@ -97,6 +111,7 @@ try {
         # Additions first. Each person is read again so a recent change is respected.
         foreach ($change in @($target.Add | ForEach-Object {@{Id=$_;Want='Match'}}) + @($target.Remove | ForEach-Object {@{Id=$_;Want='Outside'}})) {
             $fresh = Invoke-MgGraphRequest -Method GET -Uri ('https://graph.microsoft.com/v1.0/users/' + $change.Id + $select)
+            if ($fresh.id -eq $change.Id -and (Test-NeedsMfa $fresh $target.Conditions $rule.Any)) { Add-MfaFacts @($fresh) }
             if ($fresh.id -ne $change.Id -or (Test-SmartRule $fresh $target.Conditions $rule.Any) -ne $change.Want -or
                 ($change.Want -eq 'Match' -and !(Test-Eligible $fresh))) { Write-Log "Skipped $($change.Id). The user changed during this run."; continue }
             if ($change.Want -eq 'Match') {
@@ -115,6 +130,8 @@ try {
         [pscustomobject]@{Group=$target.Id;Name=$target.Name;Apply=$write;Additions=$target.Add.Count;Removals=$target.Remove.Count
             Kept=$target.Keep;Undecided=$target.Undecided;Changed=$target.Done;Result=$target.Result}
     }
+    # The app reads this line after a test.
+    'RESULT ' + (ConvertTo-Json -InputObject @($targets | ForEach-Object { [ordered]@{Id=$_.Id;Name=$_.Name;Add=$_.Add.Count;Remove=$_.Remove.Count} }) -Compress)
 } finally { Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null }
 # Fail the job so an alert or the Jobs page shows it. Other groups were still updated.
 if ($stopped.Count) { throw ($stopped -join "`n") }

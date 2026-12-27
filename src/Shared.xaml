@@ -46,4 +46,36 @@
  <Style x:Key="Quiet" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
   <Setter Property="Background" Value="#E6EFF4"/><Setter Property="Foreground" Value="#21465D"/>
  </Style>
+ <!-- Menus: the … and More buttons, and the right-click menu of the PowerShell tabs. An icon is one Segoe MDL2 character. -->
+ <Style TargetType="ContextMenu">
+  <Setter Property="Foreground" Value="#162F42"/><Setter Property="FontFamily" Value="Segoe UI"/><Setter Property="FontSize" Value="14"/>
+  <Setter Property="HasDropShadow" Value="True"/><Setter Property="VerticalOffset" Value="-4"/><Setter Property="Grid.IsSharedSizeScope" Value="True"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ContextMenu">
+   <Border Background="White" BorderBrush="#C9D8E2" BorderThickness="1" CornerRadius="10" Padding="6" Margin="12,8,12,16" MinWidth="220">
+    <Border.Effect><DropShadowEffect BlurRadius="16" ShadowDepth="3" Direction="270" Opacity=".2"/></Border.Effect>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/></ScrollViewer>
+   </Border>
+  </ControlTemplate></Setter.Value></Setter>
+ </Style>
+ <Style TargetType="MenuItem">
+  <Setter Property="Cursor" Value="Hand"/><Setter Property="Foreground" Value="#162F42"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="MenuItem">
+   <Border x:Name="Row" Background="Transparent" CornerRadius="7" Padding="10,8,14,8">
+    <DockPanel>
+     <TextBlock x:Name="Picture" DockPanel.Dock="Left" Width="28" FontFamily="Segoe MDL2 Assets" FontSize="15" Foreground="#126C69" Text="{TemplateBinding Icon}" VerticalAlignment="Center"/>
+     <TextBlock x:Name="Keys" DockPanel.Dock="Right" Text="{TemplateBinding InputGestureText}" FontSize="12" Foreground="#5B7083" Margin="24,0,0,0" VerticalAlignment="Center"/>
+     <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center"/>
+    </DockPanel>
+   </Border>
+   <ControlTemplate.Triggers>
+    <Trigger Property="Icon" Value="{x:Null}"><Setter TargetName="Picture" Property="Visibility" Value="Collapsed"/></Trigger>
+    <Trigger Property="InputGestureText" Value=""><Setter TargetName="Keys" Property="Visibility" Value="Collapsed"/></Trigger>
+    <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Row" Property="Background" Value="#E7F5F2"/></Trigger>
+    <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Row" Property="Opacity" Value=".45"/></Trigger>
+   </ControlTemplate.Triggers>
+  </ControlTemplate></Setter.Value></Setter>
+ </Style>
+ <Style x:Key="{x:Static MenuItem.SeparatorStyleKey}" TargetType="Separator">
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Separator"><Border Height="1" Background="#E1EAF0" Margin="10,6"/></ControlTemplate></Setter.Value></Setter>
+ </Style>
 </ResourceDictionary>

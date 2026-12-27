@@ -6,11 +6,13 @@ using System.Windows.Media;
 
 namespace Eeid;
 
-// Page size and window position. Remembered on this computer only.
+// Page size, view and window position. Remembered on this computer only.
 internal sealed class DisplaySettings
 {
     internal static readonly double[] Sizes=[.8,.9,1,1.1,1.25];
     public double Scale {get;set;}=1;
+    // Less space and fewer notes on every page.
+    public bool Minimal {get;set;}
     public bool Maximized {get;set;}=true;
     // Left, top, width and height when the window isn't maximized.
     public double[]? Bounds {get;set;}
@@ -24,6 +26,8 @@ internal sealed class DisplaySettings
     public double ShellHeight {get;set;}=250;
     // Tenants in the order they were first used, so each keeps its color.
     public List<Guid> Tenants {get;set;}=[];
+    // Where jobs for each external tenant run. Names and IDs only, so the next visit finds them.
+    public Dictionary<Guid,AzurePlace> Azure {get;set;}=[];
     // The welcome this person accepted. It covers the license.
     public int Welcomed {get;set;}
     string? path;
@@ -37,6 +41,7 @@ internal sealed class DisplaySettings
         saved.path=path;
         saved.Folds??=[];
         saved.Tenants??=[];
+        saved.Azure??=[];
         if(!Sizes.Contains(saved.Scale))saved.Scale=1;
         if(!(saved.ShellHeight is >=120 and <=2000))saved.ShellHeight=250;
         if(saved.Bounds is not {Length:4} b || !b.All(double.IsFinite) || b[2]<1 || b[3]<1)saved.Bounds=null;

@@ -94,7 +94,7 @@ public partial class MainWindow
         if(sender==TaskTest)
         {
             ShowPage(NavAuthentication,Graph.Flows);
-            Status.Text="Select a user flow, then choose its test button.";
+            Status.Text="Select a user flow, then choose Test user sign-in.";
             return;
         }
         ShowPage(NavUsers);
@@ -114,6 +114,9 @@ public partial class MainWindow
         if(sender==MoreSnapshots)Snapshots(sender,e);
         else if(sender==MoreScript)SaveScript(new Button{Tag=ScriptExport.For(Goal.TenantDetails)},e);
         else if(sender==MoreTenant)Details(sender,e);
+        else if(sender==MoreModern)ShowModern(sender,e);
+        else if(sender==MoreCompany)OpenEntra(OpenCompanyBrand,e);
+        else if(sender==MoreCompanyHelp)LearnExperience(CompanyHelp,e);
         else ShowCoverage();
     }
 

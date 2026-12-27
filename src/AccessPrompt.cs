@@ -9,6 +9,8 @@ namespace Eeid;
 internal sealed record AccessNeed(string Task,string[] Read,string[] Write)
 {
     static readonly HashSet<string> Privileged=["Application.ReadWrite.All","AppRoleAssignment.ReadWrite.All","Organization.ReadWrite.All"];
+    // The page's own button asks for the access, so the line above it only shows after a refusal.
+    internal bool Inline {get;init;}
     internal bool Elevated=>Write.Any(Privileged.Contains);
 
     internal static AccessNeed For(Goal goal)

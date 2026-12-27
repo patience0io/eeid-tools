@@ -82,7 +82,7 @@ public partial class MainWindow
         internal bool Password,Otp,Workforce,Given=true,Surname=true,Username;
         internal string? Saved;
         // One customer from a form. The other answers belong to a file.
-        internal bool One,NameTyped;
+        internal bool One,NameTyped,Told;
         internal string Email="",Name="",First="",Last="",Alias="",Home="",Source="",Issue="";
         internal readonly Dictionary<string,string> Values=[];
         internal Result? Row;
@@ -105,14 +105,15 @@ public partial class MainWindow
         Operation.Visibility=Visibility.Collapsed;
         PrepareImport();
         create=new();
+        LearnUsernames();
         OpenGuide(new("Users","Create users",[
             new("Start","Who do you want to create?","Nothing is created until you approve it.",body=>{
                 Choice(body,"\uE77B","One customer","Fill in a short form. You don’t need a file.",create.One,()=>{create.One=true;create.Own=null;});
                 Heading(body,"Several customers, from a CSV",10);
                 Choice(body,"\uE9D5","Help me prepare a CSV","Choose how customers will sign in and what to store. You get a template with the right columns.",create.Own==false,()=>{create.One=false;create.Own=false;});
-                Choice(body,"\uE8E5","I already have a CSV","Choose your file. The app finds the columns and asks about anything unclear.",create.Own==true,()=>{create.One=false;create.Own=true;});
-                Words(body,"A CSV is a spreadsheet saved as text, with one row for each customer.").FontSize=13;
-            }){Needs=()=>create.One?graph==null?"Connect a tenant to continue":null:create.Own==null?"Choose an option":null},
+                Choice(body,"\uE8E5","I already have a CSV","A CSV is a spreadsheet saved as text, with one row for each customer. The app finds the columns and asks about anything unclear.",create.Own==true,()=>{create.One=false;create.Own=true;});
+                DrawWaysIn(body);
+            }){Leave=UsernamesKnown,Needs=()=>create.One?graph==null?"Connect a tenant to continue":null:create.Own==null?"Choose an option":null},
             ..NewCustomerScreens(),
             new("Sign-in","How will these customers sign in?","Choose more than one if different customers use different methods. Each row in the file says which one applies.",DrawMethods)
                 {Included=()=>create.Own==false,Needs=()=>create.Chosen?null:"Choose at least one"},
@@ -123,8 +124,8 @@ public partial class MainWindow
             new("File","Choose your CSV","It needs a header row, an email column and a display name column. Leave passwords out of the file.",body=>DrawFilePicker(body,"Choose CSV…"))
                 {Included=()=>create.Own==true,Needs=()=>file==null?"Choose a file":null},
             new("Columns","Check the columns","Match your columns to the details Entra needs. Anything marked with a warning needs your choice.",DrawColumns)
-                {Included=()=>!create.One && file!=null && (create.Own==true || ColumnsUnclear),
-                 Needs=()=>Email.SelectedIndex<=0?"Choose the email column":Display.SelectedIndex<=0?"Choose the display name column":
+                {Included=()=>!create.One && file!=null && (create.Own==true || ColumnsUnclear || NamesBlocked),
+                 Needs=()=>NamesBlocked?"Usernames are turned off in this tenant":Email.SelectedIndex<=0?"Choose the email column":Display.SelectedIndex<=0?"Choose the display name column":
                      new[]{Email,Display,Given,Surname}.Where(b=>b.SelectedIndex>0).GroupBy(b=>b.SelectedIndex).Any(g=>g.Count()>1)?"Use each column once":
                      Extras().GroupBy(f=>f.Name,StringComparer.OrdinalIgnoreCase).FirstOrDefault(g=>g.Count()>1) is {} twice?$"{Friendly(twice.Key)} is matched twice":null},
             new("Passwords","Customers set their own password","Entra needs a password for each of these accounts, so the app creates a strong random one. It isn’t shown, saved or sent to anyone.",body=>{
@@ -133,7 +134,14 @@ public partial class MainWindow
                 Tip(body,"Try this with one test customer before you create everyone. If Forgot password doesn’t work in this user flow, nobody can sign in.",true);
             }){Included=()=>!create.One && HasPasswords},
             new("Check and create","","Only customers marked Ready are created. Everyone else is skipped.")
-                {Included=()=>!create.One,Page=Workflow,Enter=()=>{GuideHosted.Text=CreateHint();Check(this,new());}}
+                {Included=()=>!create.One,Page=Workflow,Enter=()=>{
+                    GuideHosted.Text=CreateHint();
+                    // Coming back from the last step keeps the results on screen.
+                    if(create.Told && Made.Length>0){create.Told=false;return;}
+                    Check(this,new());
+                }},
+            new("Tell them","Tell your customers","Entra doesn’t send them anything, so they only know about their account when you tell them.",DrawTellCustomers)
+                {Included=()=>!create.One && Made.Length>0,Next="Finish"}
         ]){Need=CreateNeed,Closed=()=>create=new(),TenantChanged=_=>{
             create.Fields.RemoveAll(f=>!OtherDetails().Contains(f));
             foreach(var gone in create.Values.Keys.Where(f=>!OtherDetails().Contains(f)).ToArray())create.Values.Remove(gone);
@@ -168,7 +176,7 @@ public partial class MainWindow
         return Enumerable.Range(0,file.Headers.Length).Where(i=>!fixedColumns.Contains(i)).ToArray();
     }
 
-    UpdateField[] Extras()=>OtherColumns().Where(extras.ContainsKey).Select(i=>extras[i] with{Column=i}).ToArray();
+    internal UpdateField[] Extras()=>OtherColumns().Where(extras.ContainsKey).Select(i=>extras[i] with{Column=i}).ToArray();
 
     UpdateField? Recognize(string header)
     {
@@ -205,17 +213,15 @@ public partial class MainWindow
     void DrawCreateDetails(StackPanel body)
     {
         Heading(body,"Name and sign-in",0);
-        var grid=CardGrid(body,3);
+        bool offered=Usernames!=false;
+        if(!offered)create.Username=false;
+        var grid=CardGrid(body,offered?3:2);
         Option(grid,"\uE77B","First name","Used to greet customers in apps.",create.Given,on=>create.Given=on);
         Option(grid,"\uE8D2","Last name","Used with the first name in apps and tokens.",create.Surname,on=>create.Surname=on);
-        Option(grid,"\uE910","Username or alias","A second way to sign in, such as alex123.",create.Username && create.Password,on=>create.Username=on,create.Password?"Needs a tenant setting":"Needs email and password",true,create.Password);
-        if(!create.Password)
+        if(offered)Option(grid,"\uE910","Username or alias","A second way to sign in, such as alex123.",create.Username && create.Password,on=>create.Username=on,!create.Password?"Needs email and password":Usernames==true?"":"Needs a tenant setting",true,create.Password);
+        if(offered && !create.Password)
             Rich(body,"A username only works for customers who sign in with a password. [Change how they sign in](signin)",true,4,new(){["signin"]=()=>ShowScreen(guide!.Included[1])}).FontSize=13;
-        else if(create.Username)
-        {
-            Tip(body,"Usernames only work after the tenant allows them. Check that before you create customers.",true);
-            Action(Actions(body,10),"Check username setup",()=>ShowUsername(this,new()));
-        }
+        else if(create.Password && (create.Username || !offered))UsernameNote(body);
         body.Children.Add(new Border{Height=16});
         StandardBoxes(body,StandardDetails,create.Fields);
         CustomBoxes(body,create.Fields);
@@ -291,6 +297,7 @@ public partial class MainWindow
         Method("\uE72E","Email and password","Customers sign in with their email address and a password.",create.Password,on=>create.Password=on,SignInKind.Password,FlowSpec.Password);
         Method("\uE715","Email code","Customers get a one-time code by email each time they sign in. There is no password.",create.Otp,on=>create.Otp=on,SignInKind.EmailOtp,FlowSpec.Otp);
         Method("\uE821","Work account from another organization","Employees use their existing Microsoft Entra account. You need each person’s object ID.",create.Workforce,on=>create.Workforce=on,SignInKind.Workforce,"");
+        DrawFlowsFor(body);
         if(create.Otp)Tip(body,FlowTemplate.CodeRisk,true);
         if(create.Workforce)Tip(body,"Work accounts are for a pilot only. Check that one employee can sign in before you add more.",true);
         if(graph==null || methods!=null || inventory!=null && !create.Workforce)return;
@@ -332,8 +339,24 @@ public partial class MainWindow
         Action(Actions(body,file==null?0:12),file==null?label:"Choose another file…",()=>Choose(this,new()));
     }
 
+    int NameColumn=>file?.UsernameColumn(Extras())??-1;
+    int FileUsernames=>NameColumn is >=0 and int column?file!.Records.Count(r=>r[column].Trim()!=""):0;
+    // These accounts would be created, but their usernames wouldn't work.
+    bool NamesBlocked=>Usernames==false && FileUsernames>0;
+
+    void LeaveOutUsernames()
+    {
+        int column=NameColumn;
+        if(column<0)return;
+        decided.Add(column);
+        extras.Remove(column);
+        ResetPreview();
+        DrawScreen();
+    }
+
     void DrawColumns(StackPanel body)
     {
+        UsernameGate(body,FileUsernames,"Create them without usernames",LeaveOutUsernames);
         int type=file!.Column("AccountType");
         Row(body,"Email","Required. Used to sign in",Mirror(Email),Email.SelectedIndex>0);
         Row(body,"Display name","Required",Mirror(Display),Display.SelectedIndex>0);

@@ -34,9 +34,7 @@ public partial class MainWindow
             linked.Length>1?"More than one flow lists this app. Review it in Entra.":"Create a flow under Sign-in first.";
     }
 
-    string FlowMethods(InventoryItem flow)=>flow.ProviderKeys.Length==0?"Not returned":string.Join(", ",flow.ProviderKeys.Select(key=>
-        key==FlowSpec.Password?"Email with password":key==FlowSpec.Otp?"Email one-time passcode":
-        inventory?.In(Graph.Providers).FirstOrDefault(p=>p.Id.Equals(key,StringComparison.OrdinalIgnoreCase))?.Name??key));
+    string FlowMethods(InventoryItem flow)=>flow.ProviderKeys.Length==0?"Not returned":string.Join(", ",flow.ProviderKeys.Select(key=>Graph.MethodName(key,inventory)));
 
     void OpenAppFlow(object sender,RoutedEventArgs e)
     {
@@ -91,7 +89,7 @@ public partial class MainWindow
             try
             {
                 await directory.MoveFlow(plan,ct);
-                outcome=plan.To==null?$"{plan.App} was removed from {plan.From!.Name}.":$"{plan.App} now uses {plan.To.Name}. Test sign-in in a private browser.";
+                outcome=plan.To==null?$"{plan.App} was removed from {plan.From!.Name}.":$"{plan.App} now uses {plan.To.Name}. Test user sign-in in a private browser.";
             }
             catch(InvalidDataException ex){outcome=ex.Message;}
             catch(NotSentException){outcome="Stopped before anything was sent.";}
@@ -102,8 +100,15 @@ public partial class MainWindow
         });
         HideFlow();
         if(outcome!="")Status.Text=refreshNeeded?outcome+" Refresh inventory.":outcome;
-        if(currentPage==NavApplications && explorerRows.FirstOrDefault(i=>i.Area==Graph.Apps && i.Id.Equals(plan.Client.ToString(),StringComparison.OrdinalIgnoreCase)) is {} row)
+        SelectApp(plan.Client);
+    }
+
+    // Back to the app after a change. The list was read again, so its rows are new.
+    void SelectApp(Guid client)
+    {
+        if(currentPage==NavApplications && explorerRows.FirstOrDefault(i=>i.Area==Graph.Apps && i.Id.Equals(client.ToString(),StringComparison.OrdinalIgnoreCase)) is {} row)
         {
+            FilterInventory();
             InventoryList.SelectedItem=row;
             InventoryList.ScrollIntoView(row);
         }

@@ -27,7 +27,7 @@ static class Checks
         // Needs a process of its own, because it runs and closes a whole app.
         if(args.Contains("--problem")){ProblemChecks.Run(Check);return;}
         // Starts real PowerShell tabs, so it also runs on its own.
-        if(args.Contains("--tabs")){ShellChecks.Run(Check);return;}
+        if(args.Contains("--tabs")){ShellChecks.Run(Check);Task.Run(()=>AzureChecks.Session(Check)).GetAwaiter().GetResult();return;}
         if(args.Contains("--reopen")){ShellChecks.Reopen(Check);return;}
         // --fits visits the same screens as --render and checks that nothing is cut off.
         bool drawing=args.Contains("--render") || args.Contains("--fits");
@@ -52,14 +52,19 @@ static class Checks
         var identity=JsonSerializer.SerializeToElement(new{identities=new[]{new{signInType="emailAddress",issuer="demo",issuerAssignedId="alex@example.org"},new{signInType="userPrincipalName",issuer="demo",issuerAssignedId="alex@demo"}}});
         Check(Username.Prepare(identity,"demo","alex_1").Identities.Length==3,"Username preserves UPN and email");
         Task.Run(()=>LearningChecks.Run(Check)).GetAwaiter().GetResult();
+        Task.Run(()=>EmailChecks.Run(Check)).GetAwaiter().GetResult();
+        File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"MailApp.ps1"),MainWindow.MailAppScript());
         CheckDisplay();
         var session=new LearningStore();
         HashSet<string> fitted=[];
-        int cutPages=0;
+        int cutPages=0,most=0;
         SortedSet<string> unnamed=[],faint=[];
         int texts=0,controls=0;
         var window = new MainWindow(session);
         window.Scripts=new ScriptStore(Path.Combine(AppContext.BaseDirectory,"StoreFixture"));
+        string emailFile=Path.Combine(AppContext.BaseDirectory,"emails-fixture.json");
+        File.Delete(emailFile);
+        window.Emails=new(emailFile);
         var profileDirectory = Directory.CreateTempSubdirectory("eeid-profiles-");
         var profilePath = Path.Combine(profileDirectory.FullName,"connections.json");
         window.ProfileStorage = new ProfileStore(profilePath);
@@ -558,7 +563,7 @@ static class Checks
             Pick("Every day");
             Click("GuideNext");
             Pick("Hand off to my cloud team");
-            Check(window.GuideNext.IsEnabled && window.BuildNames() is {LastFirst:true,Partial:true,Hourly:false,Azure:null},"Every choice reaches the setup folder");
+            Check(window.GuideNext.IsEnabled && window.BuildNames() is {LastFirst:true,Partial:true,Hourly:false},"Every choice reaches the setup folder");
             if(drawing)Render("names-4.png");
             Click("GuideNext");
             Check(!window.GuideNext.IsEnabled,"The folder has to be saved before finishing");
@@ -575,6 +580,148 @@ static class Checks
             Click("GuideExit");
         }
         OnWindow(CheckNameGuide);
+        void CheckAzureGuide()
+        {
+            Eeid.Graph.JobPace=0;
+            var cloud=new AzureFake{NoModule=true,NoRole=true};
+            var external=new JobTenant();
+            window.AzureDoor=()=>cloud;
+            window.AzureFor=cloud.Client;
+            window.JobApproval=(result,_)=>Task.FromResult(external.Approve(result.Client));
+            List<string> confirmed=[];
+            window.Confirming=dialog=>{confirmed.Add(Inside<TextBlock>((DependencyObject)dialog.Content).ElementAt(1).Text);if(drawing)Render($"azure-confirm-{confirmed.Count}.png",(FrameworkElement)dialog.Content,560,640);dialog.Close();return true;};
+            bool Text(string part)=>Inside<TextBlock>(window.GuideBody).Any(t=>new System.Windows.Documents.TextRange(t.ContentStart,t.ContentEnd).Text.Contains(part));
+            void Do(string label){Inside<Button>(window.GuideBody).Single(b=>b.Content is string s && s.StartsWith(label)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
+            void Wait(Func<bool> done){Settle(()=>!window.Working && done());}
+            window.UseDirectory(external.Directory());
+            Click("NavConfig");
+            Click("OpenAutomation");
+            Click("NamesSetup");
+            Settle(()=>Text("4 people are called unknown"));
+            Click("GuideNext");
+            Click("GuideNext");
+            Pick("Every hour");
+            Click("GuideNext");
+            Pick("Set it up here");
+            Check(Steps()=="Check > Name > Schedule > Azure" && Text("An Azure subscription"),"Setting it up here says what is needed first");
+            if(drawing)Render("azure-0.png");
+            Click("GuideNext");
+            Check(Steps()=="Azure > Access > Create > Test > Turn on" && !window.GuideNext.IsEnabled && window.GuideNeeds.Text=="Sign in to Azure" && Equals(window.GuideOther.Content,"Change the setup"),"The Azure setup is a guide of its own");
+            if(drawing)Render("azure-1.png");
+            Click("GuideOther");
+            Check(Steps()=="Check > Name > Schedule > Azure","The answers from before can still be changed");
+            Click("GuideNext");
+            Do("Sign in to Azure");
+            Wait(()=>Text("One thing to install first"));
+            if(drawing)Render("azure-module.png");
+            Do("Install it");
+            Wait(()=>Inside<ComboBox>(window.GuideBody).Any(b=>Named(b)=="Region"));
+            var chosen=Inside<ComboBox>(window.GuideBody).ToDictionary(Named);
+            Check(chosen["Azure tenant"].Items.Count==2 && Equals(chosen["Subscription"].SelectedItem,"Identity") && Equals(chosen["Region"].SelectedItem,"East US") && Text("cloud.admin@example.org"),"After signing in, everything is chosen from lists and the external tenant isn't offered");
+            if(drawing){Render("azure-2.png");Render("azure-2-small.png",null,930,700);}
+            var account=Inside<TextBox>(window.GuideBody).Single(b=>Named(b)=="Name of the new account");
+            account.Text="a b";
+            Check(!window.GuideNext.IsEnabled && window.GuideNeeds.Text.StartsWith("Use 6 to 50"),"Names that Azure refuses are caught");
+            account.Text="eeid-automation";
+            Click("GuideNext");
+            Wait(()=>Text("Ask for Contributor"));
+            if(drawing)Render("azure-role.png");
+            Check(window.GuideQuestion.Text=="Where should it run?" && cloud.Writes.Count==0,"A missing Azure role stops it before anything is created");
+            cloud.NoRole=false;
+            Click("GuideNext");
+            Wait(()=>window.GuideQuestion.Text=="Give the job its own access");
+            Check(!window.GuideNext.IsEnabled && Inside<TextBlock>(window.GuideBody).Count(t=>t.Text=="Not approved yet")==2 && external.Apps.Count==0,"Everything the job may do is listed before anything is created");
+            if(drawing){Render("azure-3.png");Render("azure-3-small.png",null,930,700);}
+            window.JobApproval=(_,_)=>Task.FromResult(false);
+            Do("Create and approve");
+            Wait(()=>Text("The approval wasn’t given"));
+            Check(external.Apps.Count==1 && !window.GuideNext.IsEnabled && Inside<Button>(window.GuideBody).Any(b=>Equals(b.Content,"Check again")),"Without an approval you can try again or send a link");
+            if(drawing)Render("azure-4.png");
+            window.JobApproval=(result,_)=>Task.FromResult(external.Approve(result.Client));
+            Do("Approve on Microsoft");
+            Wait(()=>window.GuideNext.IsEnabled);
+            Check(external.Apps.Count==1 && external.Apps[0].Granted.SetEquals(["User.Read.All","User.ReadUpdate.All"]) && Text("changes nothing until you turn it on"),"One approval covers reading and changing");
+            if(drawing)Render("azure-5.png");
+            Click("GuideNext");
+            Check(cloud.Writes.Count==0 && Text("500 job minutes") && Equals(window.GuideNext.Content,"Create in Azure   →"),"Everything that is new is listed before it is created");
+            if(drawing){Render("azure-6.png");Render("azure-6-small.png",null,930,700);}
+            cloud.FailOn="/runtimeEnvironments";
+            Click("GuideNext");
+            Wait(()=>Text("Simulated problem"));
+            Check(confirmed.Count==1 && Inside<TextBlock>(window.GuideBody).Count(t=>t.Text=="Ready")==2,"A problem shows what is ready and lets you go on");
+            if(drawing)Render("azure-7.png");
+            cloud.FailOn="";
+            Click("GuideNext");
+            Wait(()=>window.GuideQuestion.Text=="Run a test");
+            Check(cloud.Drafts.Count==1 && cloud.Live.Count==0,"The job is only a draft");
+            if(drawing)Render("azure-8.png");
+            (cloud.TestStatus,cloud.TestProblem)=("Failed","AADSTS700027: The certificate isn't known.");
+            Click("GuideNext");
+            Wait(()=>Text("The test didn’t finish"));
+            Check(Equals(window.GuideNext.Content,"Run it again   →") && Text("Wait five minutes"),"A failed test can be run again");
+            if(drawing)Render("azure-9.png");
+            (cloud.TestStatus,cloud.TestProblem,cloud.Result)=("Completed","","RESULT [{\"Id\":\""+JobTenant.Tenant+"\",\"Name\":\"Display names\",\"Add\":2}]");
+            Click("GuideNext");
+            Wait(()=>Text("The test worked"));
+            Check(Text("found the same numbers") && Text("2 to name") && Equals(window.GuideNext.Content,"Continue   →"),"The test in Azure is compared with this app");
+            if(drawing)Render("azure-10.png");
+            Click("GuideNext");
+            Check(window.GuideNext.IsEnabled && Text("What happens next") && confirmed.Count==2 && cloud.Live.Count==0,"Turning on asks for no second approval");
+            if(drawing)Render("azure-11.png");
+            Click("GuideNext");
+            Wait(()=>Text("The job is on"));
+            Check(cloud.Live.Count==1 && confirmed.Count==3 && external.Writes.All(w=>!w.StartsWith("DELETE")) && Equals(window.GuideNext.Content,"Finish"),"The job is on after its own confirmation");
+            if(drawing)Render("azure-12.png");
+            Click("GuideNext");
+
+            // The job can be found, paused, renewed and changed later.
+            Click("OpenAutomation");
+            bool Listed(string part)=>Inside<TextBlock>(window.AzureJobsPanel).Any(t=>t.Text.Contains(part));
+            void List(string label){Inside<Button>(window.AzureJobsPanel).Single(b=>b.Content is string s && s.StartsWith(label)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));}
+            void Menu(string label){var item=Inside<Button>(window.AzureJobsPanel).Single(b=>b.ContextMenu!=null).ContextMenu!.Items.OfType<MenuItem>().Single(i=>i.Header.ToString()!.StartsWith(label));item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));}
+            List("Show my jobs");
+            Wait(()=>Listed("Unknown display names"));
+            Check(Listed("On") && Listed("Last run worked") && Listed("Certificate until"),"Jobs made here are listed with how they are doing");
+            if(drawing){Render("azure-jobs.png");Render("azure-jobs-small.png",null,930,700);}
+            List("Pause");
+            Wait(()=>Listed("Paused"));
+            List("Turn back on");
+            Wait(()=>Listed("On"));
+            string print=cloud.Certificate!.Thumbprint;
+            Menu("Renew");
+            Wait(()=>cloud.Certificate.Thumbprint!=print);
+            Check(external.Apps[0].Keys.Length==1 && confirmed.Count==6,"Pausing and renewing ask first");
+            Menu("Change");
+            Wait(()=>window.GuideQuestion.Text=="Who is called “unknown”?");
+            for(int i=0;i<3;i++)Click("GuideNext");
+            Check(window.GuideNext.Content.ToString()!.StartsWith("Set it up in Azure"),"A job's settings are filled in when it is changed");
+            Click("GuideNext");
+            Wait(()=>window.GuideNext.IsEnabled && Inside<ComboBox>(window.GuideBody).Any(b=>Named(b)=="Automation account" && b.SelectedItem?.ToString()?.StartsWith("eeid-automation")==true));
+            Click("GuideNext");
+            Wait(()=>window.GuideQuestion.Text=="Give the job its own access" && window.GuideNext.IsEnabled);
+            Click("GuideNext");
+            Check(Text("This job already exists") && Inside<TextBlock>(window.GuideBody).Count(t=>t.Text=="New")==1 && external.Apps.Count==1,"Changing a job uses the same app registration and adds only a new version");
+            if(drawing)Render("azure-change.png");
+            Click("GuideExit");
+
+            // A changed smart group job keeps its name, also with other groups.
+            string smartJob=cloud.AddSmartJob(external.Apps[0].Client,Guid.NewGuid());
+            Click("NavConfig");
+            Click("OpenAutomation");
+            List(Inside<Button>(window.AzureJobsPanel).Any(b=>Equals(b.Content,"Refresh"))?"Refresh":"Show my jobs");
+            Wait(()=>Listed("Passkey users"));
+            if(drawing)Render("azure-jobs-two.png");
+            var change=Inside<Button>(window.AzureJobsPanel).Where(b=>b.ContextMenu!=null).SelectMany(b=>b.ContextMenu!.Items.OfType<MenuItem>()).Single(i=>i.Header.ToString()!.StartsWith("Change the rule"));
+            change.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Wait(()=>Shown("GuidePage") && Steps().Contains("Group"));
+            Check(window.SmartJobName==smartJob,"Changing a smart group job opens its rule");
+            Click("GuideBack");
+            Pick("Passkey set up");
+            Check(window.SmartJobName==smartJob,"With other groups it is still the same job, so two never run side by side");
+            Click("GuideExit");
+            window.Confirming=null;
+        }
+        OnWindow(CheckAzureGuide);
         void CheckRecovery()
         {
             window.UseDirectory(ConfigChecks.Directory());
@@ -784,6 +931,10 @@ static class Checks
         {
             Render("manage-users.png");
             Render("manage-users-small.png",null,930,700);
+            // Menus open in their own window, so they are drawn on their own.
+            // The app gives them their style, and these checks run without one.
+            window.AppMore.ContextMenu.Resources.MergedDictionaries.Add(new(){Source=new("pack://application:,,,/EeidTools;component/Shared.xaml")});
+            Render("menu-app.png",window.AppMore.ContextMenu,280,280);
         }
         var shellView=(FrameworkElement)window.Content;
         // A hidden window skips the layout between two pages, so start from a clean one.
@@ -793,10 +944,10 @@ static class Checks
         shellView.Measure(new Size(930,700));
         shellView.Arrange(new Rect(0,0,930,700));
         shellView.UpdateLayout();
-        Button[] userTasks=[window.CreateUsers,window.UpdateProfiles,window.OpenConversion,window.FindUsers,window.UsernameGuide,window.OpenSwitch];
+        Button[] userTasks=[window.CreateUsers,window.UpdateProfiles,window.OpenConversion,window.FindUsers,window.UsernameGuide,window.OpenSwitch,window.MailUsers];
         Check(window.HomeScroll.ScrollableHeight==0 && userTasks.All(task=>Descendants<TextBlock>(task).Any(label=>
             label.Text==System.Windows.Automation.AutomationProperties.GetHelpText(task) &&
-            label.TextWrapping==TextWrapping.Wrap && label.ActualHeight>10)),"All six user tasks show their descriptions at minimum size");
+            label.TextWrapping==TextWrapping.Wrap && label.ActualHeight>10)),"All seven user tasks show their descriptions at minimum size");
         Click("CreateUsers");
         Check(Shown("GuidePage") && window.SetupTitle.Text=="Create users","Create users opens its guided setup");
         Click("GuideExit");
@@ -893,6 +1044,7 @@ static class Checks
             Check(Shown("HideUnusable") && window.HideUnusable.IsChecked==false && !Shown("HiddenTools"),"The hide option appears when something is missing, and starts off");
             CheckHiding(narrow);
             var prompt=window.TaskAccess;
+            var once=new List<string[]>();
             void Tap(Button button)=>button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Click("CreateUsers");
             Check(Shown("TaskAccess") && prompt.Missing.SequenceEqual(["User.Create"]) && prompt.Summary.Text.StartsWith("You can preview") &&
@@ -905,6 +1057,18 @@ static class Checks
             Click("GuideExit");
             Click("OpenGroups");
             Check(prompt.Missing.Contains("Group.ReadWrite.All") && !prompt.Missing.Contains("GroupMember.ReadWrite.All"),"Creating groups asks for its own access");
+            Click("GuideExit");
+            // A smart group asks once, from the page's own button.
+            narrow.Request=(scopes,_)=>{once.Add(scopes);return Task.FromResult<IEnumerable<string>>([]);};
+            Click("OpenSmartGroup");
+            Pick("No MFA set up");
+            Check(prompt.Missing.Contains("GroupMember.Read.All") && prompt.Missing.Contains("GroupMember.ReadWrite.All") && prompt.Missing.Contains("Group.ReadWrite.All"),"A smart group lists all it needs at once");
+            Click("GuideNext");
+            Pick("Create a new group");
+            Click("GuideNext");
+            Settle(()=>once.Count>0 && !window.Working);
+            Check(once.Single() is var full && full.Contains("Group.ReadWrite.All") && full.Contains("GroupMember.ReadWrite.All") && full.Contains(Eeid.Graph.MfaScope) && window.GuideQuestion.Text=="Which group should it fill?" &&
+                window.Status.Text.StartsWith("Still missing"),"Creating the group asks for everything in one sign-in, and stops without it");
             Click("GuideExit");
             Click("OpenMembership");
             var asked=new List<string[]>();
@@ -1146,7 +1310,7 @@ static class Checks
             var layout=(DockPanel)((Border)dialog.Content).Child;
             var panel=(StackPanel)layout.Children.OfType<ScrollViewer>().Single().Content;
             var accept=layout.Children.OfType<DockPanel>().Single().Children.OfType<Button>().Single(b=>b.Content.ToString()==action);
-            return (accept,panel,panel.Children.OfType<TextBox>().Single(),panel.Children.OfType<Border>()
+            return (accept,panel,Inside<TextBox>(panel).Single(),panel.Children.OfType<Border>()
                 .Select(b=>b.Child).OfType<StackPanel>().SelectMany(s=>s.Children.OfType<CheckBox>()).ToArray());
         }
         var (confirm,_,field,_)=Parts(confirmation,"Apply changes");
@@ -1159,11 +1323,25 @@ static class Checks
             Render("confirmation.png",(FrameworkElement)confirmation.Content,560,420);
         }
         confirmation.Close();
+        foreach(var (domain,typed,ok) in new[]{("contoso.onmicrosoft.com","contoso",true),("contoso.onmicrosoft.com"," Contoso ",true),("contoso.onmicrosoft.com","contoso.onmicrosoft.com",true),("contoso.onmicrosoft.com","contoso.com",false),
+            ("contoso.onmicrosoft.com","",false),("contoso.onmicrosoft.com","onmicrosoft.com",false),("contoso.com","contoso",false),("contoso.com","contoso.com",true),("contoso.onmicrosoft.us","contoso",true),("fake-onmicrosoft.com","fake-",false)})
+            Check(TenantDomain.Matches(typed,domain)==ok,$"“{typed}” for {domain} is {(ok?"accepted":"refused")}");
+        var brief=window.ConfirmationDialog(new(Guid.NewGuid(),"Contoso Customers","contoso.onmicrosoft.com"),"Create 2 accounts?","Create 2 accounts","Email and password   2");
+        var short_=Parts(brief,"Create 2 accounts");
+        Check(Inside<TextBlock>(short_.Panel).Any(t=>t.Text==".onmicrosoft.com") && Inside<TextBlock>(short_.Panel).Any(t=>t.Text=="Type contoso to confirm") && short_.Accept.IsDefault,"The ending of a Microsoft domain is already filled in");
+        if(drawing)Render("confirmation-short.png",(FrameworkElement)brief.Content,560,420);
+        short_.Domain.Text="contoso.onmicrosoft.com";
+        Check(short_.Domain.Text=="contoso" && short_.Accept.IsEnabled,"Pasting the whole domain works");
+        short_.Domain.Text="contos";
+        Check(!short_.Accept.IsEnabled,"Part of the name is not enough");
+        brief.Close();
         Person Someone(string kind)=>new(1,"a@example.org","A",null,null,kind);
         Result[] mixed=[new(Someone("Password"),"Ready",""),new(Someone("EmailOTP"),"Ready",""),new(Someone("EmailOTP"),"Existing","")];
         var review=MainWindow.ProvisionReview(mixed,"Recovery hint");
         Check(review.Risks.Length==1 && review.Risks[0].Contains("Forgot password") && review.Message.Contains("1 skipped") && review.Message.Contains("Recovery hint") &&
             MainWindow.ProvisionReview([mixed[1]],"").Risks.Length==0 && MainWindow.ProvisionReview([mixed[2]],"").Risks.Length==0,"Only password accounts need a tested reset");
+        Person named=Someone("Password") with{Username="dana_7"};
+        Check(MainWindow.ProvisionReview([new(named,"Ready","")],"",namesUnknown:true).Risks.Length==2 && MainWindow.ProvisionReview([new(named,"Ready","")],"").Risks.Length==1 && MainWindow.ProvisionReview(mixed,"",namesUnknown:true).Risks.Length==1,"An unchecked username setting needs its own check, only when there are usernames");
         string[] risks=[..review.Risks,"Another risk"];
         var single=window.ConfirmationDialog(secondDirectory.Tenant,"Create 2 accounts?","Create 2 accounts",review.Message,risks);
         var parts=Parts(single,"Create 2 accounts");
@@ -1277,6 +1455,7 @@ static class Checks
         OnWindow(CheckSmartGuide);
         OnWindow(CheckPersonGuide);
         OnWindow(CheckOneOrMany);
+        OnWindow(CheckUsernames);
         OnWindow(CheckMfaGuide);
         OnWindow(CheckShells);
         OnWindow(CheckWaiting);
@@ -1349,8 +1528,31 @@ static class Checks
         Click("GuideExit");
         Check(Shown("AccessDialog"),"Leaving returns to the app");
         Click("CloseAccess");
+        // The switch for the whole app opens at its review.
+        var portal=(InventoryItem)window.InventoryList.SelectedItem;
+        Check(Shown("AppPower") && window.AppPower.IsEnabled && Equals(window.AppPower.Header,"Turn off sign-in…") && !Shown("PowerStrip"),"A working app can have its sign-in turned off from its menu");
+        window.AppPower.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Check(Shown("AccessPreview") && !Shown("AccessEditor") && window.AccessDiff.Text.StartsWith("Sign-in on → Sign-in off") && Equals(window.ApplyAccess.Content,"Turn off sign-in   →") && Equals(window.EditAccess.Content,"Cancel"),
+            "Turning sign-in off opens at its review");
+        Check(Shown("AccessRisk") && window.AccessRiskText.Text.Contains("without a signed-in user"),"An app with its own access gets a warning before it is turned off");
+        if(drawing)Render("app-turn-off.png",null,1100,760);
+        Click("EditAccess");
+        Check(!Shown("AccessDialog") && window.Shell.IsEnabled,"Cancel goes straight back to the app");
+        portal.Fields["Enabled"]="false";
+        window.PresentInventory(inventory);
+        window.InventorySearch.Text="Customer portal";
+        Check(Shown("PowerStrip") && Chip(window.PowerChip)=="Off" && window.PowerSummary.Text.StartsWith("Nobody can sign in") && Equals(window.AppPower.Header,"Turn on sign-in…") && Equals(window.TurnOn.Content,"Turn on sign-in"),
+            "An app that is off says so first and can be turned on there");
+        if(drawing)Render("app-off.png",null,1100,760);
+        portal.Fields["Deactivated"]="true";
+        window.PresentInventory(inventory);
+        window.InventorySearch.Text="Customer portal";
+        Check(Chip(window.PowerChip)=="Deactivated" && FilterCount("Status","Deactivated")==1,"A deactivated registration is told apart from sign-in being off");
+        portal.Fields.Remove("Deactivated");
+        portal.Fields["Enabled"]="true";
+        window.PresentInventory(inventory);
         window.InventorySearch.Clear();
-        var testApp=new InventoryItem(Graph.Apps,Guid.NewGuid().ToString(),"EEID Tools - User Flow Validation - Demo","OIDC",new());
+        var testApp=new InventoryItem(Graph.Apps,Guid.NewGuid().ToString(),Companion.Validation+"Demo","OIDC",new());
         window.PresentInventory(inventory with{Items=[..inventory.Items,testApp]});
         Check(window.InventoryList.Items.Count==4 && FilterCount("Owner","EEID Tools")==1,"EEID test clients visible by default");
         PickFilter("Owner","EEID Tools");
@@ -1363,8 +1565,15 @@ static class Checks
         CheckFilters();
         window.InventorySearch.Text="Legacy SSO";
         Click("TestSignIn");
+        string[] Ways()=>window.SignInWays.Children.OfType<RadioButton>().Select(Named).ToArray();
+        void Way(string name)=>window.SignInWays.Children.OfType<RadioButton>().Single(w=>Named(w)==name).IsChecked=true;
+        string SignInPage()=>window.signInSteps.Current.Name;
+        string TestPage()=>window.testSteps.Current.Name;
+        Check(SignInPage()=="What to see" && window.signInSteps.Names.SequenceEqual(["What to see","Sign in"]) && Shown("SignInWayPage") && !Shown("SignInOpenPage") && Shown("SignInNext") && !Shown("PrivateSignIn") && !Shown("SignInBack"),"A sign-in test asks one thing at a time, and skips a question with one answer");
+        Click("SignInNext");
+        Check(SignInPage()=="Sign in" && Shown("SignInOpenPage") && !Shown("SignInWayPage") && Shown("PrivateSignIn") && Shown("CopySignIn") && !Shown("SignInNext") && Shown("SignInBack"),"The last page has the buttons that open the sign-in");
         Check(Shown("SignInDialog") && !window.Shell.IsEnabled && window.SignInEndpoint.Text.StartsWith("https://myapps.microsoft.com/") &&
-            window.SignInReturn.Text.Contains("/acs"),"SAML sign-in dialog shows tenant shortcut and reply");
+            window.SignInReturn.Text.Contains("/acs") && window.SignInClient.Text.StartsWith("SAML app"),"SAML sign-in dialog shows tenant shortcut and reply");
         if(drawing)Render("sign-in-saml.png",null,930,700);
         Click("CloseSignIn");
         window.InventorySearch.Text="Customer portal";
@@ -1373,12 +1582,40 @@ static class Checks
         if(drawing)Render("applications.png");
         Click("TestSignIn");
         Check(Shown("SignInDialog") && window.SignInFlow.Text.Contains("Customer sign-up") && window.SignInReturn.Text.Contains("https://portal.example.org/signin") &&
-            window.SignInTenant.Text.Contains(directoryGraph.Tenant.Id.ToString()),"OIDC sign-in dialog shows flow and token destination");
+            window.SignInTenant.Text.Contains(directoryGraph.Tenant.Id.ToString()) && window.SignInClient.Text.StartsWith("OIDC app"),"OIDC sign-in dialog shows flow and token destination");
+        Check(Ways().SequenceEqual(["Only the sign-in pages","Every claim"]) && window.signInSteps.Names.SequenceEqual(["What to see","Where it ends","Sign in"]) && window.SignInRoutes.Items.Count==3,"An app's own test offers the quick look first, and asks where it can end");
         if(drawing)Render("sign-in-oidc.png",null,930,700);
+        Click("SignInNext");
+        Check(SignInPage()=="Where it ends" && Shown("SignInEnds") && !Shown("SignInWayPage") && Shown("SignInBack"),"The next page asks only where the sign-in ends");
+        if(drawing)Render("sign-in-ends.png",null,930,700);
+        Click("SignInNext");
+        Check(SignInPage()=="Sign in" && Shown("SignInThemeRow") && window.SignInTheme.Text!="" && Shown("PrivateSignIn"),"The last page sums up the theme and the addresses");
+        if(drawing)Render("sign-in-ready.png");
+        Click("SignInBack");
         window.SignInRoutes.SelectedIndex=1;
-        Check(window.SignInReturn.Text.Contains("localhost") && window.SignInNote.Text.Contains("PKCE"),"Sign-in preview updates when choosing a redirect");
+        Check(window.SignInReturn.Text.Contains("localhost") && window.SignInNote.Text.Contains("as a customer sees them"),"Sign-in preview updates when choosing a redirect");
+        window.SignInRoutes.SelectedIndex=2;
+        Check(window.SignInRoutes.SelectedItem.ToString()!.StartsWith("https://localhost") && !Shown("SetUpSignIn"),"Without a preview app, the blank page is offered as something to set up");
+        Click("SignInNext");
+        Check(Shown("SetUpSignIn") && !Shown("PrivateSignIn") && !Shown("SignInTarget") && window.SignInQuestion.Text=="This needs a test app first","The last page offers the setup instead of a link that can't work");
+        if(drawing)Render("sign-in-setup.png",null,930,760);
+        Click("SetUpSignIn");
+        Check(!Shown("SignInDialog") && Shown("PagesSetup") && TestPage()=="Preview app" && window.TestPages.IsChecked==true && window.TestFlow.SelectedItem is InventoryItem{Name:"Customer sign-up"},"Setting up the preview keeps the app's user flow");
+        Click("DesignBack");
+        Check(TestPage()=="What to see" && Shown("DesignPanel") && Equals(window.DesignBack.Content,"Close"),"Back passes over what is already known, and the first page closes");
+        Click("DesignBack");
+        Check(!Shown("DesignPanel") && window.Shell.IsEnabled,"Closing from the first page returns to the app");
+        Click("TestSignIn");
+        Way("Every claim");
+        Click("SignInNext");
+        Check(Shown("SetUpSignIn") && !Shown("SignInEnds") && window.SignInNote.Text.Contains("SSO Test App"),"The full test explains that it uses another app");
+        Click("SetUpSignIn");
+        Check(TestPage()=="Address" && window.TestFull.IsChecked==true && window.TestFlow.SelectedItem!=null,"The full test opens its setup with the same user flow");
+        Click("CloseDesign");
+        Click("TestSignIn");
         Click("CloseSignIn");
-        Check(!Shown("SignInDialog") && window.Shell.IsEnabled && window.SignInRoutes.Items.Count==0,"Closing sign-in clears destinations");
+        Check(!Shown("SignInDialog") && window.Shell.IsEnabled && window.SignInRoutes.Items.Count==0 && window.SignInWays.Children.Count==0,"Closing sign-in clears destinations");
+        OnWindow(CheckExport);
         Click("AppReport");
         Check(Shown("ReportPage") && Guid.TryParse(window.ReportId.Text,out _),"Inventory opens app sign-in report");
         Click("GuideExit");
@@ -1393,9 +1630,86 @@ static class Checks
         window.PresentInventory(inventory);
         Click("NavApplications");
         Click("TestApps");
-        Check(Shown("TestOptions") && Shown("ValidationOptions") && window.TestFlow.Items.Count==1 &&
-            window.TestAddress.Text=="http://localhost:3000/" && !window.DesignGo.IsEnabled,"A test app needs a flow and runs on this computer by default");
-        window.TestFlow.SelectedIndex=0;
+        Check(window.TestPages.IsChecked==true && TestPage()=="What to see" && Shown("TestKindPage") && !Shown("TestFlowPage") && !Shown("TestPreviewPage") && !Shown("DesignSave") && window.testSteps.Names.SequenceEqual(["What to see","User flow","Preview app","Theme","Sign in"]),"A test starts with one question, and lists the pages that follow");
+        if(drawing)Render("test-kind.png",null,1100,760);
+        // Two flows: now there is something to choose.
+        var second=new InventoryItem(Graph.Flows,Guid.NewGuid().ToString(),"Second flow","User flow",new());
+        window.PresentInventory(inventory with{Items=[..inventory.Items,second]});
+        Click("CloseDesign");
+        Click("TestApps");
+        Click("DesignGo");
+        Check(TestPage()=="User flow" && !window.DesignGo.IsEnabled && window.TestFlow.Items.Count==2 && window.TestFlow.SelectedItem==null,"With several user flows, one has to be chosen");
+        window.TestFlow.SelectedIndex=1;
+        Check(window.DesignGo.IsEnabled && TestPage()=="User flow","Choosing a flow stays on the page until Continue");
+        if(drawing)Render("test-flow.png",null,1100,760);
+        window.TestFlow.SelectedIndex=-1;
+        Check(!window.DesignGo.IsEnabled,"Without a flow there is no next page");
+        Click("CloseDesign");
+        window.PresentInventory(inventory);
+        Click("TestApps");
+        Click("DesignGo");
+        Check(TestPage()=="Preview app" && !window.TestSteps.Children.OfType<Button>().Skip(3).Any(b=>b.IsEnabled),"The only user flow isn't asked for, and later pages stay closed until the preview app exists");
+        Check(Shown("PagesSetup") && !Shown("PagesReady") && window.DesignGo.IsEnabled && window.ValidationName.Text==Companion.Pages+"Customer sign-up","Without a preview app, the page offers to set one up");
+        var previewScript=window.PagesScript();
+        Check(previewScript.Contains("$kind='web'") && previewScript.Contains("$redirect='https://localhost'") && previewScript.Contains("$wanted=@('openid','profile')") && !previewScript.Contains("__"),"The preview app only gets a web address where nothing runs");
+        File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"PreviewApp.ps1"),previewScript);
+        if(drawing)Render("test-pages.png",null,1100,760);
+        {
+            var flowRow=inventory.In(Graph.Flows).Single();
+            var lookId=Guid.NewGuid().ToString();
+            var look=AppOwnership.IdentifyTool(new InventoryItem(Graph.Apps,lookId,Companion.Pages+flowRow.Name,"OIDC",new(){["Registration name"]=Companion.Pages+flowRow.Name,["Ownership"]=AppOwnership.Local,["Audience"]="AzureADMyOrg",
+                ["Web redirects"]="https://localhost",["Application object"]=Guid.NewGuid().ToString(),["Enterprise object"]=Guid.NewGuid().ToString(),["Enabled"]="true",["Assignment required"]="false",["Theme"]="None listed"}));
+            look=look with{SignIns=SignInRoute.Discover(look,inventory.Tenant,["contoso.onmicrosoft.com"],"","",[],["https://localhost"])};
+            look.Related.Add(flowRow);
+            flowRow.Related.Add(look);
+            var item=(InventoryItem)window.TestFlow.SelectedItem!;
+            window.PresentInventory(inventory with{Items=[..inventory.Items,look]});
+            window.TestFlow.SelectedIndex=-1;
+            Check(TestPage()=="User flow" && window.PagesTheme.Items.Count==0,"Losing the user flow goes back to that question");
+            window.TestFlow.SelectedItem=item;
+            Check(window.PagesTheme.Items.Count==4,"Choosing a user flow brings its preview app's themes");
+            window.testSteps.Start(window.TestPreviewPage);
+            Check(look.Fields["Tool purpose"]=="Sign-in page preview" && Shown("PagesReady") && !Shown("PagesSetup") && Equals(window.DesignGo.Content,"Continue   →") && window.PagesMethods.Text=="Customer ID   ·   Sign-up and sign-in","A finished preview app needs no more setup");
+            var link=new Uri(look.SignIns.Single().CreateUrl());
+            Check(window.PagesApp(flowRow) is {} && window.WaysFor(portal)[0].Ends[^1] is {Route:not null} last && last.Route==look.SignIns.Single() && last.Note.Contains("preview app’s theme: "),"An app's own test can use the preview app of its user flow, and names that app's theme");
+            Check(link.Host=="contoso.ciamlogin.com" && link.Query.Contains("client_id="+lookId) && link.Query.Contains("redirect_uri=https%3A%2F%2Flocalhost&") && link.Query.Contains("code_challenge_method=S256") && look.SignIns[0].Guidance.Contains("expected"),
+                "The link opens this flow and says that the last page can't load");
+            Click("DesignGo");
+            Check(TestPage()=="Theme" && Shown("TestThemePage") && window.PlannedPagesTheme()==null && Equals(window.DesignGo.Content,"Continue   →") && window.PagesTheme.Items.Count==4,"The preview starts with the theme it has");
+            window.PagesTheme.SelectedItem=window.PagesTheme.Items.Cast<object>().Single(o=>o.ToString()!.StartsWith("Winter"));
+            Check(Equals(window.DesignGo.Content,"Use this theme…") && window.PlannedPagesTheme() is {From:null,To.Name:"Winter"} themePlan && themePlan.App==look.Name,"Another theme can be tried on the preview app only");
+            if(drawing)Render("test-theme.png",null,1100,760);
+            window.PagesTheme.SelectedIndex=0;
+            Click("DesignGo");
+            Check(TestPage()=="Sign in" && Shown("TestOpenPage") && !Shown("TestThemePage") && Shown("DesignSave") && Equals(window.DesignSave.Content,"Copy link") && Inside<TextBlock>(window.PagesFacts).Any(t=>t.Text==look.Name),"The last page sums up the test and opens it");
+            if(drawing)Render("test-pages-ready.png",null,1100,760);
+            Click("CloseDesign");
+            Click("TestApps");
+            Click("DesignGo");
+            Check(TestPage()=="Theme","A preview app that is ready is passed over");
+            Click("DesignBack");
+            flowRow.Related.Remove(look);
+            window.PresentInventory(inventory);
+            Click("CloseDesign");
+            Click("TestApps");
+        }
+        window.TestSaml.IsChecked=true;
+        Check(TestPage()=="What to see" && window.testSteps.Names.SequenceEqual(["What to see","User flow","SAML app"]),"The list of pages follows the first answer");
+        Click("DesignGo");
+        Check(TestPage()=="SAML app" && Shown("SamlOwn") && window.SamlApps.Text=="Legacy SSO","SAML offers an app that already exists before anything new");
+        Check(window.DesignGo.IsEnabled && Equals(window.DesignGo.Content,"Copy commands") && !Shown("DesignSave") && window.SamlCode.Text.Contains("-UserFlowName 'Customer sign-up'") && window.SamlCode.Text.Contains(directoryGraph.Tenant.Id.ToString()) &&
+            MainWindow.SamlCommands(Guid.Empty,"It's \u2019x")[1].Contains("'It''s \u2019\u2019x'"),"The SAML commands are filled in for this tenant and flow, with quotes kept safe");
+        if(drawing)Render("test-saml.png",null,1100,860);
+        Click("OpenSamlApp");
+        Check(Shown("SignInDialog") && !Shown("DesignPanel") && window.SignInApp.Text=="Legacy SSO","An existing SAML app opens its own test");
+        Click("CloseSignIn");
+        window.InventorySearch.Clear();
+        Click("TestApps");
+        window.TestFull.IsChecked=true;
+        Click("DesignGo");
+        Check(Shown("TestOptions") && TestPage()=="Address" && window.testSteps.Names.SequenceEqual(["What to see","User flow","Address","Testers","Create","Sign in"]) && window.TestFlow.Items.Count==1 &&
+            window.TestAddress.Text=="http://localhost:3000/","A test app runs on this computer by default");
+        if(drawing)Render("test-address.png",null,1100,760);
         Check(window.DesignGo.IsEnabled && window.ValidationScript().Contains("$redirect='http://localhost:3000/'"),"Application menu exports OIDC for picked flow");
         foreach(var bad in new[]{"","http://test.contoso.com","https://test.contoso.com/app","https://a'b.com","https://x@example.org","https://test.contoso.com/?a=1","ftp://localhost"})
         {
@@ -1404,14 +1718,23 @@ static class Checks
         }
         window.TestAddress.Text=" https://Test.contoso.com ";
         Check(window.DesignGo.IsEnabled && window.ValidationScript().Contains("$redirect='https://test.contoso.com/'") && window.AddressNote.Text.EndsWith("https://test.contoso.com/"),"A hosted copy is registered with its exact address");
-        var testerGroup=TestTeams.For("EEID Tools - User Flow Validation - Customer sign-up");
-        Check(window.TestAccess.SelectedIndex==0 && testerGroup==window.TesterGroup.Text && window.ValidationScript().Contains("$dedicated=$true"),
+        var testerGroup=TestTeams.For("EEID Tools - User Sign-In (OIDC) - Customer sign-up");
+        Check(TestTeams.For("EEID Tools - User Flow Validation - Demo")=="EEID Testers - OIDC - Demo" && testerGroup=="EEID Testers - User Sign-In - Customer sign-up","A test app from 1.0.0 keeps its own tester group");
+        Check(window.TestAccess.SelectedIndex==0 && testerGroup==window.NewTesterGroup && window.ValidationScript().Contains("$dedicated=$true"),
             "OIDC defaults to a dedicated group");
         Check(TestTeams.Allow(testerGroup,testerGroup!,resource,[]) && !TestTeams.Allow(testerGroup,testerGroup!,resource,[resource]) &&
             !TestTeams.Allow(testerGroup,testerGroup!,resource,null) && !TestTeams.Allow(testerGroup,"Operators",resource,[]),
             "Validation membership shortcuts reject shared, unknown and unrelated groups");
         File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"TestDedicatedHosted.ps1"),window.ValidationScript());
+        Click("DesignGo");
+        Check(TestPage()=="Testers" && window.TesterGroup.Text==testerGroup && Shown("TesterBox"),"The next page asks who can sign in");
+        if(drawing)Render("test-people.png",null,1100,760);
+        Click("DesignGo");
+        Check(TestPage()=="Create" && Inside<TextBlock>(window.CreateFacts).Any(t=>t.Text=="https://test.contoso.com/") && Equals(window.DesignSave.Content,"Save PowerShell…"),"Everything is summed up before the setup runs");
         if(drawing)Render("test-oidc.png");
+        window.testSteps.Next();
+        Check(TestPage()=="Sign in" && window.AfterSteps.Children.Count==4 && Equals(window.DesignGo.Content,"Done"),"The last page lists what to do after the setup");
+        if(drawing)Render("test-after.png",null,1100,760);
         Click("CloseDesign");
         Click("NavAuthentication");
         var chips=window.AuthChips.Children.OfType<CheckBox>().ToDictionary(c=>(string)c.Tag);
@@ -1421,7 +1744,7 @@ static class Checks
             Inside<Button>(window.RecordSections).Any(b=>Named(b)=="Open Customer portal"),"A user flow is shown in sections, with its connections open");
         if(drawing)Render("authentication.png");
         Click("TestUserFlow");
-        Check(Shown("SignInDialog") && Shown("FlowAppPicker") && window.FlowSignInApps.Items.Count==1 &&
+        Check(Shown("SignInDialog") && !Shown("FlowAppPicker") && SignInPage()=="What to see" && window.FlowSignInApps.Items.Count==1 &&
             window.SignInReturn.Text.Contains("https://portal.example.org/signin"),"User flow test opens the linked app and excludes unrelated applications");
         if(drawing)Render("flow-sign-in.png",null,930,700);
         Click("CloseSignIn");
@@ -1429,6 +1752,8 @@ static class Checks
         var otherLinked=inventory.In(Graph.Apps).Single(x=>x.Kind=="SAML");
         journey.Related.Add(otherLinked);
         Click("TestUserFlow");
+        Check(SignInPage()=="App" && Shown("FlowAppPicker") && !Shown("SignInWayPage") && window.FlowSignInApps.Items.Count==2,"With several apps, the first page asks which one");
+        if(drawing)Render("flow-sign-in-apps.png",null,930,700);
         window.FlowSignInApps.SelectedItem=otherLinked;
         Check(window.SignInEndpoint.Text.Contains("myapps.microsoft.com") && !window.SignInReturn.Text.Contains("Redirect"),
             "Switching linked app changes the user flow test destination");
@@ -1496,7 +1821,9 @@ static class Checks
         Check(Shown("FlowEditor") && window.NewFlowName.Text=="New customer OTP","Template edits persist through review");
         Click("CloseDesign");
         Click("ValidateFlow");
-        Check(Shown("ValidationOptions") && !window.Shell.IsEnabled && window.ValidationName.Text.EndsWith("Customer sign-up"),"Test app bound to selected user flow");
+        Click("DesignGo");
+        Check(Shown("PagesSetup") && !window.Shell.IsEnabled && window.ValidationName.Text.EndsWith("Customer sign-up"),"Test app bound to selected user flow");
+        window.TestFull.IsChecked=true;
         File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"TestFlow.ps1"),window.ValidationScript());
         window.TestAccess.SelectedIndex=1;
         window.TestAddress.Text="https://test.contoso.com";
@@ -1507,6 +1834,35 @@ static class Checks
         Check(window.PageHelp.Topic==HelpTopic.Branding && window.PageHelp.Tag is HelpNote brandingTip &&
             brandingTip.Tip.Contains("Federation") && brandingTip.Detail.Contains("redirect"),"Branding help distinguishes federated pages");
         if(drawing)Render("branding.png",null,930,700);
+        {
+            // Everything the Minimal view changes comes back, and it really is smaller.
+            var page=(FrameworkElement)window.Content;
+            void Lay(){page.Measure(new Size(1100,800));page.Arrange(new Rect(0,0,1100,800));page.UpdateLayout();}
+            string Spaces()
+            {
+                var all=new System.Text.StringBuilder();
+                void Walk(DependencyObject item)
+                {
+                    if(item is FrameworkElement e)all.Append(e.Margin).Append('|').Append(e.MinHeight).Append('|').Append(e.Width).Append('|').Append(e is Control k?k.Padding+"|"+k.FontSize:e is Border b?b.Padding.ToString():e is TextBlock t?t.FontSize+"|"+t.LineHeight:"").Append('\n');
+                    for(int i=0;i<VisualTreeHelper.GetChildrenCount(item);i++)Walk(VisualTreeHelper.GetChild(item,i));
+                }
+                Walk(page);
+                return all.ToString();
+            }
+            Lay();
+            string full=Spaces();
+            double room=window.InventoryList.ActualHeight;
+            window.PageView.SelectedIndex=1;
+            Lay();
+            Check(window.Minimal && Spaces()!=full && window.InventoryList.ActualHeight>room+120 && !Shown("ModernBanner") && !Shown("CompanyStrip") && !Shown("WorkbenchHint") && window.WorkbenchTitle.FontSize<20,"The Minimal view gives the list much more room");
+            Check(Shown("MoreActions") && Shown("MoreModern") && Shown("MoreCompany") && !Shown("MoreSnapshots") && ((HelpNote)window.PageHelp.Tag).Detail.Contains("Company branding: "),"Hidden notices are in the help tip and the More menu");
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            for(int i=0;i<20;i++)window.compact.Refresh();
+            Check(watch.ElapsedMilliseconds<600,$"The Minimal view adds little work to a page ({watch.ElapsedMilliseconds/20d:0.0} ms)");
+            window.PageView.SelectedIndex=0;
+            Lay();
+            Check(Spaces()==full && Shown("ModernBanner") && Shown("CompanyStrip") && !Shown("MoreActions"),"The Full view comes back exactly as it was");
+        }
         Click("TemplateGallery");
         Check(Shown("BrandUx") && window.ModernUx.IsChecked==true && window.DesignGo.IsEnabled && window.UxNote.Text.Contains("is on"),"A theme starts with the modern choice and explains the tenant's preview state");
         Check(Shown("CompanyUx") && !window.CompanyUx.IsEnabled && Inside<TextBlock>(window.CompanyUx).Any(t=>t.Text.Contains("Entra",StringComparison.OrdinalIgnoreCase)),"Company branding stays visible, greyed out, and says where to set it up");
@@ -1570,8 +1926,11 @@ static class Checks
         window.ModernApp.SelectedIndex=0;
         Click("DesignGo");
         window.ShowModernResult((ThemeTarget)window.ModernApp.SelectedItem,["styling (HTTP 400)"]);
-        Check(window.PortalSteps.Items.Count==5 && Shown("DesignSave") && window.BrandExplanation.Text.Contains("HTTP 400"),"Rejected styling offers a manual upload");
+        Check(window.PortalSteps.Items.Count==4 && Shown("DesignSave") && window.BrandExplanation.Text.Contains("HTTP 400"),"Rejected styling offers a manual upload");
         if(drawing)Render("modern-fallback.png",null,930,700);
+        window.ShowModernResult((ThemeTarget)window.ModernApp.SelectedItem,[]);
+        Check(window.DesignGo.Content.ToString()!.StartsWith("Assign to ") && window.PortalSteps.Items.Count==3,"A finished theme can be assigned right away");
+        if(drawing)Render("modern-done.png",null,930,700);
         Click("CloseDesign");
         window.PresentInventory(inventory);
         Check(window.ModernTitle.Text.Contains("is on") && !Shown("ModernDialog"),"Banner shows that the preview is on");
@@ -1599,6 +1958,65 @@ static class Checks
         if(drawing)Render("app-flow-change.png",null,930,700);
         Click("CloseFlow");
         Check(!Shown("FlowDialog") && window.Shell.IsEnabled,"Cancel closes the flow change");
+        Check(Shown("ThemeStrip") && Chip(window.ThemeChip)=="Winter" && window.ThemeSummary.Text=="Modern UX" && Equals(window.ChangeTheme.Content,"Change theme"),"App details show the app's theme");
+        Click("ChangeTheme");
+        Check(Shown("ThemeDialog") && !window.ApplyTheme.IsEnabled && window.PlannedTheme()==null && window.ThemeCurrent.Text=="Winter" && window.ThemeTargetBox.Items.Count==3,"A theme change needs a selection");
+        window.ThemeTargetBox.SelectedIndex=1;
+        Check(window.PlannedTheme() is {From.Name:"Winter",To.Name:"Summer"} && Equals(window.ApplyTheme.Content,"Change theme…") && window.ThemeWarning.Text.Contains("restored"),"Changing a theme says what happens on the way");
+        if(drawing)Render("app-theme.png",null,1100,760);
+        window.ThemeTargetBox.SelectedIndex=2;
+        Check(window.PlannedTheme() is {To:null} && Equals(window.ApplyTheme.Content,"Remove theme…") && window.ThemeCompare.Text.EndsWith("Default theme (Summer)"),"Removing a theme says what customers see instead");
+        Click("CloseTheme");
+        Check(!Shown("ThemeDialog") && window.Shell.IsEnabled,"Cancel closes the theme change");
+        window.ShowApps((AppFilters.Theme,"Winter"));
+        Check(window.InventoryList.Items.Count==1 && FilterCount("Theme",AppFilters.NoTheme)==2 && FilterCount("Theme","Autumn")==0,"Apps can be filtered by theme");
+        window.ShowApps();
+        Click("NavBranding");
+        InventoryItem ThemeRow(string name)=>window.InventoryList.Items.Cast<InventoryItem>().Single(i=>i.Name==name);
+        window.InventoryList.SelectedItem=ThemeRow("Winter");
+        window.UpdateLayout();
+        Check(Shown("AssignTheme") && !window.AssignTheme.IsEnabled && window.AssignTheme.ToolTip.ToString()!.StartsWith("Every app") && Equals(window.RecordSections.Children.OfType<Expander>().First().Header,"Apps using this theme") && Inside<Button>(window.RecordSections).Any(b=>Named(b)=="Open Customer portal"),"A theme lists the apps that use it");
+        if(drawing)Render("theme-apps.png",null,1100,760);
+        window.InventoryList.SelectedItem=ThemeRow("Autumn");
+        Check(Inside<TextBlock>(window.RecordSections).Any(t=>t.Text=="No app uses this theme yet."),"An unused theme says so");
+        Click("AssignTheme");
+        window.ThemeTargetBox.SelectedItem=window.ThemeTargetBox.Items.Cast<object>().Single(o=>o.ToString()!.StartsWith("Customer portal"));
+        Check(window.PlannedTheme() is {App:"Customer portal",From.Name:"Winter",To.Name:"Autumn"} && window.ThemeFor.Text=="Autumn","A theme can be given to an app from its own page");
+        if(drawing)Render("theme-assign.png",null,1100,760);
+        Click("CloseTheme");
+        window.PresentInventory(inventory with{Issues=new(){[Graph.ThemeLinks]="Graph HTTP 400"}});
+        window.InventoryList.SelectedItem=ThemeRow("Winter");
+        Check(Equals(window.AssignTheme.Content,"Assign in Entra   ↗"),"Without the preview address, themes point to Entra");
+        Click("NavApplications");
+        window.InventorySearch.Text="Customer portal";
+        Check(Chip(window.ThemeChip)=="Couldn’t be read" && Equals(window.ChangeTheme.Content,"Open Entra ↗"),"Unreadable themes are never shown as missing");
+        window.PresentInventory(inventory);
+        window.InventorySearch.Clear();
+        {
+            bool Tells(string text)=>Inside<TextBlock>(window.GuideBody).Any(t=>t.Text.Contains(text));
+            InventoryItem Flow(string name,bool open,params string[] ways)=>new(Graph.Flows,Guid.NewGuid().ToString(),name,"User flow",new(){["Sign-up allowed"]=open?"true":"false"}){ProviderKeys=ways};
+            void Methods(params InventoryItem[] flows)
+            {
+                window.PresentInventory(inventory with{Items=[..inventory.Items.Where(i=>i.Area!=Graph.Flows),..flows]});
+                Click("NavUsers");
+                Click("CreateUsers");
+                Pick("Help me prepare a CSV");
+                Click("GuideNext");
+                Pick("Email and password");
+            }
+            Methods(Flow("Vendors",false,"EmailPassword-OAUTH"),Flow("Shop",true,"EmailPassword-OAUTH","Google-OAUTH"));
+            Check(Tells("Which user flow will they use?") && Tells("Sign-in only") && Tells("Anyone can register") && !Tells("Anyone can register in") && Tells("No app uses it yet"),"Choosing a method shows the flows that offer it, and which are closed");
+            if(drawing)Render("create-flows.png",null,1100,900);
+            Click("GuideExit");
+            Methods(Flow("Shop",true,"EmailPassword-OAUTH"));
+            Pick("Email code");
+            Check(Tells("No user flow offers an email code yet"),"A method without a flow is named");
+            Click("GuideExit");
+            Methods(Flow("Shop",true,"EmailPassword-OAUTH"));
+            Check(Tells("Anyone can register in this user flow"),"Without a sign-in only flow, the page says that anyone can register");
+            Click("GuideExit");
+            window.PresentInventory(inventory);
+        }
         Click("NavBranding");
         Check(Shown("CompanyStrip") && window.CompanyState.Text=="Set up" && window.CompanyBrandNote.Text.Contains("federated"),"The Branding page shows company branding and why it still matters");
         window.PresentInventory(inventory with{Items=[..inventory.Items.Where(x=>x.Area!=Graph.Branding)]});
@@ -1623,6 +2041,7 @@ static class Checks
         {
             bool render=drawing;
             Check(Shown("GuidePage") && Shown("GuideBar") && !Shown("Workflow") && !window.GuideNext.IsEnabled && !Shown("GuideBack") && window.GuideNeeds.Text=="Choose an option","Create users starts with one question");
+            Check(Inside<Expander>(window.GuideBody).Single() is {Header:"Create, invite or let them register?",IsExpanded:false},"The first question explains when to create, invite or let people register");
             if(render)Render("create-1.png");
             Pick("Help me prepare a CSV");
             Check(Steps()=="Start > Sign-in > Details > Template > Check and create" && window.GuideNext.IsEnabled,"Preparing a file adds the template steps");
@@ -1677,7 +2096,7 @@ static class Checks
             if(render)Render("create-2.png");
             Click("GuideNext");
             Pick("Username or alias");
-            Check(Offered("Check username setup"),"Usernames point to the tenant setting");
+            Check(Inside<TextBlock>(window.GuideBody).Any(t=>new System.Windows.Documents.TextRange(t.ContentStart,t.ContentEnd).Text.Contains("Usernames only work if the tenant allows them")),"Usernames point to the tenant setting");
             Pick("Last name");
             if(render)Render("create-3.png",null,930,700);
             Click("GuideNext");
@@ -1844,6 +2263,30 @@ static class Checks
             window.PresentInventory(inventory);
         }
 
+        void CheckExport()
+        {
+            var app=(InventoryItem)window.InventoryList.SelectedItem;
+            Check(window.AppExport.Visibility==Visibility.Visible && window.AppExport.IsEnabled,"An app can be exported from its menu");
+            window.StartExport(app);
+            Check(Shown("GuidePage") && window.GuideQuestion.Text=="What should the export include?" && window.GuideNext.IsEnabled && Inside<CheckBox>(window.GuideBody).Count()==2,"The export asks what to include");
+            if(drawing)Render("app-export.png");
+            var folder=Path.Combine(Path.GetTempPath(),"eeid-export-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(folder);
+            try
+            {
+                var file=Path.Combine(folder,MainWindow.ExportName("Customer: portal / test")+".html");
+                window.PickExport=()=>file;
+                Click("GuideNext");
+                Settle(()=>window.GuideQuestion.Text=="The app is exported");
+                Check(File.Exists(file) && File.Exists(Path.ChangeExtension(file,".json")) && Path.GetFileName(file).StartsWith("Customer- portal - test 20"),"The export writes a report and a snapshot with the same name: "+window.Status.Text);
+                var made=TenantConfig.Parse(File.ReadAllText(Path.ChangeExtension(file,".json")));
+                Check(made.OnlyApp==app.Name && made.Inventory=="Only the app "+app.Name,"The snapshot says that it holds one app");
+                if(drawing)Render("app-export-done.png");
+            }
+            finally{Directory.Delete(folder,true);}
+            if(window.GuideBar.Visibility==Visibility.Visible)Click("GuideExit");
+            Check(!Shown("GuideBar") && Shown("AppCard") && ReferenceEquals(window.InventoryList.SelectedItem,app),"Closing the export returns to the same app");
+        }
         void CheckAppCard()
         {
             Expander Section(string title)=>window.AppSections.Children.OfType<Expander>().Single(s=>Equals(s.Header,title));
@@ -2192,6 +2635,93 @@ static class Checks
             Click("GuideExit");
         }
 
+        // Usernames follow what the tenant allows.
+        void CheckUsernames()
+        {
+            bool render=drawing;
+            var (tenant,live)=Task.Run(PeopleChecks.Connect).GetAwaiter().GetResult();
+            live.Names=false;
+            window.UseDirectory(tenant);
+            string Text()=>string.Join("\n",Inside<TextBlock>(window.GuideBody).Select(t=>new System.Windows.Documents.TextRange(t.ContentStart,t.ContentEnd).Text));
+            bool Link(string name)=>Inside<TextBlock>(window.GuideBody).SelectMany(t=>t.Inlines.OfType<System.Windows.Documents.Hyperlink>()).Any(l=>l.Inlines.OfType<System.Windows.Documents.Run>().Any(r=>r.Text==name));
+            bool Field(string name)=>Inside<TextBox>(window.GuideBody).Any(b=>Named(b)==name);
+            void Form(){Click("CreateUsers");Pick("One customer");Click("GuideNext");Settle(()=>window.GuideQuestion.Text!="Who do you want to create?");Pick("Email and password");Click("GuideNext");}
+            Click("NavUsers");
+            Form();
+            Check(live.NameReads==0 && Field("Username") && Text().Contains("hasn’t checked"),"The app never looks without the permission, and says it hasn’t");
+            Click("GuideExit");
+            tenant.Learn(["SignInIdentifier.Read.All"]);
+            Form();
+            Check(live.NameReads==1 && window.Usernames==false && !Field("Username") && Text().Contains("can’t sign in with a username yet") && Link("Turn on usernames"),"The field is left out when usernames are off");
+            if(render)Render("names-one.png");
+            Click("GuideExit");
+            Click("CreateUsers");
+            Pick("Help me prepare a CSV");
+            Click("GuideNext");
+            Settle(()=>window.GuideQuestion.Text!="Who do you want to create?");
+            Pick("Email and password");
+            Click("GuideNext");
+            Check(!Text().Contains("Username or alias") && Link("Turn on usernames"),"The template leaves out usernames too");
+            if(render)Render("names-template.png");
+            Click("GuideExit");
+            // A file with usernames
+            string people=Csv("names.csv","AccountType,Email,DisplayName,Username","Password,gil@example.org,Gil,gil_1","Password,hal@example.org,Hal,","Password,ida@example.org,Ida,ida_1");
+            void Import(){Click("CreateUsers");Pick("I already have a CSV");Click("GuideNext");Settle(()=>window.GuideQuestion.Text=="Choose your CSV");window.LoadUsers(people);Settle(()=>window.GuideNext.IsEnabled);Click("GuideNext");}
+            Import();
+            Check(window.GuideQuestion.Text=="Check the columns" && Text().Contains("usernames for 2 people, but usernames are turned off") && !window.GuideNext.IsEnabled && window.GuideNeeds.Text=="Usernames are turned off in this tenant" && Offered("Turn on usernames…"),"A file with usernames stops until it is solved");
+            if(render)Render("names-blocked.png");
+            Press("Create them without usernames");
+            Check(window.GuideNext.IsEnabled && !Text().Contains("turned off") && !window.Extras().Any(f=>f.Name=="Username"),"The usernames can be left out");
+            Click("GuideExit");
+            Import();
+            Check(!window.GuideNext.IsEnabled,"The choice is made for each file");
+            live.Refuse=403;
+            var turning=window.AllowUsernames();
+            Settle(()=>turning.IsCompleted);
+            Check(window.Usernames==false && window.Status.Text.Contains("Authentication Policy Administrator"),"A refused change names the role it needs");
+            live.Refuse=0;
+            live.Writes.Clear();
+            turning=window.AllowUsernames();
+            Settle(()=>turning.IsCompleted);
+            Check(live.Writes.SequenceEqual(["PATCH identity/signInIdentifiers/Username"]) && live.LastPatch.EnumerateObject().Select(p=>p.Name).Order().SequenceEqual(["@odata.type","isEnabled","name"]) && live.LastPatch.GetProperty("@odata.type").GetString()=="#microsoft.graph.exampleIdentifier","Only the switch is changed");
+            Check(window.Usernames==true && window.GuideNext.IsEnabled && !Text().Contains("turned off") && window.Extras().Any(f=>f.Name=="Username"),"Once turned on, the file goes ahead with its usernames");
+            Click("GuideExit");
+            // Update
+            live.Names=false;
+            window.SetUsernames(false);
+            Click("UpdateProfiles");
+            Pick("I already have a CSV");
+            Click("GuideNext");
+            Settle(()=>window.GuideQuestion.Text!="Who do you want to change?");
+            window.LoadUpdateFile(Csv("rename.csv","Email,Username","ana@example.org,ana_2"));
+            Settle(()=>window.GuideNext.IsEnabled);
+            Click("GuideNext");
+            Check(Text().Contains("usernames for 1 person, but") && window.GuideNeeds.Text=="Usernames are turned off in this tenant","An update with usernames stops too");
+            if(render)Render("names-update.png");
+            Press("Leave out the usernames");
+            Check(window.GuideNeeds.Text=="Match at least one column","Without them, nothing is left to update");
+            Click("GuideExit");
+            // Someone who already has one
+            Click("FindUsers");
+            Pick("Inspect one user");
+            Click("GuideNext");
+            Box("Name, email, username or object ID").Text="ana@example.org";
+            Press("Search");
+            Settle(()=>Says("1 person"));
+            Click("GuideNext");
+            Settle(()=>window.GuideQuestion.Text=="Ana Silva");
+            Check(Field("Username") && Text().Contains("doesn’t work for sign-in"),"An existing username is shown with a note");
+            if(render)Render("names-person.png",null,1100,1600);
+            Click("GuideExit");
+            // Another tenant is never assumed to be the same
+            var next=Task.Run(PeopleChecks.Connect).GetAwaiter().GetResult();
+            window.UseDirectory(next.Graph);
+            next.Graph.Learn(["SignInIdentifier.Read.All"]);
+            Form();
+            Check(next.Fake.NameReads==1 && Field("Username") && Text().Contains("hasn’t checked"),"A setting that can’t be read stays unknown and blocks nothing");
+            Click("GuideExit");
+        }
+
         // One person or one group, without a file.
         void CheckOneOrMany()
         {
@@ -2246,6 +2776,11 @@ static class Checks
             var sent=live.LastBody;
             Check(live.Writes.SequenceEqual(["POST users"]) && sent.GetProperty("displayName").GetString()=="Dana R." && sent.GetProperty("city").GetString()=="Oslo" && sent.GetProperty(PeopleChecks.Level).GetInt32()==3 &&
                 sent.GetProperty("identities").GetArrayLength()==2 && sent.GetProperty("passwordProfile").GetProperty("password").GetString()!.Length==24,"Exactly one account is sent, with every detail and a random password");
+            Check(Offered("Write the email   →") && Says("Send a welcome email") && !Inside<TextBox>(window.GuideBody).Any(),"A new customer comes with an email to send, without gaps to fill in by hand");
+            Press("Write the email   →");
+            Check(window.SetupTitle.Text=="Email your customers" && Steps()=="Email > Look > Message > Send" && window.GuideNext.IsEnabled && Equals(window.GuideExit.Content,"Back to create users"),"One customer goes straight to the templates");
+            Click("GuideExit");
+            Check(window.GuideQuestion.Text=="Dana R. was created" && window.SetupTitle.Text=="Create users" && Offered("Open this person"),"Leaving the email returns to the new customer");
             if(render)Render("create-one-4.png");
             Press("Open this person");
             Settle(()=>window.GuideQuestion.Text=="Dana R." && window.SetupTitle.Text=="Find users");
@@ -2286,6 +2821,219 @@ static class Checks
             Check(window.GuideQuestion.Text=="Who is it?" && Box("Email").Text=="kim@example.org","Switching tenants keeps the form and drops any check");
             window.UseDirectory(tenant);
             Click("GuideExit");
+
+            // Emails without creating anyone
+            Click("MailUsers");
+            Check(Steps()=="Email > People > Look > Message > Send" && !window.GuideNext.IsEnabled && window.GuideNeeds.Text=="Choose one, or create your own" && Offered("Create your own   →") && !Says("How do they sign in?"),"From the Users page, the first choice is what to send");
+            if(render)Render("email-start.png",null,1100,760);
+            Press("Create your own   →");
+            Check(window.GuideQuestion.Text=="Who gets this email?" && window.GuideNeeds.Text=="Choose an option","An email of your own goes straight on to the people");
+            Pick("I’ll supply the list");
+            Check(window.GuideNeeds.Text=="Enter at least one email address" && !Says("How do they sign in?"),"A general email doesn’t ask how people sign in");
+            Box("Email addresses").Text="Alex Rivera <alex@example.org>\nsam@example";
+            Check(!window.GuideNext.IsEnabled && window.GuideNeeds.Text=="Check “sam@example”","A wrong address is named");
+            Box("Email addresses").Text="Alex Rivera <alex@example.org>\nsam@example.org";
+            Check(window.GuideNext.IsEnabled && Says("2 people"),"Typed people can get an email");
+            if(render)Render("email-people.png",null,1100,760);
+            Click("GuideNext");
+            Check(Steps().StartsWith("Email > People") && window.GuideQuestion.Text=="Who is it from?" && window.GuideNext.IsEnabled && !Inside<TextBox>(window.GuideBody).Any(b=>Named(b)=="Name of the app" && b.IsVisible),"An email without an app doesn’t ask for one");
+            if(render)Render("email-look.png",null,1100,860);
+            Click("GuideNext");
+            Check(!window.GuideNext.IsEnabled && window.GuideNeeds.Text=="Enter a subject","A blank email starts with its subject");
+            if(render)Render("email-blank.png",null,1250,1000);
+            Box("Subject").Text="We are moving";
+            Check(window.GuideNeeds.Text=="Write your message","A greeting alone isn’t a message");
+            Box("Message").Text="Hello {name},\n\nOur office moves in May. See https://example.org/move.";
+            Check(window.GuideNext.IsEnabled && Says("Hello Alex Rivera,") && !Inside<ComboBox>(window.GuideBody).Any(b=>Named(b)=="Kind of account"),"Your own words are all it takes");
+            var part=Inside<CheckBox>(window.GuideBody).Single(b=>Equals(b.Content,"Show a button"));
+            part.IsChecked=true;
+            part.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Check(!window.GuideNext.IsEnabled && Box("Text of the button").Text=="Read more","A button asks for its link");
+            Box("Link of the button").Text="https://example.org/move";
+            Check(window.GuideNext.IsEnabled,"The button can open any page");
+            if(render)Render("email-own.png",null,1250,1100);
+            var steps=Inside<CheckBox>(window.GuideBody).Single(b=>Equals(b.Content,"Show the steps to sign in"));
+            steps.IsChecked=true;
+            steps.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Check(window.GuideNeeds.Text=="Enter the name of your app" && Inside<ComboBox>(window.GuideBody).Any(b=>Named(b)=="How they sign in"),"Adding the steps asks how people sign in, right there");
+            Inside<ComboBox>(window.GuideBody).Single(b=>Named(b)=="How they sign in").SelectedItem="With an email code";
+            Check(Says("You get a new code each time"),"The steps follow the answer");
+            if(render)Render("email-own-steps.png",null,1250,1300);
+            Click("GuideExit");
+            Check(!Shown("GuidePage"),"Leaving closes the emails");
+
+            // Everyone in a group
+            live.Join(PeopleChecks.Beta,PeopleChecks.Ana);
+            live.Join(PeopleChecks.Beta,PeopleChecks.Ben);
+            live.Join(PeopleChecks.Beta,PeopleChecks.Root);
+            Click("MailUsers");
+            Pick("Welcome");
+            Click("GuideNext");
+            Pick("I’ll supply the list");
+            Check(Says("How do they sign in?"),"An email with the steps asks how typed people sign in");
+            if(render)Render("email-people-steps.png",null,1100,900);
+            Pick("Select a group");
+            Check(!window.GuideNext.IsEnabled && window.GuideNeeds.Text=="Choose a group" && !Says("How do they sign in?"),"The accounts in a group already say how they sign in");
+            if(render)Render("email-group-empty.png",null,1100,760);
+            Inside<DirectoryPicker>(window.GuideBody).Single().SetCreated(new(PeopleChecks.Beta,"Beta testers"));
+            Settle(()=>window.GuideNext.IsEnabled);
+            Check(Says("1 person gets this email") && Inside<Expander>(window.GuideBody).Any(f=>Equals(f.Header,"Left out")),"A group fills in its people and says who is left out");
+            foreach(var fold in Inside<Expander>(window.GuideBody).ToArray())fold.IsExpanded=true;
+            window.UpdateLayout();
+            Check(Says("ana@example.org") && Says("Ben Ode") && Says("Sign-in is turned off") && Says("Not a customer account"),"Everyone in the group is accounted for");
+            if(render)Render("email-group.png",null,1100,900);
+            Pick("I’ll supply the list");
+            Check(!window.GuideNext.IsEnabled,"A list doesn’t keep the people of the group");
+            Pick("Select a group");
+            Check(window.GuideNext.IsEnabled && Says("1 person gets this email"),"Coming back to the group keeps it");
+            window.UseDirectory(PeopleChecks.Connect().GetAwaiter().GetResult().Graph);
+            Check(window.GuideQuestion.Text=="Who gets this email?" && !window.GuideNext.IsEnabled && !Says("ana@example.org"),"Another tenant never keeps the people of a group");
+            window.UseDirectory(tenant);
+            Click("GuideExit");
+            foreach(var person in new[]{PeopleChecks.Ana,PeopleChecks.Ben,PeopleChecks.Root})live.Quit(PeopleChecks.Beta,person);
+
+            // Several customers, and what to tell them
+            Click("CreateUsers");
+            Pick("I already have a CSV");
+            Click("GuideNext");
+            window.LoadUsers(Csv("tell.csv","AccountType,Email,DisplayName","Password,fay@example.org,Fay","EmailOTP,gus@example.org,Gus"));
+            Settle(()=>window.GuideNext.IsEnabled);
+            Check(!Steps().Contains("Tell them"),"There is nothing to tell before accounts exist");
+            while(!Shown("Workflow"))Click("GuideNext");
+            Settle(()=>window.Apply.IsEnabled);
+            var creating=window.Process(true);
+            Settle(()=>creating.IsCompleted);
+            Check(Shown("TellCustomers") && !Shown("Apply") && Steps().EndsWith("Check and create > Tell them") && window.Table.Items.Cast<Result>().All(r=>r.Status=="Created"),"After creating, the next step is what to tell customers");
+            if(render)Render("create-made.png");
+            Click("TellCustomers");
+Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter their email address and get a new code each time.") && Says("They choose Forgot password"),"The last step offers one email for every new customer");
+            if(render)Render("create-tell.png",null,1100,700);
+            {
+                Press("Write the email   →");
+                Check(Offered("Welcome") && Offered("Announcement") && !Says("Your templates") && window.GuideNext.IsEnabled,"Four examples are ready to use");
+                if(render)Render("email-1.png");
+                Click("GuideNext");
+                Check(!window.GuideNext.IsEnabled && window.GuideNeeds.Text=="Enter the name of your app" && Box("Organization").Text!="","The tenant's name is filled in, and the app is asked for");
+                Box("Name of the app").Text="Shop";
+                Box("Address").Text="shop.example.org";
+                Check(window.GuideNeeds.Text=="The app’s address starts with https://","The address has to be complete");
+                Box("Address").Text="https://shop.example.org/";
+                Box("Organization").Text="Contoso";
+                Box("Who can help").Text="help@example.org";
+                string picture=Path.Combine(AppContext.BaseDirectory,"logo-fixture.png");
+                {
+                    var shape=new DrawingVisual();
+                    using(var pen=shape.RenderOpen()){pen.DrawRoundedRectangle(new SolidColorBrush(Color.FromRgb(0x12,0x6C,0x69)),null,new Rect(0,0,400,300),60,60);pen.DrawEllipse(Brushes.White,null,new Point(200,150),90,90);}
+                    var image=new RenderTargetBitmap(400,300,96,96,PixelFormats.Pbgra32);
+                    image.Render(shape);
+                    var encoder=new PngBitmapEncoder();
+                    encoder.Frames.Add(BitmapFrame.Create(image));
+                    using var file=File.Create(picture);
+                    encoder.Save(file);
+                }
+                window.UseLogo(picture);
+                Check(window.Status.Text=="Logo added." && Offered("Change logo…"),"A logo is made small enough for an email");
+                Press("Teal");
+                Check(Box("Color code").Text=="#126C69" && window.GuideNext.IsEnabled,"A color is one click");
+                if(render)Render("email-2.png",null,1100,860);
+                Click("GuideNext");
+                Check(window.GuideQuestion.Text=="Make it yours" && Says("Subject: Your Shop account is ready") && Says("Welcome to Shop") && Says("Hello Fay,") && Says("Didn’t expect this email?"),"The preview shows a real customer");
+                Box("Message").Text="Hi {name}, open [the shop].";
+                Check(!window.GuideNext.IsEnabled && window.GuideNeeds.Text=="Fill in [the shop]" && Says("Hi Fay,"),"The preview follows the typing, and a gap stops the email");
+                Box("Message").Text="Hi {name},\n\nThe shop is open for you.";
+                Check(window.GuideNext.IsEnabled && Says("The shop is open for you."),"A complete message can be sent");
+                window.SaveTemplate("Welcome");
+                Check(window.Status.Text.Contains("Choose another name") && window.Emails.Templates.Count==0,"An example keeps its name");
+                window.SaveTemplate("Shop welcome");
+                Check(window.Emails.Templates.Single() is {Name:"Shop welcome"} && !File.ReadAllText(emailFile).Contains("fay@example.org"),"A template is saved without anyone's address");
+                if(render)Render("email-3.png",null,1250,1150);
+                {
+                    var mode=Inside<ComboBox>(window.GuideBody).Single(b=>Named(b)=="Light or dark");
+                    mode.SelectedItem="Dark";
+                    if(render)Render("email-3-dark.png",null,1250,1150);
+                    Inside<ComboBox>(window.GuideBody).Single(b=>Named(b)=="Kind of account").SelectedItem="With an email code";
+                    Check(Says("Hi Gus,") && Says("You get a new code each time"),"Each kind of account has its own steps");
+                }
+                Click("GuideNext");
+                Check(window.GuideQuestion.Text=="How do you want to send it to 2 customers?" && Offered("Copy email: With a password") && Offered("Copy subject: With an email code") && Equals(window.GuideNext.Content,"Finish"),"Copying is offered for each kind of account");
+                if(render)Render("email-4-copy.png",null,1100,900);
+                Uri? opened=null;
+                window.OpenMailApp=page=>{opened=page;return true;};
+                Pick("Open your mail app");
+                Check(Offered("Copy and open mail app: With a password") && opened==null,"A mail app only opens when asked");
+                if(render)Render("email-4-app.png",null,1100,900);
+                Pick("Microsoft 365 mailbox");
+                Check(!window.GuideNext.IsEnabled && window.GuideNeeds.Text=="Sign in to the mailbox first" && Offered("Sign in to the mailbox") && window.Emails.Mail.Way==MainWindow.ByMailbox,"A mailbox needs its own sign-in");
+                if(render)Render("email-4-mailbox.png",null,1100,900);
+                var post=new PostBox();
+                window.OpenMailer=(_,_)=>Task.FromResult<IMailer>(post);
+                window.MailPause=TimeSpan.Zero;
+                var signing=window.SignInToMailbox();
+                Settle(()=>signing.IsCompleted);
+                Check(window.Status.Text.Contains("contoso.com") && window.GuideNeeds.Text!="","Sign-in asks for the organization first");
+                Box("Organization’s domain or tenant ID").Text="contoso.com";
+                Box("Application (client) ID").Text=Guid.NewGuid().ToString();
+                Box("Send as another address").Text="team@example.com";
+                signing=window.SignInToMailbox();
+                Settle(()=>signing.IsCompleted);
+                Check(Says("Sends from team@example.com") && window.GuideNext.IsEnabled && Equals(window.GuideNext.Content,"Send 2 emails…") && Box("Address for the test")!=null,"After signing in, a test comes first");
+                if(render)Render("email-4-ready.png",null,1100,900);
+                // Saved setups
+                Check(Box("Name of this setup").Text=="team@example.com" && Offered("Save setup"),"A setup can be saved under a name");
+                window.SaveSetup("Support mailbox");
+                Check(window.Emails.Setups.Single() is {Name:"Support mailbox",SendAs:"team@example.com",Tenant:"contoso.com"} && Says("Your saved setups") && Says("team@example.com  ·  Microsoft 365") && window.GuideNext.IsEnabled,"Saving keeps the sign-in");
+                if(render)Render("email-4-saved.png",null,1100,1150);
+                Pick("Another mail server");
+                Check(!window.GuideNext.IsEnabled && window.Emails.Mail is {Name:"",Server:"",Client:not ""} && window.Emails.Setups.Count==1,"Another way starts a new setup and leaves the saved one alone");
+                window.SaveSetup("Relay");
+                Check(window.Emails.Setups.Count==1 && window.Status.Text.StartsWith("Enter the mail server"),"An unfinished setup isn’t saved");
+                Box("Server").Text="smtp.example.org";
+                Box("Send from").Text="shop@example.org";
+                window.Answering=(_,_,_)=>false;
+                window.SaveSetup("support mailbox");
+                Check(window.Emails.Setups.Single().Way==MainWindow.ByMailbox,"A setup is only replaced after a yes");
+                window.SaveSetup("Relay");
+                window.SaveSetup("Shop server");
+                Check(window.Emails.Setups.Select(s=>s.Name).SequenceEqual(["Shop server","Support mailbox"]) && window.Emails.Mail.Name=="Shop server","A saved setup can be renamed");
+                if(render)Render("email-4-server.png",null,1100,1150);
+                window.Answering=(_,_,_)=>true;
+                Press("Delete…");
+                Check(window.Emails.Setups.Single().Name=="Support mailbox" && window.Emails.Mail is {Name:"",Server:"smtp.example.org"},"Deleting asks first and keeps the other setup");
+                window.Answering=null;
+                Pick("Support mailbox");
+                Check(!window.GuideNext.IsEnabled && window.GuideNeeds.Text=="Sign in to the mailbox first" && !Inside<Expander>(window.GuideBody).Single(f=>Equals(f.Header,"Settings")).IsExpanded,"A saved mailbox only needs a sign-in");
+                if(render)Render("email-4-again.png",null,1100,900);
+                signing=window.SignInToMailbox();
+                Settle(()=>signing.IsCompleted);
+                Check(window.GuideNext.IsEnabled,"A saved mailbox is ready after signing in");
+                Box("Address for the test").Text="me@example.com";
+                var testing=window.SendTest();
+                Settle(()=>testing.IsCompleted);
+                Check(post.Sent.Single() is {To:"me@example.com"} trial && trial.Email.Subject.StartsWith("Test: ") && window.Status.Text.Contains("on its way"),"A test goes only to the address you typed");
+                post.Sent.Clear();
+                string asked="";
+                window.Answering=(title,text,_)=>{asked=title+"\n"+text;return false;};
+                Click("GuideNext");
+                Check(asked.StartsWith("Send 2 emails?") && asked.Contains("team@example.com") && post.Sent.Count==0 && !Steps().Contains("Sent"),"Nothing is sent without a clear yes");
+                window.Answering=(_,_,_)=>true;
+                post.Fails=to=>to.StartsWith("gus")?new MailError("The mailbox didn’t accept this address."):null;
+                Click("GuideNext");
+                Settle(()=>window.GuideQuestion.Text=="Some emails still need a look");
+                Check(post.Sent.Count==1 && post.Sent[0].Email.Parts[0] is EmailPart.Text{Words:"Hi Fay,"} && Says("gus@example.org") && Offered("Send the missing one…") && window.Status.Text=="1 email sent.","Each person gets their own email, and a refused one is listed");
+                if(render)Render("email-5.png");
+                post.Fails=_=>null;
+                var rest=window.SendEmails(true);
+                Settle(()=>rest.IsCompleted);
+                Check(post.Sent.Count==2 && post.Sent[1].To=="gus@example.org" && window.GuideQuestion.Text=="Your emails are sent" && Equals(window.GuideNext.Content,"Finish"),"Only the missing one is sent again");
+                Click("GuideNext");
+                Check(window.SetupTitle.Text=="Create users" && Says("Send 2 welcome emails"),"Finishing returns to the setup with its results");
+                window.Answering=null;
+            }
+            Click("GuideBack");
+            Check(Shown("Workflow") && Shown("TellCustomers") && window.Table.Items.Cast<Result>().All(r=>r.Status=="Created"),"Going back keeps the results");
+            Click("TellCustomers");
+            Click("GuideNext");
+            Check(Shown("UserCatalog"),"Finishing returns to Users after telling customers");
 
             // Update
             Click("UpdateProfiles");
@@ -2681,6 +3429,13 @@ static class Checks
             Pick("Use an existing group");
             Check(!window.GuideNext.IsEnabled && window.GuideNeeds.Text=="Choose a group","One group is asked for when the rule fills one");
             Inside<DirectoryPicker>(window.GuideBody).Single().Text=SmartChecks.Customers.ToString();
+            Check(!window.GuideNext.IsEnabled && window.GuideNeeds.Text=="Confirm the risk to continue","An existing group needs a yes to the removals");
+            Pick("I understand the rule decides who is in this group");
+            if(render){Render("smart-existing.png");Render("smart-existing-small.png",null,930,700);}
+            Inside<DirectoryPicker>(window.GuideBody).Single().Text=SmartChecks.Vendors.ToString();
+            Check(!window.GuideNext.IsEnabled && Inside<CheckBox>(window.GuideBody).Single().IsChecked==false,"Another group needs its own answer");
+            Inside<DirectoryPicker>(window.GuideBody).Single().Text=SmartChecks.Customers.ToString();
+            Pick("I understand the rule decides who is in this group");
             Click("GuideNext");
             Settle(()=>window.GuideQuestion.Text.StartsWith("Which attributes"));
             Check(!window.GuideNext.IsEnabled && Inside<Button>(window.GuideBody).Count(b=>Equals(b.Content,"Create it"))==3,"Missing attributes can be created or replaced");
@@ -2706,6 +3461,7 @@ static class Checks
             pickers[1].Text=SmartChecks.Customers.ToString();
             Check(window.GuideNeeds.Text=="Choose a different group for each value","The same group can't be used twice");
             pickers[1].Text=SmartChecks.Vendors.ToString();
+            Pick("I understand the rule decides who is in these groups");
             Click("GuideNext");
             Settle(()=>window.GuideQuestion.Text.StartsWith("Which attributes"));
             Check(window.GuideNext.IsEnabled && Inside<TextBlock>(window.GuideBody).Any(t=>t.Text.Contains("themselves when they sign up with Portal sign-up")),"Attributes customers can edit are flagged");
@@ -2759,8 +3515,8 @@ static class Checks
             Click("GuideBack");
             Check(Inside<TextBlock>(window.GuideBody).Any(t=>t.Text.Contains("2 people would leave Customers")),"A limit below today's removals is explained");
             Click("GuideNext");
-            Pick("I’ll deploy it myself");
-            Check(!window.GuideNext.IsEnabled && window.GuideNeeds.Text=="Enter the Azure tenant ID","Deploying yourself asks for Azure details");
+            Pick("Set it up here");
+            Check(window.GuideNext.IsEnabled && window.GuideNext.Content.ToString()!.StartsWith("Set it up in Azure") && Steps().EndsWith("> Safety > Azure") && window.SmartJob() is {Smart:true,Read.Length:3,Expected:[{Add:>0},..]},"Setting it up here goes on in its own guide");
             if(render)Render("smart-8.png");
             Pick("Hand off to my cloud team");
             Click("GuideNext");
@@ -2780,6 +3536,31 @@ static class Checks
             Inside<TextBox>(window.GuideBody).Single(b=>Named(b)=="Removals to approve").Text="40";
             Check(window.ApprovalTag()?.Limit==40 && Inside<TextBox>(window.GuideBody).Any(b=>b.Text.StartsWith("[#AllowRemovals:40 until ")),"The exact tag is shown before it is added");
             if(render)Render("approval.png");
+            Click("GuideExit");
+
+            // The three MFA examples need no attribute, so the attribute step is left out.
+            Click("OpenSmartGroup");
+            Pick("No MFA set up");
+            if(render){Render("smart-mfa-start.png");Render("smart-mfa-start-small.png",null,930,700);}
+            Click("GuideNext");
+            Pick("Use an existing group");
+            Inside<DirectoryPicker>(window.GuideBody).Single().Text=SmartChecks.Customers.ToString();
+            Pick("I understand the rule decides who is in this group");
+            Click("GuideNext");
+            Settle(()=>window.GuideQuestion.Text=="Check the rule");
+            var says=Inside<ComboBox>(window.GuideBody).ToDictionary(Named);
+            Check(Equals(says["Attribute 1"].SelectedItem,"MFA · Any method") && Equals(says["Value 1"].SelectedItem,"not set up") && !says["Comparison 1"].IsEnabled && window.GuideNext.IsEnabled &&
+                Inside<TextBlock>(window.GuideBody).Any(t=>t.Text.StartsWith("Email codes don’t count")) && !Inside<TextBlock>(window.GuideBody).Any(t=>t.Text.Contains("blank attribute")),"The MFA example is ready to use and says what doesn't count");
+            if(render)Render("smart-mfa-rule.png");
+            Inside<TextBox>(window.GuideBody).Single(b=>Named(b)=="Sign-in email or object ID").Text="p2@example.org";
+            Inside<Button>(window.GuideBody).Single(b=>Equals(b.Content,"Check")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle(()=>Inside<TextBlock>(window.GuideBody).Any(t=>t.Text=="Doesn’t match."));
+            Check(Inside<TextBlock>(window.GuideBody).Any(t=>t.Text=="Set up"),"Testing one person shows if they set up MFA");
+            if(render){window.GuideScroll.ScrollToVerticalOffset(5000);Render("smart-mfa-person.png");}
+            Click("GuideNext");
+            Settle(()=>window.GroupCounts.Children.Count==4 && window.GroupNext.IsEnabled);
+            Check(Counts()=="1 2 2 0" && live.Writes.Count==0,"The preview counts people by their MFA methods");
+            if(render)Render("smart-mfa-preview.png");
             Click("GuideExit");
         }
 
@@ -2814,6 +3595,25 @@ static class Checks
             window.Status.Text="Checked   1,500 accounts…";
             Check(Card()=="Looking for eligible people|Checked 1,500 accounts","What the task reports shows on the card");
             if(drawing)Render("wait-reading.png");
+            {
+                // The card is placed after each layout, and so is everything the Minimal view pulls together. They may not undo each other.
+                var page=(FrameworkElement)window.Content;
+                var before=window.compact.On;
+                foreach(var tight in new[]{false,true})
+                    foreach(var words in new[]{"Checked   1,600 accounts…","Checked   1,700 accounts. A longer line that needs more room than one line on the card has to offer…"})
+                    {
+                        window.compact.On=tight;
+                        window.Status.Text=words;
+                        int passes=0;
+                        void Pass(object? s,EventArgs e)=>passes++;
+                        page.LayoutUpdated+=Pass;
+                        page.Measure(new Size(1100,800));page.Arrange(new Rect(0,0,1100,800));page.UpdateLayout();
+                        page.LayoutUpdated-=Pass;
+                        Check(passes<=6 && page.IsMeasureValid && window.WaitCard.IsArrangeValid && window.WaitCard.Margin.Bottom==window.Foot.ActualHeight,$"The card stands still in the {(tight?"Minimal":"Full")} view ({passes} layouts)");
+                    }
+                window.compact.On=before;
+                window.Status.Text="Checked   1,500 accounts…";
+            }
             window.Count("Updating people",120,500);
             Check(Shown("Meter") && window.Meter.Value==120 && window.Meter.Maximum==500 && Card()=="Updating people|120 of 500" && window.Status.Text=="Updating people   120 of 500","A task with a known size shows how far it is");
             hold.SetResult();Settle(()=>slow.IsCompleted);
@@ -3231,6 +4031,7 @@ static class Checks
         CheckWelcome();
         if(args.Contains("--fits"))
         {
+            Console.WriteLine($"Most layouts for one page: {most}");
             Check(cutPages==0,"Every page fits a small laptop, the smallest window and every page size");
             Check(texts>5000 && controls>1000,$"Read {texts:N0} texts and {controls:N0} controls");
             Check(unnamed.Count==0,"A screen reader can name every control: "+string.Join(" | ",unnamed));
@@ -3303,8 +4104,14 @@ static class Checks
             var root=(FrameworkElement)window.Content;
             root.Measure(new Size(width,height));
             root.Arrange(new Rect(0,0,width,height));
+            // A page that keeps changing its own size shakes on screen.
+            int passes=0;
+            void Pass(object? s,EventArgs e)=>passes++;
+            root.LayoutUpdated+=Pass;
             root.UpdateLayout();
-            List<string> found=[];
+            root.LayoutUpdated-=Pass;
+            List<string> found=passes>12?[$"(shakes, {passes} layouts)"]:[];
+            most=Math.Max(most,passes);
             void Walk(DependencyObject item,Rect limit,bool down,bool across)
             {
                 if(item is UIElement {Visibility:not Visibility.Visible})return;
@@ -3341,18 +4148,20 @@ static class Checks
         // A small laptop, the smallest window and each end of the page size box.
         void Fits(string page)
         {
-            foreach(var (scale,width,height) in new[]{(1d,1366d,728d),(1,930,700),(.8,1366,728),(1.25,1366,728)})
+            foreach(var (scale,width,height,tight) in new[]{(1d,1366d,728d,false),(1,930,700,false),(.8,1366,728,false),(1.25,1366,728,false),(1,930,700,true)})
             {
                 window.SetScale(scale);
+                window.PageView.SelectedIndex=tight?1:0;
                 if(scale==1.25)Check(window.PageSize.SelectedIndex==4 && window.MinWidth<=SystemParameters.WorkArea.Width,"The page size box follows the size of "+page);
                 var cut=Cut(width,height);
                 if(cut.Count>0)
                 {
-                    Console.WriteLine($"CUT   {page} at {width}x{height}, {scale*100:0}%: "+string.Join(" | ",cut.Distinct()));
+                    Console.WriteLine($"CUT   {page} at {width}x{height}, {scale*100:0}%{(tight?" minimal":"")}: "+string.Join(" | ",cut.Distinct()));
                     cutPages++;
                 }
             }
             window.SetScale(1);
+            window.PageView.SelectedIndex=0;
             Cut(1100,800);
             Readable(page);
         }
@@ -3376,6 +4185,13 @@ static class Checks
             int scale=args.FirstOrDefault(a=>a.StartsWith("--scale=")) is {} zoom?int.Parse(zoom[8..]):1;
             var bitmap = new RenderTargetBitmap(width*scale,height*scale,96*scale,96*scale,PixelFormats.Pbgra32);
             var content = view ?? (FrameworkElement)window.Content;
+            // --minimal draws the same screens in the Minimal view.
+            bool tight=args.Contains("--minimal") && view==null;
+            if(tight)window.PageView.SelectedIndex=1;
+            // A hidden window skips the layout of a page that just changed, unless its size changes too.
+            content.Measure(new Size(width,height-40));
+            content.Arrange(new Rect(0,0,width,height-40));
+            content.UpdateLayout();
             content.Measure(new Size(width,height));
             content.Arrange(new Rect(0,0,width,height));
             content.UpdateLayout();
@@ -3387,6 +4203,7 @@ static class Checks
             png.Frames.Add(BitmapFrame.Create(bitmap));
             using var output = File.Create(Path.Combine(AppContext.BaseDirectory, name));
             png.Save(output);
+            if(tight)window.PageView.SelectedIndex=0;
         }
     }
 
@@ -3397,11 +4214,12 @@ static class Checks
         var first=DisplaySettings.Open(path);
         Check(!first.HideTools,"Every tool is shown until someone asks to hide some");
         first.HideTools=true;
+        first.Minimal=true;
         Check(first is {Scale:1,Maximized:true,Bounds:null},"The first start is maximized at 100%");
         first.Scale=.8;first.Maximized=false;first.Bounds=[40,60,1200,820];
         first.Save();
         var next=DisplaySettings.Open(path);
-        Check(next.HideTools,"Hiding tools is remembered");
+        Check(next is {HideTools:true,Minimal:true} && !new DisplaySettings().Minimal,"Hiding tools and the Minimal view are remembered");
         Check(next is {Scale:.8,Maximized:false} && next.Place(new(0,0,1920,1080))==new Rect(40,60,1200,820),"Page size and window place are remembered");
         next.Bounds=[2500,60,1200,820];
         Check(next.Place(new(0,0,1920,1080))==null && next.Place(new(0,0,3840,1080))!=null,"A window on a removed screen returns to the center");
@@ -3629,6 +4447,7 @@ static class Checks
         await CreateChecks.Run(Check);
         await ConfigChecks.Run(Check);
         await NameChecks.Run(Check);
+        await AzureChecks.Run(Check);
         await ModernChecks.Run(Check);
         await FlowTemplateChecks.Run(Check);
         await ReportChecks.Run(Check);
@@ -3769,4 +4588,19 @@ sealed class Fake : HttpMessageHandler
         if (LoseResponse) throw new HttpRequestException("SENSITIVE");
         return Json(new { id });
     }
+}
+
+// Keeps emails instead of sending them.
+sealed class PostBox:IMailer
+{
+    internal readonly List<(string To,CustomerEmail Email)> Sent=[];
+    internal Func<string,Exception?> Fails=_=>null;
+    public string Sender=>"team@example.com";
+    public Task Send(string to,string name,CustomerEmail email,CancellationToken ct)
+    {
+        if(Fails(to) is {} error)return Task.FromException(error);
+        Sent.Add((to,email));
+        return Task.CompletedTask;
+    }
+    public void Dispose(){}
 }

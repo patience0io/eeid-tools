@@ -70,6 +70,14 @@
    <Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="#176C69"/>
    <Setter Property="FontWeight" Value="Bold"/><Setter Property="Margin" Value="0,0,0,6"/>
   </Style>
+  <!-- One of these two shows, depending on the view. -->
+  <Style x:Key="FullLabel" TargetType="TextBlock" BasedOn="{StaticResource Label}">
+   <Style.Triggers><Trigger Property="local:CompactView.Tight" Value="True"><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
+  </Style>
+  <Style x:Key="TightLabel" TargetType="TextBlock" BasedOn="{StaticResource Label}">
+   <Setter Property="Visibility" Value="Collapsed"/><Setter Property="Margin" Value="14,1,0,0"/><Setter Property="VerticalAlignment" Value="Center"/>
+   <Style.Triggers><Trigger Property="local:CompactView.Tight" Value="True"><Setter Property="Visibility" Value="Visible"/></Trigger></Style.Triggers>
+  </Style>
   <Style x:Key="Panel" TargetType="Border">
    <Setter Property="Background" Value="White"/><Setter Property="CornerRadius" Value="10"/>
    <Setter Property="BorderBrush" Value="#D6E1EA"/><Setter Property="BorderThickness" Value="1"/>
@@ -163,9 +171,14 @@
    <Setter Property="Template">
     <Setter.Value>
      <ControlTemplate TargetType="Button">
-      <Border x:Name="Surface" CornerRadius="10" BorderBrush="#D6E1EA" BorderThickness="1" Background="White" Padding="19,18">
+      <Border x:Name="Surface" CornerRadius="10" BorderBrush="#D6E1EA" BorderThickness="1" Background="White" Padding="16">
        <StackPanel>
-        <DockPanel LastChildFill="False" Margin="0,0,0,12">
+        <DockPanel x:Name="Slim" Visibility="Collapsed">
+         <TextBlock DockPanel.Dock="Left" FontFamily="Segoe MDL2 Assets" Text="{Binding Tag,RelativeSource={RelativeSource TemplatedParent}}" Foreground="#126C69" FontSize="16" VerticalAlignment="Center" Margin="0,0,14,0"/>
+         <ContentControl Style="{StaticResource AccessTag}" DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Center" Tag="{Binding (local:AccessPrompt.Access),RelativeSource={RelativeSource TemplatedParent}}"/>
+         <TextBlock FontSize="15" FontWeight="SemiBold" Foreground="#162F42" TextWrapping="Wrap" VerticalAlignment="Center" Text="{TemplateBinding Content}"/>
+        </DockPanel>
+        <DockPanel x:Name="Pictures" LastChildFill="False" Margin="0,0,0,12">
          <Border Background="#E7F5F2" CornerRadius="10" Width="40" Height="40">
           <TextBlock FontFamily="Segoe MDL2 Assets" Text="{Binding Tag,RelativeSource={RelativeSource TemplatedParent}}" Foreground="#126C69" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center"/>
          </Border>
@@ -175,8 +188,8 @@
          </Border>
          <ContentControl Style="{StaticResource AccessTag}" DockPanel.Dock="Right" Margin="0,0,10,0" VerticalAlignment="Center" Tag="{Binding (local:AccessPrompt.Access),RelativeSource={RelativeSource TemplatedParent}}"/>
         </DockPanel>
-        <TextBlock FontSize="19" FontWeight="SemiBold" Foreground="#162F42" TextWrapping="Wrap" Text="{TemplateBinding Content}"/>
-        <TextBlock Margin="0,6,0,0" LineHeight="20" Foreground="#405970" FontWeight="Normal" TextWrapping="Wrap" Text="{TemplateBinding AutomationProperties.HelpText}"/>
+        <TextBlock x:Name="Caption" FontSize="17" FontWeight="SemiBold" Foreground="#162F42" TextWrapping="Wrap" Text="{TemplateBinding Content}"/>
+        <TextBlock x:Name="Detail" Margin="0,6,0,0" LineHeight="20" Foreground="#405970" FontWeight="Normal" TextWrapping="Wrap" Text="{TemplateBinding AutomationProperties.HelpText}"/>
        </StackPanel>
       </Border>
       <ControlTemplate.Triggers>
@@ -190,6 +203,11 @@
        </Trigger>
        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Background" Value="#D8EFEC"/></Trigger>
        <Trigger Property="local:AccessPrompt.HasBadge" Value="True"><Setter TargetName="BadgeBox" Property="Visibility" Value="Visible"/></Trigger>
+       <Trigger Property="local:CompactView.Tight" Value="True">
+        <Setter TargetName="Slim" Property="Visibility" Value="Visible"/><Setter TargetName="Pictures" Property="Visibility" Value="Collapsed"/>
+        <Setter TargetName="Caption" Property="Visibility" Value="Collapsed"/><Setter TargetName="Detail" Property="Visibility" Value="Collapsed"/>
+        <Setter Property="ToolTip" Value="{Binding Path=(AutomationProperties.HelpText),RelativeSource={RelativeSource Self}}"/>
+       </Trigger>
        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value=".5"/></Trigger>
       </ControlTemplate.Triggers>
      </ControlTemplate>
@@ -287,6 +305,34 @@
     </Setter.Value>
    </Setter>
   </Style>
+  <!-- A list whose entries look like the other choice cards. -->
+  <Style x:Key="ChoiceItem" TargetType="ListBoxItem">
+   <Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="0,0,0,8"/>
+   <Setter Property="Template">
+    <Setter.Value>
+     <ControlTemplate TargetType="ListBoxItem">
+      <Border x:Name="Card" Background="White" BorderBrush="#D6E1EA" BorderThickness="2" CornerRadius="10" Padding="14,10">
+       <DockPanel>
+        <TextBlock x:Name="Mark" DockPanel.Dock="Right" Text="○" FontSize="20" Foreground="#126C69" VerticalAlignment="Top" Margin="12,-3,0,0"/>
+        <ContentPresenter VerticalAlignment="Center"/>
+       </DockPanel>
+      </Border>
+      <ControlTemplate.Triggers>
+       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Card" Property="Background" Value="#F1F6FA"/></Trigger>
+       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Card" Property="BorderBrush" Value="#123C4A"/></Trigger>
+       <Trigger Property="IsSelected" Value="True"><Setter TargetName="Card" Property="BorderBrush" Value="#126C69"/><Setter TargetName="Card" Property="Background" Value="#E8F5F3"/><Setter TargetName="Mark" Property="Text" Value="●"/></Trigger>
+       <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Card" Property="Background" Value="#F3F5F7"/><Setter TargetName="Card" Property="Opacity" Value=".72"/></Trigger>
+      </ControlTemplate.Triggers>
+     </ControlTemplate>
+    </Setter.Value>
+   </Setter>
+  </Style>
+  <Style x:Key="ChoiceList" TargetType="ListBox">
+   <Setter Property="BorderThickness" Value="0"/><Setter Property="Background" Value="Transparent"/><Setter Property="Padding" Value="0"/>
+   <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/><Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Disabled"/>
+   <Setter Property="ItemContainerStyle" Value="{StaticResource ChoiceItem}"/>
+   <EventSetter Event="PreviewMouseWheel" Handler="PassWheel"/>
+  </Style>
   <Style x:Key="GuideStepButton" TargetType="Button">
    <Setter Property="Cursor" Value="Hand"/>
    <Setter Property="Template">
@@ -312,18 +358,19 @@
         <Border DockPanel.Dock="Left" Background="#E7F5F2" CornerRadius="10" Width="40" Height="40" Margin="0,0,13,0" VerticalAlignment="Top">
          <TextBlock FontFamily="Segoe MDL2 Assets" Text="{Binding Tag,RelativeSource={RelativeSource TemplatedParent}}" Foreground="#126C69" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
-        <StackPanel>
+        <StackPanel x:Name="Words">
          <DockPanel>
           <ContentControl Style="{StaticResource AccessTag}" DockPanel.Dock="Right" Margin="8,0,0,0" VerticalAlignment="Top" Tag="{Binding (local:AccessPrompt.Access),RelativeSource={RelativeSource TemplatedParent}}"/>
           <TextBlock FontSize="16" FontWeight="SemiBold" Foreground="#162F42" TextWrapping="Wrap" Text="{TemplateBinding Content}"/>
          </DockPanel>
-         <TextBlock Margin="0,3,0,0" LineHeight="19" FontSize="13" Foreground="#405970" FontWeight="Normal" TextWrapping="Wrap" Text="{TemplateBinding AutomationProperties.HelpText}"/>
+         <TextBlock x:Name="Detail" Margin="0,3,0,0" LineHeight="19" FontSize="13" Foreground="#405970" FontWeight="Normal" TextWrapping="Wrap" Text="{TemplateBinding AutomationProperties.HelpText}"/>
         </StackPanel>
        </DockPanel>
       </Border>
       <ControlTemplate.Triggers>
        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="#126C69"/><Setter TargetName="Surface" Property="Background" Value="#F4FBFA"/></Trigger>
        <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="#126C69"/><Setter TargetName="Surface" Property="Background" Value="#E7F5F2"/></Trigger>
+       <Trigger Property="local:CompactView.Tight" Value="True"><Setter TargetName="Detail" Property="Visibility" Value="Collapsed"/><Setter TargetName="Words" Property="VerticalAlignment" Value="Center"/><Setter Property="ToolTip" Value="{Binding Path=(AutomationProperties.HelpText),RelativeSource={RelativeSource Self}}"/></Trigger>
        <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value=".5"/></Trigger>
       </ControlTemplate.Triggers>
      </ControlTemplate>
@@ -345,8 +392,12 @@
      <TextBlock FontSize="19" FontWeight="SemiBold" Text="Tools for Entra External ID"/>
     </StackPanel>
     <StackPanel Margin="12,0,20,0" VerticalAlignment="Center">
-     <TextBlock x:Name="TenantName" Text="No tenant connected" TextAlignment="Right" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" ToolTip="{Binding Text,RelativeSource={RelativeSource Self}}"/>
-     <TextBlock x:Name="TenantId" Text="Offline validation available" TextAlignment="Right" FontSize="13" Foreground="#52677C"/>
+     <TextBlock x:Name="TenantName" Text="No tenant connected" TextAlignment="Right" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" >
+      <TextBlock.ToolTip><MultiBinding StringFormat="{}{0}&#10;{1}"><Binding Path="Text" ElementName="TenantName"/><Binding Path="Text" ElementName="TenantId"/></MultiBinding></TextBlock.ToolTip>
+     </TextBlock>
+     <TextBlock x:Name="TenantId" Text="Offline validation available" TextAlignment="Right" FontSize="13" Foreground="#52677C">
+      <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}"><Style.Triggers><Trigger Property="local:CompactView.Tight" Value="True"><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers></Style></TextBlock.Style>
+     </TextBlock>
     </StackPanel>
    </DockPanel>
   </Border>
@@ -359,6 +410,8 @@
      <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE756;" FontSize="13" VerticalAlignment="Center" Margin="0,1,7,0"/><TextBlock Text="PowerShell"/></StackPanel>
     </Button>
     <CheckBox x:Name="HideUnusable" DockPanel.Dock="Right" Click="HideChosen" Content="Hide unavailable tools" FontSize="13" Foreground="#405970" Margin="16,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+    <ComboBox x:Name="PageView" DockPanel.Dock="Right" Width="126" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="13" AutomationProperties.Name="View"
+              ToolTip="Minimal view tightens every page, so more fits. Notes move into the ? next to the title."/>
     <ComboBox x:Name="PageSize" DockPanel.Dock="Right" Width="84" Margin="16,0,0,0" VerticalAlignment="Center" FontSize="13" AutomationProperties.Name="Page size"
               ToolTip="Page size. A smaller size fits more on a laptop screen. Ctrl and + or − also change it. Ctrl+0 is 100%."/>
     <TextBlock x:Name="Status" VerticalAlignment="Center" Text="Ready  •  Files stay on this device until you check identities with Microsoft Graph."/>
@@ -405,7 +458,7 @@
      <Button x:Name="GuideExit" DockPanel.Dock="Right" Click="Back" Style="{StaticResource Quiet}" Content="Exit setup"/>
      <Button x:Name="GuideRestart" DockPanel.Dock="Right" Click="ConfirmStartOver" Style="{StaticResource Quiet}" Content="Start over" Margin="0,0,8,0" Visibility="Collapsed"
              AutomationProperties.HelpText="Clear the answers and confirmed steps for this tenant."/>
-     <StackPanel><TextBlock x:Name="SetupArea" Style="{StaticResource Label}"/><TextBlock x:Name="SetupTitle" Style="{StaticResource Title}"/></StackPanel>
+     <StackPanel><TextBlock x:Name="SetupArea" Style="{StaticResource FullLabel}"/><TextBlock x:Name="SetupTitle" Style="{StaticResource Title}"/></StackPanel>
     </DockPanel>
     <UniformGrid x:Name="GuideSteps" Rows="1" Margin="0,14,0,0" AutomationProperties.Name="Setup steps"/>
     <TextBlock x:Name="GuideHosted" Foreground="#405970" Margin="0,12,0,0" LineHeight="20" Visibility="Collapsed"/>
@@ -430,7 +483,10 @@
       <ScrollViewer x:Name="GuideScroll" VerticalScrollBarVisibility="Auto">
        <StackPanel Margin="26,22">
         <TextBlock x:Name="GuideCount" Style="{StaticResource Label}" Visibility="Collapsed"/>
-        <TextBlock x:Name="GuideQuestion" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level1"/>
+        <DockPanel>
+         <local:HelpTip x:Name="GuideNotes" DockPanel.Dock="Right" Topic="Overview" Visibility="Collapsed"/>
+         <TextBlock x:Name="GuideQuestion" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level1"/>
+        </DockPanel>
         <TextBlock x:Name="GuideHint" Foreground="#52677C" LineHeight="21" Margin="0,5,0,0"/>
         <StackPanel x:Name="GuideBody" Margin="0,18,0,0"/>
        </StackPanel>
@@ -459,24 +515,28 @@
       <DockPanel x:Name="Workbench" Visibility="Collapsed">
        <DockPanel DockPanel.Dock="Top" Margin="0,0,0,14">
         <Button x:Name="ReloadInventory" DockPanel.Dock="Right" Click="RefreshInventory" Content="Refresh" Margin="10,0,0,0"/>
-        <Button x:Name="MoreActions" DockPanel.Dock="Right" Click="OpenMore" Content="More   ▾" Style="{StaticResource Quiet}" Margin="10,0,0,0" AutomationProperties.HelpText="Snapshots, saved inventory and coverage details">
+        <Button x:Name="MoreActions" DockPanel.Dock="Right" Click="OpenMore" Content="More   ▾" Style="{StaticResource Quiet}" Margin="10,0,0,0" AutomationProperties.HelpText="More for this page">
          <Button.ContextMenu>
           <ContextMenu Placement="Bottom">
-           <MenuItem x:Name="MoreSnapshots" Header="Snapshots &amp; recovery" Click="MoreChosen"/>
-           <Separator/>
-           <MenuItem x:Name="MoreCoverage" Header="What could be read" Click="MoreChosen"/>
-           <MenuItem x:Name="MoreTenant" Header="Tenant details" Click="MoreChosen"/>
-           <MenuItem x:Name="MoreScript" Header="Tenant details as a script…" Click="MoreChosen"/>
+           <MenuItem x:Name="MoreSnapshots" Icon="&#xE81C;" Header="Snapshots &amp; recovery" Click="MoreChosen"/>
+           <Separator x:Name="MoreLine"/>
+           <MenuItem x:Name="MoreCoverage" Icon="&#xE9D5;" Header="What could be read" Click="MoreChosen"/>
+           <MenuItem x:Name="MoreTenant" Icon="&#xE946;" Header="Tenant details" Click="MoreChosen"/>
+           <MenuItem x:Name="MoreScript" Icon="&#xE943;" Header="Tenant details as a script…" Click="MoreChosen"/>
+           <MenuItem x:Name="MoreModern" Icon="&#xE790;" Click="MoreChosen"/>
+           <MenuItem x:Name="MoreCompany" Icon="&#xE8A7;" Header="Company branding in Entra" Click="MoreChosen"/>
+           <MenuItem x:Name="MoreCompanyHelp" Icon="&#xE897;" Header="How company branding works" Click="MoreChosen"/>
           </ContextMenu>
          </Button.ContextMenu>
         </Button>
         <Button x:Name="OpenSnapshots" DockPanel.Dock="Right" Click="Snapshots" Content="Snapshots &amp; recovery   →" Style="{StaticResource Quiet}"/>
         <Button x:Name="TemplateGallery" DockPanel.Dock="Right" Content="Create a theme" Click="OpenTemplates" Margin="0,0,8,0"/>
         <Button x:Name="FlowGallery" DockPanel.Dock="Right" Content="Flow templates" Click="OpenFlowGallery" Margin="0,0,8,0"/>
-        <Button x:Name="TestApps" DockPanel.Dock="Right" Content="Set up a test app" Click="OpenValidation" Margin="0,0,8,0"/>
+        <Button x:Name="TestApps" DockPanel.Dock="Right" Content="Test user sign-in" Click="OpenValidation" Margin="0,0,8,0"/>
         <StackPanel>
-         <TextBlock x:Name="WorkbenchHint" Style="{StaticResource Label}"/>
-         <StackPanel Orientation="Horizontal"><TextBlock x:Name="WorkbenchTitle" Style="{StaticResource Title}"/><local:HelpTip x:Name="PageHelp" Topic="Overview"/></StackPanel>
+         <TextBlock x:Name="WorkbenchHint" Style="{StaticResource FullLabel}"/>
+         <StackPanel Orientation="Horizontal"><TextBlock x:Name="WorkbenchTitle" Style="{StaticResource Title}"/><local:HelpTip x:Name="PageHelp" Topic="Overview"/>
+          <TextBlock Style="{StaticResource TightLabel}" Text="{Binding Text,ElementName=WorkbenchHint}"/></StackPanel>
         </StackPanel>
        </DockPanel>
        <Grid>
@@ -513,7 +573,7 @@
            <Button x:Name="TaskUpdate" Click="OpenQuickTask" Style="{StaticResource QuickTask}" Tag="&#xE70F;" Content="Update users" AutomationProperties.HelpText="Change details for one person or many."/>
            <Button x:Name="TaskConvert" Click="OpenQuickTask" Style="{StaticResource QuickTask}" Tag="&#xE8AB;" Content="Change how they sign in" AutomationProperties.HelpText="Move people between passwords and email codes."/>
            <Button x:Name="TaskGroups" Click="OpenQuickTask" Style="{StaticResource QuickTask}" Tag="&#xE902;" Content="Manage groups" AutomationProperties.HelpText="Create groups, add people or keep membership up to date."/>
-           <Button x:Name="TaskTest" Click="OpenQuickTask" Style="{StaticResource QuickTask}" Tag="&#xE768;" Content="Test a sign-in" AutomationProperties.HelpText="Try a user flow the way a customer would."/>
+           <Button x:Name="TaskTest" Click="OpenQuickTask" Style="{StaticResource QuickTask}" Tag="&#xE768;" Content="Test user sign-in" AutomationProperties.HelpText="Try a user flow the way a customer would."/>
            <Button x:Name="TaskBrand" Click="OpenQuickTask" Style="{StaticResource QuickTask}" Tag="&#xE790;" Content="Brand the sign-in page" AutomationProperties.HelpText="Set colors, logo and background."/>
           </UniformGrid>
           <TextBlock x:Name="HiddenTasks" Visibility="Collapsed" Foreground="#52677C" FontSize="13" Margin="0,8,0,0"/>
@@ -557,7 +617,7 @@
          <Border x:Name="CompanyStrip" DockPanel.Dock="Top" Style="{StaticResource Panel}" Padding="18,12" Margin="0,0,0,12">
           <DockPanel>
            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
-            <Button Click="LearnExperience" Tag="customers/how-to-customize-branding-customers" Content="How to ↗" Style="{StaticResource Quiet}" Padding="13,7" Margin="0,0,8,0" AutomationProperties.Name="How to set up company branding"/>
+            <Button x:Name="CompanyHelp" Click="LearnExperience" Tag="customers/how-to-customize-branding-customers" Content="How to ↗" Style="{StaticResource Quiet}" Padding="13,7" Margin="0,0,8,0" AutomationProperties.Name="How to set up company branding"/>
             <Button x:Name="OpenCompanyBrand" Click="OpenEntra" Content="Open Entra ↗" Style="{StaticResource Quiet}" Padding="13,7"/>
            </StackPanel>
            <StackPanel VerticalAlignment="Center">
@@ -651,16 +711,18 @@
              <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
              <TextBlock x:Name="AppName" FontSize="20" FontWeight="SemiBold" MaxHeight="54" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,12,0"/>
              <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
-              <Button x:Name="TestSignIn" Click="ShowSignIn" Content="Test sign-in   ↗" ToolTipService.ShowOnDisabled="True" Visibility="Collapsed"/>
+              <Button x:Name="TestSignIn" Click="ShowSignIn" Content="Test user sign-in" ToolTipService.ShowOnDisabled="True" Visibility="Collapsed"/>
               <Button x:Name="AppMore" Click="OpenAppMenu" Style="{StaticResource Quiet}" Padding="13,9" Margin="8,0,0,0" AutomationProperties.Name="More for this app" ToolTip="More for this app">
                <TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE712;" FontSize="15"/>
                <Button.ContextMenu>
                 <ContextMenu Placement="Bottom">
-                 <MenuItem x:Name="AppReport" Header="Open sign-in report" Click="OpenAppReport"/>
-                 <MenuItem x:Name="AppMfa" Header="MFA details" Click="ShowAppMfa"/>
+                 <MenuItem x:Name="AppReport" Icon="&#xE9F9;" Header="Open sign-in report" Click="OpenAppReport"/>
+                 <MenuItem x:Name="AppMfa" Icon="&#xE72E;" Header="MFA details" Click="ShowAppMfa"/>
+                 <MenuItem x:Name="AppExport" Icon="&#xEDE1;" Header="Export this app…" Click="ExportApp"/>
+                 <MenuItem x:Name="AppPower" Icon="&#xE7E8;" Header="Turn off sign-in…" Click="ChangePower"/>
                  <Separator/>
-                 <MenuItem x:Name="AppEntra" Header="Open in Entra" Click="OpenInEntra"/>
-                 <MenuItem x:Name="AppCopy" Header="Copy client ID" Click="CopyClient"/>
+                 <MenuItem x:Name="AppEntra" Icon="&#xE8A7;" Header="Open in Entra" Click="OpenInEntra"/>
+                 <MenuItem x:Name="AppCopy" Icon="&#xE8C8;" Header="Copy client ID" Click="CopyClient"/>
                 </ContextMenu>
                </Button.ContextMenu>
               </Button>
@@ -671,6 +733,18 @@
              <StackPanel>
               <Border x:Name="AppSummary" BorderBrush="#D6E1EA" BorderThickness="1" CornerRadius="9" Margin="0,2,0,14" Background="#FAFCFD">
                <StackPanel>
+               <Border x:Name="PowerStrip" Style="{StaticResource SummaryRow}" Visibility="Collapsed">
+                <DockPanel>
+                 <Button x:Name="TurnOn" Click="TurnOnApp" Content="Turn on sign-in" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Padding="13,7" MinWidth="124" Margin="12,0,0,0"/>
+                 <StackPanel VerticalAlignment="Center">
+                  <WrapPanel>
+                   <TextBlock Text="Sign-in" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,9,0"/>
+                   <ContentControl x:Name="PowerChip" Focusable="False"/>
+                  </WrapPanel>
+                  <TextBlock x:Name="PowerSummary" FontSize="13" Foreground="#46606F" Margin="0,4,0,0" AutomationProperties.LiveSetting="Polite"/>
+                 </StackPanel>
+                </DockPanel>
+               </Border>
                <Border x:Name="AccessStrip" Style="{StaticResource SummaryRow}" Visibility="Collapsed">
                 <DockPanel>
                  <Button x:Name="ManageAccess" Click="OpenAccess" Content="Manage access" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Padding="13,7" MinWidth="124" Margin="12,0,0,0"/>
@@ -692,6 +766,18 @@
                    <ContentControl x:Name="FlowChip" Focusable="False"/>
                   </WrapPanel>
                   <TextBlock x:Name="FlowSummary" FontSize="13" Foreground="#46606F" Margin="0,4,0,0"/>
+                 </StackPanel>
+                </DockPanel>
+               </Border>
+               <Border x:Name="ThemeStrip" Style="{StaticResource SummaryRow}" Visibility="Collapsed">
+                <DockPanel>
+                 <Button x:Name="ChangeTheme" Click="OpenAppTheme" Content="Change theme" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Padding="13,7" MinWidth="124" Margin="12,0,0,0" ToolTipService.ShowOnDisabled="True"/>
+                 <StackPanel VerticalAlignment="Center">
+                  <WrapPanel>
+                   <TextBlock Text="Theme" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,9,0"/>
+                   <ContentControl x:Name="ThemeChip" Focusable="False"/>
+                  </WrapPanel>
+                  <TextBlock x:Name="ThemeSummary" FontSize="13" Foreground="#46606F" Margin="0,4,0,0"/>
                  </StackPanel>
                 </DockPanel>
                </Border>
@@ -741,8 +827,9 @@
             </ScrollViewer>
            </DockPanel>
            <DockPanel x:Name="RecordPanel">
-            <Button x:Name="TestUserFlow" Click="ShowFlowSignIn" DockPanel.Dock="Bottom" Content="Test user flow   ↗" Margin="0,8,0,0" ToolTipService.ShowOnDisabled="True"/>
-            <Button x:Name="ValidateFlow" Click="OpenValidation" DockPanel.Dock="Bottom" Content="Set up a test app   →" Margin="0,8,0,0" Style="{StaticResource Quiet}"/>
+            <Button x:Name="TestUserFlow" Click="ShowFlowSignIn" DockPanel.Dock="Bottom" Content="Test user sign-in" Margin="0,8,0,0" ToolTipService.ShowOnDisabled="True"/>
+            <Button x:Name="ValidateFlow" Click="OpenValidation" DockPanel.Dock="Bottom" Content="Use a test app   →" Margin="0,8,0,0" Style="{StaticResource Quiet}"/>
+            <Button x:Name="AssignTheme" Click="AssignFromTheme" DockPanel.Dock="Bottom" Content="Assign to an app   →" Margin="0,8,0,0" Visibility="Collapsed" ToolTipService.ShowOnDisabled="True"/>
             <TextBlock x:Name="FlowTestNote" DockPanel.Dock="Bottom" Foreground="#346075" FontSize="13" Margin="0,8,0,0" Visibility="Collapsed"/>
             <ScrollViewer VerticalScrollBarVisibility="Auto" x:Name="RecordScroll">
              <StackPanel>
@@ -823,7 +910,7 @@
      <StackPanel x:Name="TaskPages" Visibility="Collapsed">
       <StackPanel x:Name="ConfigCatalog">
        <StackPanel Margin="0,8,0,20">
-        <TextBlock Style="{StaticResource Label}" Text="TENANT SETTINGS"/>
+        <TextBlock Style="{StaticResource FullLabel}" Text="TENANT SETTINGS"/>
         <TextBlock Style="{StaticResource Title}" Text="Configuration"/>
        </StackPanel>
        <UniformGrid Columns="2" Margin="-7">
@@ -867,10 +954,10 @@
       </StackPanel>
       <StackPanel x:Name="UserCatalog" Visibility="Collapsed">
        <StackPanel Margin="0,8,0,20">
-        <TextBlock Style="{StaticResource Label}" Text="CUSTOMER ACCOUNTS"/>
+        <TextBlock Style="{StaticResource FullLabel}" Text="CUSTOMER ACCOUNTS"/>
         <TextBlock Style="{StaticResource Title}" Text="Users"/>
        </StackPanel>
-       <UniformGrid Columns="3" Margin="-7">
+       <UniformGrid Columns="4" Margin="-7">
         <Button x:Name="CreateUsers" Click="Start" Style="{StaticResource UserTask}" Tag="&#xE8FA;" Content="Create users"
                 AutomationProperties.HelpText="Add accounts for new customers. One person or a list."/>
         <Button x:Name="UpdateProfiles" Click="StartUpdates" Style="{StaticResource UserTask}" Tag="&#xE70F;" Content="Update profiles"
@@ -882,12 +969,14 @@
         <Button x:Name="UsernameGuide" ToolTipService.ShowOnDisabled="True" Click="ShowUsername" Style="{StaticResource UserTask}" Tag="&#xE77B;" Content="Username setup" local:AccessPrompt.Badge="Preview"
                 AutomationProperties.HelpText="Check the tenant policy and set up username sign-in."/>
         <Button x:Name="OpenSwitch" ToolTipService.ShowOnDisabled="True" Click="StartSwitch" Style="{StaticResource UserTask}" Tag="&#xE72E;" Content="Turn sign-in on or off"
-                AutomationProperties.HelpText="Block customers from signing in, or let them back in. One person or a list."/>
+                AutomationProperties.HelpText="Block people, or let them back in. One person or a list."/>
+        <Button x:Name="MailUsers" Click="StartEmails" Style="{StaticResource UserTask}" Tag="&#xE715;" Content="Email customers"
+                AutomationProperties.HelpText="Write to a list of people or a group. Start from an example."/>
        </UniformGrid>
       </StackPanel>
       <StackPanel x:Name="GroupCatalog" Visibility="Collapsed">
        <StackPanel Margin="0,8,0,16">
-        <TextBlock Style="{StaticResource Label}" Text="MEMBERSHIP"/>
+        <TextBlock Style="{StaticResource FullLabel}" Text="MEMBERSHIP"/>
         <TextBlock Style="{StaticResource Title}" Text="Groups"/>
        </StackPanel>
        <StackPanel x:Name="HandGroups">
@@ -1023,6 +1112,7 @@
          </Border>
         </Grid>
        </Border>
+       <Border Style="{StaticResource Panel}" Padding="24,20" Margin="0,14,0,0"><StackPanel x:Name="AzureJobsPanel"/></Border>
        <DockPanel Margin="4,18,4,0">
         <Button DockPanel.Dock="Right" x:Name="AutomationSmart" Click="OpenSmartFromAutomation" Style="{StaticResource Quiet}" Content="Build a smart group   →"/>
         <TextBlock VerticalAlignment="Center" Foreground="#52677C" Margin="0,0,14,0" Text="Keeping group membership up to date? Build a smart group and choose Keep it updated on its last steps."/>
@@ -1036,7 +1126,7 @@
        <CheckBox x:Name="ConfigAll" DockPanel.Dock="Right" Content="Show settings that match" VerticalAlignment="Center" Margin="18,0,0,0" IsEnabled="False"/>
        <StackPanel>
         <TextBlock x:Name="ConfigPair" FontSize="15" FontWeight="SemiBold" Foreground="#162F42"/>
-        <TextBlock x:Name="ConfigSummary" Margin="0,3,0,0" Foreground="#52677C"/>
+        <TextBlock x:Name="ConfigSummary" Margin="0,3,0,0" LineHeight="20" Foreground="#52677C"/>
        </StackPanel>
       </DockPanel>
      </Border>
@@ -1329,6 +1419,7 @@
      <DockPanel DockPanel.Dock="Bottom" Margin="0,14,0,0">
       <Button x:Name="WorkflowPrevious" DockPanel.Dock="Left" Content="←   Back" Click="GuideBackward" Style="{StaticResource Quiet}" Margin="0,0,10,0" Visibility="Collapsed"/>
       <Button x:Name="Apply" Content="Create accounts   →" Click="Execute" DockPanel.Dock="Right" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
+      <Button x:Name="TellCustomers" Content="What to tell them   →" Click="GuideForward" DockPanel.Dock="Right" Visibility="Collapsed"/>
       <Button x:Name="Migration" Content="Start conversion   →" Click="StartConversion" DockPanel.Dock="Right" IsEnabled="False" Visibility="Collapsed" ToolTipService.ShowOnDisabled="True"/>
       <Button x:Name="Script" Content="Save as PowerShell…" Click="SavePeopleScript" Style="{StaticResource Quiet}" Margin="0,0,10,0" DockPanel.Dock="Right" IsEnabled="False" ToolTip="Saves a script to read and run yourself. Nothing changes until you run it. Keep the CSV with it."/>
       <Button x:Name="Export" Content="Export CSV" Click="Save" Style="{StaticResource Quiet}" DockPanel.Dock="Left" IsEnabled="False"/>
@@ -1374,69 +1465,84 @@
   </DockPanel>
  </DockPanel>
  <Grid x:Name="SignInDialog" Background="#77132B3F" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="SignInKeys">
-  <Border Background="White" CornerRadius="14" Width="680" Margin="0,22" VerticalAlignment="Center">
+  <Border Background="White" CornerRadius="14" Width="790" Margin="0,22" MaxHeight="640">
    <DockPanel>
     <Border DockPanel.Dock="Top" Background="#123C4A" Padding="24,17" CornerRadius="14,14,0,0">
      <DockPanel>
       <Button x:Name="CloseSignIn" DockPanel.Dock="Right" Click="DismissSignIn" Background="#285160" Padding="10,6" Content="✕" AutomationProperties.Name="Close sign-in test"/>
       <StackPanel>
-       <TextBlock Text="APPLICATIONS    /    BROWSER TEST" Foreground="#91DAD2" FontSize="12" FontWeight="SemiBold"/>
-       <TextBlock x:Name="SignInHeading" Text="Test sign-in" Foreground="White" FontSize="22" FontWeight="SemiBold"/>
+       <TextBlock Text="SIGN-IN" Foreground="#91DAD2" FontSize="12" FontWeight="SemiBold"/>
+       <TextBlock x:Name="SignInHeading" Text="Test user sign-in" Foreground="White" FontSize="22" FontWeight="SemiBold"/>
        <TextBlock x:Name="SignInTenant" Foreground="#D9EBEE" FontSize="13" Margin="0,4,0,0"/>
       </StackPanel>
      </DockPanel>
     </Border>
     <Border DockPanel.Dock="Bottom" Background="#F4F7FA" Padding="24,14" CornerRadius="0,0,14,14">
      <DockPanel>
-      <Button x:Name="CopySignIn" Click="LaunchSignIn" Content="Copy link" Style="{StaticResource Quiet}"/>
+      <Button x:Name="SignInBack" Click="SignInBackward" Content="←  Back" Style="{StaticResource Quiet}"/>
+      <Button x:Name="SignInNext" DockPanel.Dock="Right" Click="SignInForward" Content="Continue   →"/>
       <Button x:Name="PrivateSignIn" DockPanel.Dock="Right" Click="LaunchSignIn" Content="Open private window  ↗" Margin="8,0,0,0" ToolTipService.ShowOnDisabled="True"/>
-      <Button x:Name="NormalSignIn" DockPanel.Dock="Right" Click="LaunchSignIn" Content="Open default browser  ↗" Style="{StaticResource Quiet}"/>
+      <Button x:Name="SetUpSignIn" DockPanel.Dock="Right" Click="SetUpFromSignIn" Content="Set it up   →" Margin="8,0,0,0" Visibility="Collapsed"/>
+      <Button x:Name="NormalSignIn" DockPanel.Dock="Right" Click="LaunchSignIn" Content="Open default browser  ↗" Style="{StaticResource Quiet}" Margin="8,0,0,0"/>
+      <Button x:Name="CopySignIn" DockPanel.Dock="Right" Click="LaunchSignIn" Content="Copy link" Style="{StaticResource Quiet}"/>
       <TextBlock/>
      </DockPanel>
     </Border>
+    <UniformGrid x:Name="SignInSteps" DockPanel.Dock="Top" Rows="1" Margin="24,16,24,0" AutomationProperties.Name="Steps"/>
     <ScrollViewer x:Name="SignInScroll" VerticalScrollBarVisibility="Auto">
-     <StackPanel Margin="24,18">
-      <StackPanel x:Name="FlowAppPicker" Visibility="Collapsed">
-       <TextBlock x:Name="FlowAppTitle" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,12"/>
-       <TextBlock Text="LINKED APPLICATION" Style="{StaticResource Label}"/>
-       <ComboBox x:Name="FlowSignInApps" SelectionChanged="FlowAppChanged" AutomationProperties.Name="Linked application">
-        <ComboBox.ItemTemplate><DataTemplate>
-         <StackPanel>
-          <TextBlock FontWeight="SemiBold" Text="{Binding Name}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
-          <TextBlock FontSize="12" Foreground="#52677C"><Run Text="{Binding Kind,Mode=OneWay}"/>   ·   <Run Text="{Binding Id,Mode=OneWay}"/></TextBlock>
-         </StackPanel>
-        </DataTemplate></ComboBox.ItemTemplate>
-       </ComboBox>
-      </StackPanel>
-      <TextBlock x:Name="SignInApp" FontSize="18" FontWeight="SemiBold"/>
-      <TextBlock x:Name="SignInClient" Foreground="#52677C" FontSize="13" Margin="0,4,0,0"/>
-      <TextBlock x:Name="SignInFlow" Foreground="#346075" Margin="0,5,0,16"/>
-      <TextBlock Text="SIGN-IN METHOD" Style="{StaticResource Label}"/>
-      <TextBlock x:Name="SingleMethod" FontWeight="SemiBold"/>
-      <ComboBox x:Name="SignInRoutes" DisplayMemberPath="Label" SelectionChanged="RouteChanged" AutomationProperties.Name="Sign-in method"/>
-      <Border Background="#EFF6F9" CornerRadius="8" Padding="14,11" Margin="0,10,0,0">
+     <StackPanel Margin="24,14,24,18">
+      <Border x:Name="SignInContext" Background="#F1F6F9" CornerRadius="8" Padding="14,10" Margin="0,0,0,16">
        <StackPanel>
-        <TextBlock Text="OPENS IN BROWSER" Style="{StaticResource Label}"/>
-        <TextBlock x:Name="SignInEndpoint" FontWeight="SemiBold"/>
-        <TextBlock x:Name="SignInReturn" Foreground="#346075" Margin="0,4,0,0"/>
+        <TextBlock x:Name="SignInApp" FontWeight="SemiBold"/>
+        <TextBlock x:Name="SignInClient" Foreground="#52677C" FontSize="13" Margin="0,2,0,0"/>
+        <TextBlock x:Name="SignInFlow" Foreground="#346075" FontSize="13" Margin="0,2,0,0"/>
        </StackPanel>
       </Border>
-      <Border Background="#FFF6E6" CornerRadius="8" Padding="14,10" Margin="0,10,0,0">
-       <TextBlock x:Name="SignInNote" Foreground="#754910"/>
-      </Border>
+      <TextBlock x:Name="SignInQuestion" FontSize="20" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+      <TextBlock x:Name="SignInHint" Foreground="#52677C" LineHeight="20" Margin="0,4,0,0"/>
+      <StackPanel x:Name="FlowAppPicker" Margin="0,14,0,0" Visibility="Collapsed">
+       <ListBox x:Name="FlowSignInApps" Style="{StaticResource ChoiceList}" SelectionChanged="FlowAppChanged" AutomationProperties.Name="App to test"/>
+      </StackPanel>
+      <StackPanel x:Name="SignInWayPage" Margin="0,14,0,0">
+       <UniformGrid x:Name="SignInWays" Rows="1" AutomationProperties.Name="What to test"/>
+      </StackPanel>
+      <StackPanel x:Name="SignInEnds" Margin="0,14,0,0">
+       <ListBox x:Name="SignInRoutes" Style="{StaticResource ChoiceList}" SelectionChanged="RouteChanged" AutomationProperties.Name="Where the sign-in ends"/>
+      </StackPanel>
+      <StackPanel x:Name="SignInOpenPage" Margin="0,14,0,0">
+       <Border x:Name="SignInTarget" BorderBrush="#D6E1EA" BorderThickness="1" CornerRadius="8" Padding="16,13,16,4" Margin="0,0,0,10">
+        <StackPanel>
+         <DockPanel x:Name="SignInThemeRow" Margin="0,0,0,9"><TextBlock Text="Theme" Width="140" Foreground="#52677C"/><TextBlock x:Name="SignInTheme" FontWeight="SemiBold"/></DockPanel>
+         <DockPanel Margin="0,0,0,9"><TextBlock Text="Opens" Width="140" Foreground="#52677C"/><TextBlock x:Name="SignInEndpoint" FontWeight="SemiBold"/></DockPanel>
+         <DockPanel x:Name="SignInReturnRow" Margin="0,0,0,9"><TextBlock Text="Then returns to" Width="140" Foreground="#52677C"/><TextBlock x:Name="SignInReturn" FontWeight="SemiBold"/></DockPanel>
+        </StackPanel>
+       </Border>
+       <Border Background="#FFF6E6" CornerRadius="8" Padding="14,10">
+        <TextBlock x:Name="SignInNote" Foreground="#754910" LineHeight="20"/>
+       </Border>
       <TextBlock x:Name="SignInPrivacy" Margin="0,14,0,0" Foreground="#52677C" FontSize="13"/>
       <TextBlock x:Name="SignInResult" Margin="0,5,0,0" AutomationProperties.LiveSetting="Polite" FontWeight="SemiBold">
        <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
         <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
        </Style></TextBlock.Style>
       </TextBlock>
+      </StackPanel>
      </StackPanel>
     </ScrollViewer>
    </DockPanel>
   </Border>
  </Grid>
  <Grid x:Name="DesignPanel" Background="#77132B3F" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="DesignKeys">
-  <Border Background="White" CornerRadius="14" Width="790" Margin="0,22" VerticalAlignment="Center">
+  <Border Background="White" CornerRadius="14" Width="790" Margin="0,22">
+   <!-- The pages of a test keep one size, so the buttons stay in place. -->
+   <Border.Style>
+    <Style TargetType="Border">
+     <Setter Property="VerticalAlignment" Value="Center"/>
+     <Style.Triggers>
+      <DataTrigger Binding="{Binding Visibility,ElementName=TestOptions}" Value="Visible"><Setter Property="VerticalAlignment" Value="Stretch"/><Setter Property="MaxHeight" Value="640"/></DataTrigger>
+     </Style.Triggers>
+    </Style>
+   </Border.Style>
    <DockPanel>
     <Border DockPanel.Dock="Top" Background="#123C4A" Padding="23,16" CornerRadius="14,14,0,0">
      <DockPanel>
@@ -1457,6 +1563,7 @@
      </DockPanel>
     </Border>
     <local:AccessPrompt x:Name="DesignAccess" DockPanel.Dock="Bottom" Margin="20,8"/>
+    <UniformGrid x:Name="TestSteps" DockPanel.Dock="Top" Rows="1" Margin="22,16,22,0" Visibility="{Binding Visibility,ElementName=TestOptions}" AutomationProperties.Name="Steps"/>
     <ScrollViewer VerticalScrollBarVisibility="Auto" x:Name="DesignScroll">
      <StackPanel Margin="22,16">
       <StackPanel x:Name="FlowOptions" Visibility="Collapsed">
@@ -1511,46 +1618,137 @@
        </StackPanel>
       </StackPanel>
       <StackPanel x:Name="TestOptions" Visibility="Collapsed">
-       <StackPanel x:Name="ValidationOptions">
-       <StackPanel Orientation="Horizontal"><TextBlock Text="User flow" FontWeight="SemiBold"/><local:HelpTip Topic="Flows"/></StackPanel>
-       <ComboBox x:Name="TestFlow" DisplayMemberPath="Name" TextSearch.TextPath="Name" Margin="0,5,0,10" AutomationProperties.Name="User flow to test"/>
-       <TextBlock x:Name="ValidationName" FontSize="16" FontWeight="SemiBold"/>
-       <TextBlock x:Name="ValidationId" Foreground="#52677C" Margin="0,3,0,10"/>
-       <DockPanel>
-        <Button DockPanel.Dock="Right" x:Name="AboutTester" Content="What is this?" Click="ShowTester" Style="{StaticResource Quiet}" Padding="10,5"/>
-        <TextBlock Text="1   Where does SSO Test App run?" FontWeight="SemiBold" VerticalAlignment="Center"/>
-       </DockPanel>
-       <TextBox x:Name="TestAddress" Margin="0,6,0,6" MaxLength="256" AutomationProperties.Name="Address of SSO Test App"/>
-       <TextBlock x:Name="AddressNote" Margin="0,0,0,12" Foreground="#405970" AutomationProperties.LiveSetting="Polite"/>
-       <StackPanel Orientation="Horizontal"><TextBlock Text="2   Limit access to testers" FontWeight="SemiBold"/><local:HelpTip Topic="Assignment"/></StackPanel>
-       <ComboBox x:Name="TestAccess" Margin="0,6,0,6" AutomationProperties.Name="Test app access">
-        <ComboBoxItem Content="New dedicated tester group   ·   Recommended"/>
-        <ComboBoxItem Content="Assign only the operator who signs in to PowerShell"/>
-       </ComboBox>
-       <Border CornerRadius="8" Padding="13,9" Background="#E8F5F3">
+       <Border x:Name="TestContext" Background="#F1F6F9" CornerRadius="8" Padding="14,10" Margin="0,0,0,16">
+        <TextBlock x:Name="TestFlowName" Foreground="#346075"/>
+       </Border>
+       <TextBlock x:Name="TestQuestion" FontSize="20" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+       <TextBlock x:Name="TestHint" Foreground="#52677C" LineHeight="20" Margin="0,4,0,0"/>
+       <UniformGrid x:Name="TestKindPage" Columns="3" Margin="0,14,0,0">
+        <RadioButton x:Name="TestPages" GroupName="TestKind" Margin="0,0,5,0" Padding="14,12" Style="{StaticResource BrandChoice}" AutomationProperties.Name="Only the sign-in pages">
          <StackPanel>
-          <TextBlock x:Name="TesterGroup" Foreground="#126C69" FontWeight="SemiBold"/>
-          <TextBlock x:Name="TesterInfo" Foreground="#254963" Margin="0,3,0,0"/>
+          <TextBlock Style="{StaticResource Label}" Text="QUICK LOOK"/>
+          <TextBlock Text="Only the sign-in pages" FontSize="16" FontWeight="SemiBold"/>
+          <TextBlock Text="See the user flow and theme, as a customer does. Works for OIDC and SAML apps." FontSize="13" Margin="0,5,0,8" Foreground="#405970"/>
+          <TextBlock Text="Nothing to install" Foreground="#126C69" FontWeight="SemiBold" FontSize="13"/>
+         </StackPanel>
+        </RadioButton>
+        <RadioButton x:Name="TestFull" GroupName="TestKind" Margin="5,0" Padding="14,12" Style="{StaticResource BrandChoice}" AutomationProperties.Name="Every claim, OIDC">
+         <StackPanel>
+          <TextBlock Style="{StaticResource Label}" Text="FULL TEST  ·  OIDC"/>
+          <TextBlock Text="Every claim, OIDC" FontSize="16" FontWeight="SemiBold"/>
+          <TextBlock Text="For most apps you build: websites, single-page and mobile apps." FontSize="13" Margin="0,5,0,8" Foreground="#405970"/>
+          <TextBlock Text="Needs SSO Test App" Foreground="#126C69" FontWeight="SemiBold" FontSize="13"/>
+         </StackPanel>
+        </RadioButton>
+        <RadioButton x:Name="TestSaml" GroupName="TestKind" Margin="5,0,0,0" Padding="14,12" Style="{StaticResource BrandChoice}" AutomationProperties.Name="Every claim, SAML">
+         <StackPanel>
+          <TextBlock Style="{StaticResource Label}" Text="FULL TEST  ·  SAML"/>
+          <TextBlock Text="Every claim, SAML" FontSize="16" FontWeight="SemiBold"/>
+          <TextBlock Text="Mostly for software you buy, such as a portal or help desk." FontSize="13" Margin="0,5,0,8" Foreground="#405970"/>
+          <TextBlock Text="Needs SSO Test App" Foreground="#126C69" FontWeight="SemiBold" FontSize="13"/>
+         </StackPanel>
+        </RadioButton>
+       </UniformGrid>
+       <StackPanel x:Name="TestFlowPage" Margin="0,14,0,0">
+        <ListBox x:Name="TestFlow" Style="{StaticResource ChoiceList}" AutomationProperties.Name="User flow to test"/>
+       </StackPanel>
+       <StackPanel x:Name="TestSamlPage" Margin="0,14,0,0">
+        <Border x:Name="SamlOwn" Background="#E8F5F3" Padding="16,13" CornerRadius="8" Margin="0,0,0,12">
+         <StackPanel>
+          <TextBlock Text="Test a SAML app you already have" FontWeight="SemiBold"/>
+          <TextBlock Margin="0,3,0,8" Foreground="#405970" Text="Start here if the app is set up. You see what a customer sees."/>
+          <DockPanel>
+           <Button x:Name="OpenSamlApp" DockPanel.Dock="Right" Click="TestSamlApp" Content="Test this app   →" Style="{StaticResource Quiet}" Margin="10,0,0,0"/>
+           <ComboBox x:Name="SamlApps" DisplayMemberPath="Name" TextSearch.TextPath="Name" AutomationProperties.Name="SAML app to test"/>
+          </DockPanel>
          </StackPanel>
         </Border>
-       <Border Background="#F2F6F9" Padding="14,10" CornerRadius="8" Margin="0,10,0,0">
-        <StackPanel>
-         <DockPanel>
-          <Button DockPanel.Dock="Right" Content="Testing guide ↗" Tag="customers/how-to-test-user-flows" Click="LearnExperience" Style="{StaticResource Quiet}" Padding="10,5"/>
-          <TextBlock Text="3   Review and confirm in PowerShell 7.4+" FontWeight="SemiBold" VerticalAlignment="Center"/>
-         </DockPanel>
-         <TextBlock Margin="0,5,0,0" Text="Saved scripts preview by default. Setup needs Microsoft.Graph.Authentication and tenant domain confirmation. You grant consent separately."/>
-          <Expander x:Name="TestNext" Header="After setup   /   Verify sign-in" Margin="0,8,0,0">
-           <StackPanel Margin="14,4,0,0">
-            <TextBlock Visibility="{Binding Visibility,ElementName=TesterGroup}" Text="Refresh Apps → Manage access. Verify the new group ID and add direct members. Unassigned users cannot finish sign-in."/>
-            <TextBlock x:Name="OidcInstructions" Margin="0,6,0,0" Text="In Entra, open App registrations → the new app → API permissions and grant admin consent."/>
-            <TextBlock Margin="0,6,0,0" Text="Start SSO Test App, open Tools → Custom Sign-in Builder and choose Import JSON. Pick the profile file that the script saved, load it and launch the sign-in."/>
-            <TextBlock Margin="0,6,0,0" Text="After the pilot, remove the test app and any dedicated group you created."/>
-           </StackPanel>
-          </Expander>
+        <Border Background="#F2F6F9" Padding="16,13" CornerRadius="8">
+         <StackPanel>
+          <DockPanel>
+           <Button DockPanel.Dock="Right" Content="What is this?" Click="ShowTester" Style="{StaticResource Quiet}" Padding="10,5" AutomationProperties.Name="What is SSO Test App?"/>
+           <TextBlock Text="See every claim with SSO Test App" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          </DockPanel>
+          <TextBlock Margin="0,4,0,0" LineHeight="20" Foreground="#405970" Text="It stands in for a SAML app. Run these in its folder, one at a time: create a certificate, preview the setup, then apply it."/>
+          <TextBox x:Name="SamlCode" Margin="0,8,0,0" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Cascadia Mono,Consolas" FontSize="12.5" Padding="12,10" Background="White" AutomationProperties.Name="Commands for SSO Test App"/>
+         </StackPanel>
+        </Border>
+       </StackPanel>
+       <StackPanel x:Name="TestPreviewPage" Margin="0,14,0,0">
+        <StackPanel x:Name="PagesSetup">
+         <Border Background="#F2F6F9" Padding="16,13" CornerRadius="8">
+          <StackPanel>
+           <TextBlock x:Name="ValidationName" FontWeight="SemiBold"/>
+           <TextBlock Margin="0,6,0,0" LineHeight="21" Foreground="#405970" Text="This small app is linked to the user flow and ends at https://localhost, where nothing runs. It has no secret and never gets a token."/>
+           <TextBlock Margin="0,8,0,0" LineHeight="21" Foreground="#405970" Text="Everyone who can use the flow can use it, so delete it when you’re done testing."/>
+          </StackPanel>
+         </Border>
+         <TextBlock Margin="0,12,0,0" LineHeight="21" Text="PowerShell shows every step first and asks for your tenant’s domain."/>
+         <Button x:Name="PagesCheck" Click="CheckPages" Style="{StaticResource Quiet}" Content="I already set it up" HorizontalAlignment="Left" Margin="0,12,0,0" ToolTip="Look for the app after the setup in PowerShell is done."/>
         </StackPanel>
-       </Border>
-      </StackPanel>
+        <StackPanel x:Name="PagesReady" Visibility="Collapsed">
+        <Border CornerRadius="8" Padding="16,13" Background="#E8F5F3">
+         <DockPanel>
+          <TextBlock DockPanel.Dock="Left" FontFamily="Segoe MDL2 Assets" Text="&#xE73E;" FontSize="17" Foreground="#126C69" Margin="0,2,12,0"/>
+          <StackPanel>
+           <TextBlock Text="Ready to look" FontWeight="SemiBold" Foreground="#126C69"/>
+           <TextBlock x:Name="PagesName" FontWeight="SemiBold" Margin="0,3,0,0"/>
+           <TextBlock x:Name="PagesMethods" Foreground="#254963" FontSize="13" Margin="0,3,0,0"/>
+          </StackPanel>
+         </DockPanel>
+        </Border>
+        </StackPanel>
+       </StackPanel>
+       <StackPanel x:Name="TestThemePage" Margin="0,14,0,0">
+        <ListBox x:Name="PagesTheme" Style="{StaticResource ChoiceList}" AutomationProperties.Name="Theme of the preview"/>
+        <TextBlock x:Name="PagesThemeNote" FontSize="13" Foreground="#52677C"/>
+       </StackPanel>
+       <StackPanel x:Name="TestOpenPage" Margin="0,14,0,0">
+        <Border BorderBrush="#D6E1EA" BorderThickness="1" CornerRadius="8" Padding="16,13,16,4"><StackPanel x:Name="PagesFacts"/></Border>
+        <Border Background="#FFF6E6" CornerRadius="8" Padding="14,10" Margin="0,10,0,0">
+         <StackPanel>
+          <TextBlock Foreground="#754910" LineHeight="20" Text="If you sign up, a real customer account is created, so use a test address."/>
+          <TextBlock Foreground="#754910" LineHeight="20" Margin="0,5,0,0" Text="At the end the browser says it can’t open localhost. That is expected: it means everything before it worked."/>
+         </StackPanel>
+        </Border>
+        <Button Click="OpenPagesHere" x:Name="PagesHere" Style="{StaticResource Quiet}" Content="Open in my default browser   ↗" HorizontalAlignment="Left" Padding="11,6" Margin="0,12,0,0"/>
+       </StackPanel>
+       <StackPanel x:Name="TestAddressPage" Margin="0,14,0,0">
+        <TextBox x:Name="TestAddress" MaxLength="256" AutomationProperties.Name="Address of SSO Test App"/>
+        <TextBlock x:Name="AddressNote" Margin="0,6,0,12" Foreground="#405970" AutomationProperties.LiveSetting="Polite"/>
+        <Button x:Name="AboutTester" Content="What is SSO Test App?" Click="ShowTester" Style="{StaticResource Quiet}" Padding="11,6" HorizontalAlignment="Left"/>
+       </StackPanel>
+       <StackPanel x:Name="TestPeoplePage" Margin="0,14,0,0">
+        <ListBox x:Name="TestAccess" Style="{StaticResource ChoiceList}" AutomationProperties.Name="Test app access">
+         <ListBoxItem AutomationProperties.Name="A new group for testers">
+          <StackPanel>
+           <TextBlock Text="A new group for testers   ·   Recommended" FontWeight="SemiBold"/>
+           <TextBlock FontSize="13" Foreground="#405970" Margin="0,3,0,0" Text="The setup creates an empty group for this app only. You add made-up customers to it afterwards."/>
+          </StackPanel>
+         </ListBoxItem>
+         <ListBoxItem AutomationProperties.Name="Only the person who runs the setup">
+          <StackPanel>
+           <TextBlock Text="Only the person who runs the setup" FontWeight="SemiBold"/>
+           <TextBlock FontSize="13" Foreground="#405970" Margin="0,3,0,0" Text="No group is created. It doesn’t show what a customer gets."/>
+          </StackPanel>
+         </ListBoxItem>
+        </ListBox>
+        <Border x:Name="TesterBox" CornerRadius="8" Padding="14,10" Background="#E8F5F3" Margin="0,4,0,0">
+         <StackPanel>
+          <DockPanel><local:HelpTip DockPanel.Dock="Right" Topic="Assignment"/><TextBlock x:Name="TesterGroup" Foreground="#126C69" FontWeight="SemiBold" VerticalAlignment="Center"/></DockPanel>
+          <TextBlock Foreground="#254963" Margin="0,3,0,0" Text="Never add these people to a group that gives access to EEID Tools."/>
+         </StackPanel>
+        </Border>
+       </StackPanel>
+       <StackPanel x:Name="TestCreatePage" Margin="0,14,0,0">
+        <Border BorderBrush="#D6E1EA" BorderThickness="1" CornerRadius="8" Padding="16,13,16,4"><StackPanel x:Name="CreateFacts"/></Border>
+        <TextBlock Margin="0,12,0,0" LineHeight="21" Text="PowerShell shows every step first and asks for your tenant’s domain."/>
+        <TextBlock Margin="0,4,0,0" LineHeight="21" Foreground="#52677C" Text="A saved script only shows a preview. Add -Apply to make the changes."/>
+       </StackPanel>
+       <StackPanel x:Name="TestAfterPage" Margin="0,14,0,0">
+        <StackPanel x:Name="AfterSteps"/>
+        <Button Content="Testing guide ↗" Tag="customers/how-to-test-user-flows" Click="LearnExperience" Style="{StaticResource Quiet}" Padding="11,6" HorizontalAlignment="Left" Margin="0,4,0,0"/>
+       </StackPanel>
       </StackPanel>
       <StackPanel x:Name="BrandUx" Visibility="Collapsed">
        <UniformGrid Columns="2">
@@ -1918,6 +2116,7 @@
       <StackPanel x:Name="AccessPreview" Visibility="Collapsed">
        <TextBlock Text="Review change" FontWeight="SemiBold" FontSize="18" Margin="0,18,0,8"/>
        <TextBlock x:Name="AccessDiff" LineHeight="23"/>
+       <Border x:Name="AccessRisk" Background="#FFF4E0" CornerRadius="8" Margin="0,12,0,0" Padding="12" Visibility="Collapsed"><TextBlock x:Name="AccessRiskText" LineHeight="21"/></Border>
        <TextBlock x:Name="AccessPermission" Foreground="#52677C" Margin="0,14,0,0"/>
       </StackPanel>
      </StackPanel>
@@ -1962,6 +2161,49 @@
        <TextBlock Text="SIGN-IN METHODS" Style="{StaticResource Label}"/>
        <TextBlock x:Name="FlowCompare" LineHeight="22"/>
        <Border Background="#FFF4E0" CornerRadius="8" Margin="0,12,0,0" Padding="12"><TextBlock x:Name="FlowWarning"/></Border>
+      </StackPanel>
+     </StackPanel>
+    </ScrollViewer>
+   </DockPanel>
+  </Border>
+ </Grid>
+ <Grid x:Name="ThemeDialog" Visibility="Collapsed" Background="#77132B3F" KeyboardNavigation.TabNavigation="Cycle" KeyDown="ThemeKeys">
+  <Border Width="620" Background="White" Margin="0,20" VerticalAlignment="Center" CornerRadius="14">
+   <DockPanel>
+    <Border Background="#123C4A" CornerRadius="14,14,0,0" DockPanel.Dock="Top" Padding="24,17">
+     <DockPanel>
+      <Button x:Name="CloseTheme" Click="DismissTheme" DockPanel.Dock="Right" Content="✕" Background="#285160" Padding="10,6" AutomationProperties.Name="Close theme"/>
+      <StackPanel>
+       <TextBlock x:Name="ThemePath" Foreground="#91DAD2" FontSize="12" FontWeight="SemiBold"/>
+       <TextBlock x:Name="ThemeFor" Foreground="White" FontSize="21" FontWeight="SemiBold" MaxHeight="58" TextTrimming="CharacterEllipsis"/>
+       <TextBlock x:Name="ThemeTenant" Foreground="White" FontSize="13" Margin="0,4,0,0"/>
+      </StackPanel>
+     </DockPanel>
+    </Border>
+    <Border Background="#F1F6FA" Padding="24,14" DockPanel.Dock="Bottom" CornerRadius="0,0,14,14">
+     <DockPanel>
+      <Button x:Name="ApplyTheme" DockPanel.Dock="Right" Click="CommitTheme" Content="Assign theme…"/>
+      <Button DockPanel.Dock="Left" Click="DismissTheme" Content="Cancel" Style="{StaticResource Quiet}"/>
+      <TextBlock x:Name="ThemeFeedback" Foreground="#405970" AutomationProperties.LiveSetting="Polite" VerticalAlignment="Center" Margin="12,0"/>
+     </DockPanel>
+    </Border>
+    <local:AccessPrompt x:Name="ThemeAccess" DockPanel.Dock="Bottom" Margin="20,8"/>
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+     <StackPanel Margin="24,18">
+      <Border CornerRadius="8" Padding="14" Background="#E8F5F3">
+       <StackPanel>
+        <TextBlock x:Name="ThemeCurrentLabel" Style="{StaticResource Label}"/>
+        <TextBlock x:Name="ThemeCurrent" FontWeight="SemiBold"/>
+        <TextBlock x:Name="ThemeClient" Margin="0,4,0,0" FontSize="12" Foreground="#405970"/>
+       </StackPanel>
+      </Border>
+      <TextBlock x:Name="ThemePrompt" FontWeight="SemiBold" Margin="0,16,0,6"/>
+      <ComboBox x:Name="ThemeTargetBox" SelectionChanged="ShowThemeChoice" AutomationProperties.Name="New theme"/>
+      <TextBlock Text="An app can have one theme of its own." FontSize="13" Foreground="#52677C" Margin="0,6,0,0"/>
+      <StackPanel x:Name="ThemeNotes" Visibility="Collapsed" Margin="0,14,0,0">
+       <TextBlock Text="LOOK OF THE SIGN-IN PAGES" Style="{StaticResource Label}"/>
+       <TextBlock x:Name="ThemeCompare" LineHeight="22"/>
+       <Border Background="#EAF3FA" CornerRadius="8" Margin="0,12,0,0" Padding="12"><TextBlock x:Name="ThemeWarning"/></Border>
       </StackPanel>
      </StackPanel>
     </ScrollViewer>

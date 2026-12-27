@@ -315,9 +315,10 @@ try {
         Write-Host "Setup permissions for changes | $($write -join ', ')"
         Write-Host "Confirm the external tenant | $($directory.Name) | $TenantId"
         if ($Guided) { Write-Host 'Press Enter to stop here. To proceed, confirm below and sign in again with the same administrator.' }
-        $answer=Read-Host "Type the external tenant default domain ($($directory.Domain)) to apply changes to $Name"
+        $short=$directory.Domain -replace '\.(onmicrosoft\.(com|us)|partner\.onmschina\.cn)$',''
+        $answer="$(Read-Host "Type $short to apply changes to $Name in $($directory.Domain)")".Trim()
         if ($Guided -and [string]::IsNullOrWhiteSpace($answer)) { Write-Host 'Preview only. No changes made.'; return }
-        if ($answer -ne $directory.Domain) { throw 'Confirmation failed. No changes made.' }
+        if ($answer -notin $short,$directory.Domain) { throw 'Confirmation failed. No changes made.' }
         if ($Guided) {
             Disconnect-MgGraph -ErrorAction Stop | Out-Null
             $connected=$false

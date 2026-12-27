@@ -4,10 +4,12 @@ namespace Eeid;
 
 internal static class TestTeams
 {
-    const string Oidc=Companion.Validation;
-    internal static string Name(string flow)=>"EEID Testers - OIDC - "+flow;
+    internal static string Name(string flow)=>"EEID Testers - User Sign-In - "+flow;
 
-    internal static string? For(string? app)=>app?.StartsWith(Oidc,StringComparison.OrdinalIgnoreCase)==true?Name(app[Oidc.Length..]):null;
+    // The app and its group were made together, so an older app belongs to a group with the older name.
+    internal static string? For(string? app)=>
+        app?.StartsWith(Companion.Validation,StringComparison.OrdinalIgnoreCase)==true?Name(app[Companion.Validation.Length..]):
+        app?.StartsWith(Companion.OldValidation,StringComparison.OrdinalIgnoreCase)==true?"EEID Testers - OIDC - "+app[Companion.OldValidation.Length..]:null;
     internal static string? For(InventoryItem? app)=>For(app?.Fields.GetValueOrDefault("Registration name")) ??
         For(app?.Fields.GetValueOrDefault("Enterprise name")) ?? For(app?.Name);
 

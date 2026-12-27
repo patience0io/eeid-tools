@@ -24,6 +24,7 @@ public partial class MainWindow
     {
         SetupBranding();
         SetupFlowTools();
+        SetupSignIn();
         TestAddress.TextChanged+=(_,_)=>TestRoute();
     }
 
@@ -38,10 +39,9 @@ public partial class MainWindow
         DesignScroll.ScrollToTop();
         FlowOptions.Visibility=Visibility.Collapsed;
         TestOptions.Visibility=branding?Visibility.Collapsed:Visibility.Visible;
-        ValidationOptions.Visibility=TestOptions.Visibility;
         DesignReturn=branding?TemplateGallery:ValidateFlow;
-        DesignTitle.Text=branding?"Sign-in branding":"Set up a user flow test app";
-        DesignLabel.Text=branding?"BRANDING":"AUTHENTICATION   /   OIDC VALIDATION";
+        DesignTitle.Text=branding?"Sign-in branding":"Test user sign-in";
+        DesignLabel.Text=branding?"BRANDING":"SIGN-IN";
         DesignTenant.Text=graph==null?"Not connected. You can design offline.":$"{graph.Tenant.Name}   ·   {graph.Tenant.Id}";
         DesignMessage.Text="";
         DesignSave.Content="Save PowerShell…";
@@ -61,16 +61,17 @@ public partial class MainWindow
         ChooseUx();
     }
 
+    InventoryItem ChosenFlow()=>graph==null || inventory?.Tenant.Id!=graph.Tenant.Id || refreshNeeded || TestFlow.SelectedItem is not InventoryItem {Area:Graph.Flows} flow ||
+        !inventory.In(Graph.Flows).Contains(flow) || !Guid.TryParse(flow.Id,out var id) || id==Guid.Empty?throw new InvalidDataException("Refresh and choose a user flow."):flow;
+
     internal string ValidationScript()
     {
-        if(graph==null || inventory?.Tenant.Id!=graph.Tenant.Id || refreshNeeded || TestFlow.SelectedItem is not InventoryItem {Area:Graph.Flows} flow ||
-            !inventory.In(Graph.Flows).Contains(flow) || !Guid.TryParse(flow.Id,out var id) || id==Guid.Empty)
-            throw new InvalidDataException("Refresh and choose a user flow.");
+        var flow=ChosenFlow();
         if(Companion.TestAddress(TestAddress.Text) is not {} address)throw new InvalidDataException("Check the address of SSO Test App.");
         if(TestAccess.SelectedIndex is not (0 or 1))throw new InvalidDataException("Choose who can test this app.");
         using var reader=new StreamReader(typeof(MainWindow).Assembly.GetManifestResourceStream("ValidateFlow.ps1.template")!);
-        return reader.ReadToEnd().Replace("__TENANT__",graph.Tenant.Id.ToString()).Replace("__CLIENT__",graph.ConnectedClient.ToString())
-            .Replace("__FLOW__",id.ToString())
+        return reader.ReadToEnd().Replace("__TENANT__",graph!.Tenant.Id.ToString()).Replace("__CLIENT__",graph.ConnectedClient.ToString())
+            .Replace("__FLOW__",Guid.Parse(flow.Id).ToString())
             .Replace("__REDIRECT__",address)
             .Replace("__DEDICATED__",TestAccess.SelectedIndex==0?"$true":"$false")
             .Replace("__NAME__",Convert.ToBase64String(Encoding.UTF8.GetBytes(flow.Name)));
@@ -79,6 +80,7 @@ public partial class MainWindow
     async void SubmitDesign(object sender,RoutedEventArgs e)
     {
         if(FlowOptions.Visibility==Visibility.Visible){await SubmitFlowTemplate(sender);return;}
+        if(TestOptions.Visibility==Visibility.Visible){await TestForward(sender);return;}
         if(BrandUx.Visibility==Visibility.Visible)
         {
             ChooseStart();
@@ -98,21 +100,6 @@ public partial class MainWindow
             if(sender==DesignSave)SaveKit();else await CreateModern();
             return;
         }
-        try
-        {
-            var picker=ScriptDialog("EEID-ValidateFlow.ps1");
-            if(picker.ShowDialog(this)!=true)return;
-            File.WriteAllText(picker.FileName,ValidationScript());
-            if(sender==DesignGo)
-            {
-                bool started=await RunSaved(picker.FileName,"Set up a test app","Organization.Read.All","User.Read","Application.ReadWrite.All","AppRoleAssignment.ReadWrite.All","Group.ReadWrite.All","EventListener.ReadWrite.All");
-                DesignMessage.Text=!started?Status.Text:"Review and confirm in PowerShell. It saves a profile for SSO Test App beside the script. Refresh the inventory afterwards.";
-            }
-            else DesignMessage.Text="Script saved. Run it in PowerShell 7.4+ for a preview. Add -Apply to review and confirm.";
-        }
-        catch(InvalidDataException ex){DesignMessage.Text=ex.Message;}
-        catch(System.ComponentModel.Win32Exception){DesignMessage.Text=PowerShellHost.Help+" The script was saved.";}
-        catch(Exception){DesignMessage.Text="Check the output path, file permissions and PowerShell installation.";}
     }
 
     void CloseDesigner(object sender,RoutedEventArgs e)

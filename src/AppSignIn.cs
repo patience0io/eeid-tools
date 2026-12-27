@@ -7,8 +7,11 @@ using System.Text.RegularExpressions;
 
 namespace Eeid;
 
+// The ways to try a sign-in. Pages only shows the sign-in, Start opens the app itself.
+internal enum SignInWay { Pages, Start, MyApps, Tester }
+
 internal record SignInRoute(Guid TenantId,Guid ClientId,string Label,string Endpoint,string Guidance,
-    string? Redirect=null)
+    string? Redirect=null,SignInWay Way=SignInWay.Start)
 {
     internal static string? CustomerAuthority(Tenant tenant,string[] domains)
     {
@@ -30,13 +33,13 @@ internal record SignInRoute(Guid TenantId,Guid ClientId,string Label,string Endp
         var start=new[]{login,home}.FirstOrDefault(url=>Usable(url,false) &&
             !targets.Contains(url,StringComparer.Ordinal) && !redirects.Contains(url,StringComparer.Ordinal));
         if(start!=null)
-            options.Add(new(tenant.Id,client,saml?"SAML · Start at the application":"Start at the application",start,
-                "Verify the website below before opening it. Start sign-in there to test the full application session."));
+            options.Add(new(tenant.Id,client,"Start at the app",start,
+                "Check the website above before you open it. Then sign in there, the way a customer does."+(saml?" The app gets the SAML answer.":"")));
         if(saml)
         {
-            options.Add(new(tenant.Id,client,"SAML · My Apps shortcut",
+            options.Add(new(tenant.Id,client,"Start from My Apps",
                 $"https://myapps.microsoft.com/signin/{client}?tenantId={tenant.Id}",
-                "My Apps may use a workforce session. For a customer user flow, start at the application. The service provider receives the SAML assertion."));
+                "My Apps can use an employee session you already have. For what a customer sees, start at the app if you can. The app gets the SAML answer.",Way:SignInWay.MyApps));
             return options.ToArray();
         }
         if(app.Kind is not ("OIDC" or AppKind.None or AppKind.Unreported) ||
@@ -48,13 +51,16 @@ internal record SignInRoute(Guid TenantId,Guid ClientId,string Label,string Endp
         {
             if(!Usable(redirect,true))continue;
             if(tester && Companion.TestAddress(redirect)==redirect)
-                options.Insert(0,new(tenant.Id,client,"OIDC · Sign in with SSO Test App",redirect,
-                    "Start SSO Test App first. In the window that opens, import the profile that the setup saved, then sign in with a test customer. It shows every claim."));
-            else options.Add(new(tenant.Id,client,"OIDC · Preview sign-in → "+redirect,authority,
-                "Sign-in preview only. The callback receives a PKCE-protected code that cannot be redeemed. The app may show an error after sign-in. Start at the app for a complete session.",redirect));
+                options.Insert(0,new(tenant.Id,client,"Sign in with SSO Test App",redirect,
+                    "Start SSO Test App first. In the window that opens, import the profile that the setup saved, then sign in with a test customer. It shows every claim.",Way:SignInWay.Tester));
+            else options.Add(new(tenant.Id,client,redirect,authority,
+                redirect==Companion.PagesEnd?PagesNote:
+                "Shows the user flow and theme as a customer sees them. The app then gets a code that can’t be used, so it may show an error. Start at the app for a complete sign-in.",redirect,SignInWay.Pages));
         }
         return options.ToArray();
     }
+
+    internal const string PagesNote="When the sign-in is done, the browser says it can’t open localhost. That is expected: it means everything before it worked.";
 
     static bool Usable(string raw,bool callback)
     {

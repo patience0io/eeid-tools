@@ -32,6 +32,7 @@ public partial class MainWindow
 
     void DesignerBack(object sender,RoutedEventArgs e)
     {
+        if(TestOptions.Visibility==Visibility.Visible){TestBackward();return;}
         if(FlowOptions.Visibility==Visibility.Visible && FlowReview.Visibility==Visibility.Visible && createdFlow==null)
         {
             EditNewFlow();
@@ -70,10 +71,8 @@ public partial class MainWindow
     }
 
     static GuideStep[] ThemeInstructions(ThemeTarget app)=>[
-        new("1","Open your new theme","In Entra ID → Custom branding → Branding themes → Themes, open the theme you created.","Segoe UI Semibold"),
-        new("2","Assign only "+app.Name,
-            "Under Basics → Apply theme to, choose Edit. Check existing assignments and verify client ID "+app.Client+" before saving.","Segoe UI Semibold"),
-        new("3","Test the sign-in","Run the associated user flow with this app in a private browser.","Segoe UI Semibold")
+        new("1","Assign it to "+app.Name,"Only this app gets the new look. Other apps keep theirs.","Segoe UI Semibold"),
+        new("2","Test the sign-in","Open the app’s sign-in page in a private window. A new theme can take a few minutes to show.","Segoe UI Semibold")
     ];
 
     // Entra has a full editor for company branding, so this app reads it and links there.

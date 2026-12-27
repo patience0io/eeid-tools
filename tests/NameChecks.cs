@@ -45,18 +45,17 @@ internal sealed class NameChecks:HttpMessageHandler
         check(count==3 && text.Split(Environment.NewLine)[1]==person.Id+",\"Berg, Mia\"","The CSV quotes names with commas");
         check(Graph.NameFile(People,false,true) is {Count:2} plain && !plain.Text.Contains("SUM"),"The CSV leaves out a name a spreadsheet would run");
 
-        var hand=new NameHandoff(Tenant,"Contoso External",false,false,true,null);
+        var hand=new NameHandoff(Tenant,"Contoso External",false,false,true);
         var files=hand.Files();
         check(files.Keys.Order().SequenceEqual(["Deploy.ps1","DisplayNames.ps1","PERMISSIONS.md","ROLLBACK.md","START-HERE.md","TEST-PLAN.md"]) && files.Values.All(f=>!f.Contains("__") && !f.Contains("# SHARED") && !f.Contains("# SETTINGS")),"The setup folder is complete");
         check(files["START-HERE.md"].Contains("every hour") && files["START-HERE.md"].Contains("Ada Lovelace") && files["START-HERE.md"].Contains("-HostTenant <Azure tenant ID>") && files["START-HERE.md"].Contains(Tenant.ToString()) &&
-            files["Deploy.ps1"].Contains("[guid]$HostTenant") && files["Deploy.ps1"].Contains("'DisplayNames.ps1'") && files["Deploy.ps1"].Contains("$Book='EEID-DisplayNames'"),"A cloud team is asked for its own Azure details");
+            files["Deploy.ps1"].Contains("[guid]$HostTenant") && files["Deploy.ps1"].Contains("'DisplayNames.ps1'") && files["Deploy.ps1"].Contains("$Book='EEID-DisplayNames'") && files["Deploy.ps1"].Contains(Tenant.ToString()),"A cloud team is asked for its own Azure details");
         check(files["PERMISSIONS.md"].Contains("`User.Read.All`") && files["PERMISSIONS.md"].Contains("`User.ReadUpdate.All`") && !files["PERMISSIONS.md"].Contains("Group"),"The job asks for two permissions, one to preview and one to write");
         string folder=AppContext.BaseDirectory;
-        var azure=new Deployment(Tenant,Guid.NewGuid(),Guid.NewGuid(),"lab","eeid-lab","eastus",Deployment.DefaultRuntime,NameHandoff.Book);
-        NameHandoff[] jobs=[hand,hand with{LastFirst=true},hand with{Partial=true,Hourly=false,Azure=azure}];
+        NameHandoff[] jobs=[hand,hand with{LastFirst=true},hand with{Partial=true,Hourly=false}];
         for(int i=0;i<jobs.Length;i++)File.WriteAllText(Path.Combine(folder,$"DisplayName{i}.ps1"),jobs[i].Runbook());
         var own=jobs[2].Files();
-        check(own["START-HERE.md"].Contains("once a day") && own["START-HERE.md"].Contains("uses that one") && own["Deploy.ps1"].Contains($"$subscription='{azure.Subscription}'") && !own["Deploy.ps1"].Contains("$HostTenant,"),"Known Azure details are built into the deployment");
+        check(own["START-HERE.md"].Contains("once a day") && own["START-HERE.md"].Contains("uses that one"),"The folder describes the chosen schedule and names");
         File.WriteAllText(Path.Combine(folder,"DisplayNames.ps1"),own["DisplayNames.ps1"]);
         File.WriteAllText(Path.Combine(folder,"NameDeploy.ps1"),own["Deploy.ps1"]);
         var temp=System.IO.Directory.CreateTempSubdirectory("eeid-names-");
@@ -66,7 +65,5 @@ internal sealed class NameChecks:HttpMessageHandler
             check(Path.GetFileName(first)=="EEID-Display-names" && Path.GetFileName(second)=="EEID-Display-names-2" && System.IO.Directory.GetFiles(second).Length==6,"Saving again makes a new folder");
         }
         finally{temp.Delete(true);}
-        try{Deployment.ForFolder(Tenant,azure with{Host=Tenant},"DisplayNames.ps1",NameHandoff.Book);throw new Exception("Same tenant accepted");}
-        catch(InvalidDataException){check(true,"The Azure tenant can't be the external tenant");}
     }
 }

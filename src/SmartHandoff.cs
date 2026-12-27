@@ -4,15 +4,18 @@ using System.Text.Json;
 namespace Eeid;
 
 // Everything another team needs to run a smart group in Azure. Nothing here is a secret.
-internal sealed record SmartHandoff(SavedRule Rule,string TenantName,string Title,bool Hourly,Deployment? Azure)
+internal sealed record SmartHandoff(SavedRule Rule,string TenantName,string Title,bool Hourly)
 {
     internal const string Book="EEID-SmartGroups";
     bool Custom=>Rule.Conditions.Any(c=>c.Name.StartsWith("extension_",StringComparison.Ordinal));
+    bool Mfa=>Rule.Conditions.Any(c=>MfaFacts.Is(c.Name));
+    bool OnlyMfa=>Rule.Conditions.All(c=>MfaFacts.Is(c.Name));
     SavedGroup[] Groups=>Rule.Groups!;
     static string Short(string name)=>name.StartsWith("extension_",StringComparison.Ordinal) && name.Length>43?name[43..]:name;
+    internal string[] Reads=>["User.Read.All","GroupMember.Read.All",..Custom?new[]{"Application.Read.All"}:[],..Mfa?new[]{Graph.MfaScope}:[]];
     string Often=>Hourly?"every hour":"once a day";
 
-    internal static string Describe(SavedCondition condition,string? value=null)=>Short(condition.Name)+" "+condition.Operator switch
+    internal static string Describe(SavedCondition condition,string? value=null)=>MfaFacts.Is(condition.Name)?MfaFacts.Say(condition.Name,condition.Value):Short(condition.Name)+" "+condition.Operator switch
     {
         "Equals"=>"is "+(value??condition.Value),"Not equal"=>"is not "+condition.Value,"Present"=>"has any value",
         "Today or later"=>"is today or later","Before today"=>"is before today",_=>condition.Operator
@@ -33,11 +36,11 @@ internal sealed record SmartHandoff(SavedRule Rule,string TenantName,string Titl
     internal Dictionary<string,string> Files()
     {
         string groups=string.Join("\n",Groups.Select(g=>$"| {g.Name.Replace("|","/")} | `{g.Id}` | {RuleText(g).Replace("|","/")} |"));
-        string read="`User.Read.All`, `GroupMember.Read.All`"+(Custom?", `Application.Read.All`":"");
+        string read=string.Join(", ",Reads.Select(r=>$"`{r}`"));
         return new()
         {
             ["SmartGroups.ps1"]=Runbook(Rule),
-            ["Deploy.ps1"]=Deployment.ForFolder(Rule.Tenant,Azure,"SmartGroups.ps1",Book),
+            ["Deploy.ps1"]=Deployment.ForFolder(Rule.Tenant,"SmartGroups.ps1",Book),
             ["settings.json"]=JsonSerializer.Serialize(new{Tenant=Rule.Tenant,TenantName,Schedule=Often,StopIfMoreRemovalsThan=Rule.RemoveLimit,StopIfMoreAdditionsThan=Rule.Limit,
                 Combine=Rule.Any?"Any condition":"All conditions",Groups=Groups.Select(g=>new{g.Id,g.Name,Rule=RuleText(g)}),
                 Attributes=Rule.Conditions.Select(c=>c.Name).Distinct()},new JsonSerializerOptions{WriteIndented=true}),
@@ -54,7 +57,7 @@ internal sealed record SmartHandoff(SavedRule Rule,string TenantName,string Titl
 
                 ## Set it up
 
-                {SetupFolder.Steps(Azure,"SmartGroups.ps1",Often,Rule.Tenant,"Add an alert for failed jobs, so someone sees when a large removal needs approval.")}
+                {SetupFolder.Steps("SmartGroups.ps1",Often,Rule.Tenant,"Add an alert for failed jobs, so someone sees when a large removal needs approval.")}
 
                 Run one job at a time. See `REMOVALS.md` for approvals and `ROLLBACK.md` to stop or undo.
                 """,
@@ -63,15 +66,15 @@ internal sealed record SmartHandoff(SavedRule Rule,string TenantName,string Titl
 
                 Create one app registration in the external tenant `{Rule.Tenant}`, used only for this job.
 
-                | When | Microsoft Graph application permissions |
+                | For | Microsoft Graph application permissions |
                 |---|---|
-                | Preview | {read} |
-                | After the test plan passes | Add `GroupMember.ReadWrite.All` |
+                | Reading | {read} |
+                | Changing members | `GroupMember.ReadWrite.All` |
 
                 - Use a certificate, not a client secret. Upload the public part to the app and the private part to the Automation account.
-                - An administrator must grant consent in the external tenant.
+                - An administrator grants consent for all of them at once in the external tenant. The job changes nothing while **ApplyTo** is empty.
                 - `GroupMember.ReadWrite.All` can change members of any security group that isn't used for roles. Limit who can edit the runbook and use the certificate.
-                - The job warns when the certificate expires within 14 days.
+                {(Mfa?"- `UserAuthenticationMethod.Read.All` shows which sign-in methods people have, including phone numbers. The job only uses the kind of method and never logs it.\n":"")}- The job warns when the certificate expires within 14 days.
                 """,
             ["TEST-PLAN.md"]=$"""
                 # Test plan
@@ -79,10 +82,9 @@ internal sealed record SmartHandoff(SavedRule Rule,string TenantName,string Titl
                 Use the **Test pane** in Azure Automation. Leave **ApplyTo** empty for steps 1 to 4.
 
                 1. Run it. Compare additions, removals and undecided people with what the group owner expects.
-                2. Set the attribute on one test customer so they match. The next preview shows one more addition.
-                3. Clear the attribute on a test customer who is already a member. They are kept and counted as undecided.
+                {(OnlyMfa?"2. Set up or remove the method on one test customer so they match. The next preview shows one more addition.\n3. Someone whose MFA methods can't be read is kept and counted as undecided.":"2. Set the attribute on one test customer so they match. The next preview shows one more addition.\n3. Clear the attribute on a test customer who is already a member. They are kept and counted as undecided.")}
                 4. If more than {Rule.RemoveLimit} people would be removed, check that the job fails and makes no change.
-                5. Grant the write permission and set ApplyTo to `{Rule.Tenant}`. Run it once and check the group in Entra.
+                5. Set ApplyTo to `{Rule.Tenant}`. Run it once and check the group in Entra.
                 6. Run it again. It should change nothing.
                 """,
             ["REMOVALS.md"]=$"""
@@ -106,9 +108,9 @@ internal sealed record SmartHandoff(SavedRule Rule,string TenantName,string Titl
 
                 - the users or members can't be read completely
                 - an attribute in the rule no longer exists
-                - nobody matches the rule
+                - {(OnlyMfa?"nobody's MFA methods can be read":"nobody matches the rule")}
 
-                People with a blank attribute, or a date that isn't written like 2026-12-31, are kept and counted in the log.
+                People with a blank attribute, a date that isn't written like 2026-12-31, or MFA methods that can't be read are kept and counted in the log.
                 """,
             ["ROLLBACK.md"]=$"""
                 # Stop or undo

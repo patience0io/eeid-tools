@@ -27,7 +27,7 @@ public partial class MainWindow
         ["title"]="jobTitle",["office"]="officeLocation",["staffid"]="employeeId",["employeenumber"]="employeeId",["fax"]="faxNumber",["facsimile"]="faxNumber",["workertype"]="employeeType"
     };
 
-    internal static string Friendly(string name)=>name switch{"employeeId"=>"Employee ID","employeeHireDate"=>"Hire date","businessPhones"=>"Business phone","otherMails"=>"Other emails","consentProvidedForMinor"=>"Consent for minors",_=>""} is {Length:>0} known?known:name.StartsWith("Custom · ")?name[9..]:
+    internal static string Friendly(string name)=>MfaFacts.All.FirstOrDefault(f=>f.Name==name).Key is {} mfa?mfa:name switch{"employeeId"=>"Employee ID","employeeHireDate"=>"Hire date","businessPhones"=>"Business phone","otherMails"=>"Other emails","consentProvidedForMinor"=>"Consent for minors",_=>""} is {Length:>0} known?known:name.StartsWith("Custom · ")?name[9..]:
         char.ToUpperInvariant(name[0])+string.Concat(name.Skip(1).Select(c=>char.IsUpper(c)?" "+char.ToLowerInvariant(c):c.ToString()));
 
     void StartUpdates(object sender,RoutedEventArgs e)
@@ -35,6 +35,7 @@ public partial class MainWindow
         ClearUpdateFile();
         change=new();
         find=new();
+        LearnUsernames();
         void From(bool one,bool? own){change.One=one;change.Own=own;find=new(){One=one?true:null};UpdateAccess();}
         OpenGuide(new("Users","Update profiles",[
             new("Start","Who do you want to change?","Nothing changes until you approve it.",body=>{
@@ -42,7 +43,7 @@ public partial class MainWindow
                 Heading(body,"Several people, from a CSV",10);
                 Choice(body,"\uE9D5","Help me prepare a CSV","Choose what to change. You get a template, or a file already filled with the current values.",change.Own==false,()=>From(false,false));
                 Choice(body,"\uE8E5","I already have a CSV","Choose your file. The app suggests a match for each column and checks that the details exist in your tenant.",change.Own==true,()=>From(false,true));
-            }){Needs=()=>change.One?graph==null?"Connect a tenant to continue":null:change.Own==null?"Choose an option":null},
+            }){Leave=UsernamesKnown,Needs=()=>change.One?graph==null?"Connect a tenant to continue":null:change.Own==null?"Choose an option":null},
             ..PersonScreens(()=>change.One),
             new("Match","How do you identify each person?","Every row must match exactly one person. This never creates accounts.",body=>{
                 Choice(body,"\uE715","Sign-in email","Best when you have a customer list. Works for people who sign in with an email and password.",!change.ById,()=>change.ById=false);
@@ -107,8 +108,10 @@ public partial class MainWindow
         bool Blocked(string name)=>change.Fields.Contains("Username") && name!="Username";
         StandardBoxes(body,UpdateField.ForFiles,change.Fields,Blocked);
         CustomBoxes(body,change.Fields,Blocked);
+        if(Usernames==false){change.Fields.Remove("Username");UsernameNote(body);return;}
         FieldBoxes(body,"Sign-in",["Username"],change.Fields);
         Words(body,"Username changes how someone signs in, so it is updated on its own.",top:2);
+        if(change.Fields.Contains("Username"))UsernameNote(body);
     }
 
     (string Header,UpdateField Field)[] UpdateColumns()=>change.Fields.Select(name=>{
@@ -197,6 +200,7 @@ public partial class MainWindow
     string? MappingIssue()
     {
         if(updateFile==null)return "Choose a file";
+        if(Usernames==false && UpdateUsernames>0)return "Usernames are turned off in this tenant";
         if(MatchColumn.SelectedIndex<0)return "Choose the column that identifies each person";
         if(bindings.All(b=>b.Field.SelectedIndex<=0))return "Match at least one column";
         if(UnknownColumns().FirstOrDefault(-1) is >=0 and var missing)return $"{updateFile.Headers[missing]} is not in this tenant";
@@ -204,8 +208,12 @@ public partial class MainWindow
         catch(InvalidDataException ex){return ex.Message;}
     }
 
+    int UpdateNameColumn=>bindings.FindIndex(b=>b.Field.SelectedItem as string=="Username");
+    int UpdateUsernames=>UpdateNameColumn is >=0 and int column?updateFile!.Records.Count(r=>r[column].Trim()!=""):0;
+
     void DrawUpdateColumns(StackPanel body)
     {
+        UsernameGate(body,UpdateUsernames,"Leave out the usernames",()=>{bindings[UpdateNameColumn].Field.SelectedIndex=0;DrawScreen();});
         var data=updateFile!;
         string Sample(int column)=>data.Records.Select(r=>r[column].Trim()).FirstOrDefault(v=>v!="") is {} value?"For example "+(value.Length>40?value[..40]+"…":value):"Every cell is blank";
         Heading(body,"Find each person by",0);

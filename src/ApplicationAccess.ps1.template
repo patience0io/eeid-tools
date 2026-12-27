@@ -2,7 +2,7 @@ if ($ClientId -eq $target) { throw 'Use a separate administrative client.' }
 $path="servicePrincipals/$enterprise"
 function Read-AccessPlan {
     $app=Read-Directory ($path+'?$select=id,appId,displayName,appRoles,accountEnabled,appRoleAssignmentRequired,servicePrincipalType')
-    if ($app.id -ne "$enterprise" -or $app.appId -ne "$target" -or $app.accountEnabled -ne $true -or
+    if ($app.id -ne "$enterprise" -or $app.appId -ne "$target" -or $app.accountEnabled -ne ($action -ne 'TurnOn') -or
         $app.servicePrincipalType -ne 'Application' -or $app.appRoleAssignmentRequired -ne $required) { throw 'Application changed.' }
     $grants=@(Read-AllPages ($path+'/appRoleAssignedTo?$select=id,principalId,resourceId,principalType,appRoleId') -ExtensionSchema)
     [string[]]$ids=@(foreach ($g in $grants) {
@@ -48,7 +48,7 @@ function Read-AccessPlan {
         $assignment=$matched[0].id
     } elseif ($action -eq 'Require') {
         if (!$people.Count -or $required) { throw 'Check assigned groups and users.' }
-    } elseif ($action -ne 'Open' -or !$required) { throw 'Unexpected action.' }
+    } elseif ($action -notin 'TurnOff','TurnOn' -and ($action -ne 'Open' -or !$required)) { throw 'Unexpected action.' }
     [pscustomobject]@{Name=$app.displayName;Assignment=$assignment;Details=$label}
 }
 $review=Read-AccessPlan
@@ -57,8 +57,9 @@ Write-Host "Assignment required | $required | Proposed action | $action"
 if ($action -in 'Assign','Unassign') { Write-Host "Group $group | App role $role | $($review.Details)" }
 if ($action -eq 'Open') { Write-Warning 'Unassigned directory users could gain access.' }
 if ($action -in 'Require','Unassign') { Write-Warning 'Users may lose access. Verify remaining assignments and membership.' }
+if ($action -eq 'TurnOff') { Write-Warning 'Nobody can sign in to this app until sign-in is turned on again. Access the app has on its own stops too.' }
 if (!$Apply) { Write-Host 'Preview only. No changes made.'; return }
-if ((Read-Host "Type $($tenant.Domain) to confirm") -ne $tenant.Domain) { throw 'Confirmation failed.' }
+if (!(Confirm-Domain $tenant.Domain 'confirm')) { throw 'Confirmation failed.' }
 if ((Get-VerifiedTenant).Domain -ne $tenant.Domain) { throw 'Tenant changed.' }
 $fresh=Read-AccessPlan
 if ($fresh.Name -cne $review.Name -or $fresh.Assignment -cne $review.Assignment -or $fresh.Details -cne $review.Details) { throw 'Review changes again.' }
@@ -69,7 +70,7 @@ if ($action -eq 'Assign') {
 } elseif ($action -eq 'Unassign') {
     Invoke-MgGraphRequest -Method DELETE -Uri "$uri/appRoleAssignedTo/$($fresh.Assignment)" | Out-Null
 } else {
-    $body=@{appRoleAssignmentRequired=($action -eq 'Require')}
+    $body=if ($action -in 'TurnOff','TurnOn') { @{accountEnabled=($action -eq 'TurnOn')} } else { @{appRoleAssignmentRequired=($action -eq 'Require')} }
     Invoke-MgGraphRequest -Method PATCH -Uri $uri -ContentType 'application/json' -Body ($body | ConvertTo-Json) | Out-Null
 }
 Write-Host 'Request accepted. Verify access after directory replication.'

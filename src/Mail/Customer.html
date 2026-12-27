@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="supported-color-schemes" content="light dark">
+<meta name="format-detection" content="telephone=no, date=no, address=no, email=no, url=no">
+<title>{{subject}}</title>
+<style>
+  :root { color-scheme: light dark; supported-color-schemes: light dark; }
+  a[x-apple-data-detectors] { color: inherit !important; text-decoration: none !important; }
+  @media (max-width: 640px) {
+    .outer { padding: 16px 8px 32px !important; }
+    .pad { padding-left: 24px !important; padding-right: 24px !important; }
+  }
+</style>
+<style>
+  @media (prefers-color-scheme: dark) {
+    .logo { padding: 8px 12px !important; }
+    .page { background-color: #1a1a1a !important; }
+    .card { background-color: #292929 !important; border-color: #424242 !important; }
+    .title, .name, .value { color: #ffffff !important; }
+    .text { color: #e0e0e0 !important; }
+    .muted { color: #bdbdbd !important; }
+    .line { border-color: #424242 !important; }
+    .link { color: {{darkLink}} !important; }
+    .tile { background-color: {{darkTint}} !important; border-color: {{darkTintBorder}} !important; }
+    .action { background-color: {{darkTint}} !important; border-color: {{darkTintBorder}} !important; color: {{darkLink}} !important; }
+    .notice { background-color: #333333 !important; }
+  }
+</style>
+<style>
+  [data-ogsb] .page { background-color: #1a1a1a !important; }
+  [data-ogsb] .card { background-color: #292929 !important; }
+  [data-ogsb] .tile { background-color: {{darkTint}} !important; }
+  [data-ogsb] .action { background-color: {{darkTint}} !important; }
+  [data-ogsb] .notice { background-color: #333333 !important; }
+  [data-ogsc] .title, [data-ogsc] .name, [data-ogsc] .value { color: #ffffff !important; }
+  [data-ogsc] .text { color: #e0e0e0 !important; }
+  [data-ogsc] .muted { color: #bdbdbd !important; }
+  [data-ogsc] .link, [data-ogsc] .action { color: {{darkLink}} !important; }
+</style>
+</head>
+<body class="page" bgcolor="#f5f5f5" style="margin:0;padding:0;background-color:#f5f5f5;-webkit-text-size-adjust:100%;">
+<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;font-size:1px;line-height:1px;color:#f5f5f5;">{{preview}}</div>
+<table role="presentation" class="page" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f5f5f5" style="background-color:#f5f5f5;">
+<tr><td class="outer" align="center" style="padding:40px 16px 48px;">
+  <!--[if mso]><table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->
+  <table role="presentation" class="card" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="max-width:560px;background-color:#ffffff;border:1px solid #e0e0e0;border-radius:12px;border-collapse:separate;overflow:hidden;box-shadow:0 2px 4px rgba(0,0,0,0.08),0 8px 24px rgba(0,0,0,0.06);">
+  <tr><td height="6" bgcolor="{{accent}}" style="height:6px;font-size:0;line-height:0;background-color:{{accent}};background-image:linear-gradient(90deg,{{accent}},{{accentLight}});border-radius:11px 11px 0 0;">&nbsp;</td></tr>
+  <tr><td class="pad" style="padding:28px 40px 0;">
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>{{brand}}</tr></table>
+  </td></tr>
+  {{title}}
+  {{content}}
+  <tr><td class="pad" style="padding:0 40px 32px;font-size:0;line-height:0;">&nbsp;</td></tr>
+  </table>
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px;">
+  <tr><td class="pad muted" align="center" style="padding:20px 40px 0;font-family:'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,'Helvetica Neue',Arial,sans-serif;font-size:12px;line-height:18px;color:#616161;">
+    {{footer}}
+  </td></tr>
+  </table>
+  <!--[if mso]></td></tr></table><![endif]-->
+</td></tr>
+</table>
+</body>
+</html>
+
+<!-- block: logo -->
+<td class="logo" valign="middle" bgcolor="#ffffff" style="padding:6px 8px 6px 4px;background-color:#ffffff;background-image:linear-gradient(#ffffff,#ffffff);border-radius:6px;"><img src="{{src}}" width="{{width}}" height="{{height}}" alt="{{company}}" style="display:block;border:0;"></td>
+<td width="8" style="width:8px;font-size:0;line-height:0;">&nbsp;</td>
+<!-- end -->
+
+<!-- block: name -->
+<td class="name" valign="middle" style="font-family:'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,'Helvetica Neue',Arial,sans-serif;font-size:16px;line-height:22px;font-weight:600;color:#242424;">{{company}}</td>
+<!-- end -->
+
+<!-- block: title -->
+<tr><td class="pad" style="padding:28px 40px 4px;">
+  <h1 class="title" style="margin:0;font-family:'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,'Helvetica Neue',Arial,sans-serif;font-size:26px;line-height:34px;font-weight:600;letter-spacing:-0.2px;color:#242424;">{{text}}</h1>
+</td></tr>
+<!-- end -->
+
+<!-- block: text -->
+<tr><td class="pad text" style="padding:12px 40px 0;font-family:'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,'Helvetica Neue',Arial,sans-serif;font-size:15px;line-height:23px;color:#424242;">{{text}}</td></tr>
+<!-- end -->
+
+
+<!-- block: notice -->
+<tr><td class="pad" style="padding:24px 40px 0;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+  <td width="4" bgcolor="{{accent}}" style="width:4px;background-color:{{accent}};border-radius:4px 0 0 4px;font-size:0;line-height:0;">&nbsp;</td>
+  <td class="notice" bgcolor="#f5f5f5" style="padding:14px 18px;background-color:#f5f5f5;border-radius:0 6px 6px 0;font-family:'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,'Helvetica Neue',Arial,sans-serif;font-size:14px;line-height:21px;">
+    <strong class="title" style="font-weight:600;color:#242424;">{{heading}}</strong><br><span class="text" style="color:#424242;">{{text}}</span>
+  </td>
+  </tr></table>
+</td></tr>
+<!-- end -->
+
+<!-- block: link -->
+<a class="link" href="{{href}}" style="color:{{link}};text-decoration:underline;">{{label}}</a>
+<!-- end -->
+
+<!-- block: steps -->
+<tr><td class="pad" style="padding:20px 40px 0;">
+  <table role="presentation" class="tile" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="{{tint}}" style="background-color:{{tint}};border:1px solid {{tintBorder}};border-radius:8px;border-collapse:separate;">
+  <tr><td colspan="2" height="8" style="height:8px;font-size:0;line-height:0;">&nbsp;</td></tr>
+  {{rows}}
+  <tr><td colspan="2" height="8" style="height:8px;font-size:0;line-height:0;">&nbsp;</td></tr>
+  </table>
+</td></tr>
+<!-- end -->
+
+<!-- block: step -->
+<tr>
+  <td class="link" valign="top" width="20" style="width:20px;padding:7px 0 7px 20px;font-family:'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,'Helvetica Neue',Arial,sans-serif;font-size:15px;line-height:22px;font-weight:700;color:{{link}};">{{number}}</td>
+  <td class="value" valign="top" style="padding:7px 20px 7px 10px;font-family:'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,'Helvetica Neue',Arial,sans-serif;font-size:15px;line-height:22px;color:#242424;">{{text}}</td>
+</tr>
+<!-- end -->
+
+<!-- block: button -->
+<tr><td class="pad" style="padding:24px 40px 0;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+  <td class="action" bgcolor="{{tint}}" style="background-color:{{tint}};border:1px solid {{tintBorder}};border-radius:6px;"><a class="link" href="{{href}}" style="display:inline-block;padding:11px 22px;font-family:'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,'Helvetica Neue',Arial,sans-serif;font-size:15px;line-height:20px;font-weight:600;color:{{link}};text-decoration:none;">{{label}}</a></td>
+  </tr></table>
+</td></tr>
+<tr><td class="pad muted" style="padding:10px 40px 0;font-family:'Segoe UI',-apple-system,BlinkMacSystemFont,Roboto,'Helvetica Neue',Arial,sans-serif;font-size:13px;line-height:19px;color:#616161;word-break:break-word;">Or type this address: <a class="link" href="{{href}}" style="color:{{link}};text-decoration:underline;">{{address}}</a></td></tr>
+<!-- end -->

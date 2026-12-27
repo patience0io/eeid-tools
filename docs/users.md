@@ -10,6 +10,7 @@ Open **Users** to work with customer accounts. You can prepare files and scripts
 | [Find users](#find-users) | Shows one person, or saves a list |
 | [Username setup](#username-setup) | Lets customers sign in with a username |
 | [Turn sign-in on or off](#turn-sign-in-on-or-off) | Blocks people, or lets them back in |
+| [Email customers](customer-emails.md) | Writes an email to a list of people or a group, and sends it if you like |
 
 To delete or restore someone, use **Users** in the Entra admin center. Entra keeps deleted users for 30 days.
 
@@ -20,6 +21,24 @@ Use comma-separated UTF-8 with a header row and one person per row. **CSV UTF-8 
 The guided setups can write the file for you. To try one without a tenant, load a [sample](../samples).
 
 ## Create users
+
+### Create, invite or let them register?
+
+| You have | Do this |
+| --- | --- |
+| A public site or shop | Let people register: use a user flow with sign-up on. Don't create accounts first |
+| A list of customers you know, such as a portal for vendors | Create their accounts, and use a user flow with [sign-in only](https://learn.microsoft.com/en-us/entra/external-id/customers/how-to-disable-sign-up-user-flow) |
+| Business customers who use their employer's Entra account, and you know their object IDs | Create them as work accounts. Try one person first |
+| The same, but you don't know their IDs, or they use another provider | An invitation fits best. This app doesn't send them, because Microsoft's pages disagree about [inviting customers](https://learn.microsoft.com/en-us/entra/external-id/customers/how-to-invite-external-identity-provider-users-customers). Test it in Entra first |
+| Someone who will help manage the tenant | [Invite them in Entra](https://learn.microsoft.com/en-us/entra/external-id/customers/how-to-manage-admin-accounts) as an administrator |
+
+**Sign-in only** means that nobody can register. It doesn't decide who may use an app. For a customer to get in, three things have to be right:
+
+1. The account exists before the first sign-in. Someone without one gets a "couldn't find an account" message.
+2. The user flow offers the method that the account uses. The setup lists the flows that do.
+3. The customer is assigned, if the [app requires it](apps.md#manage-access).
+
+**Entra sends no email about a new account.** The last step offers one that you can change, copy or send from your mailbox. See [Customer emails](customer-emails.md).
 
 ### One customer
 
@@ -39,7 +58,7 @@ Choose **Help me prepare a CSV** or **I already have a CSV**. The first asks how
 
 A file without an `AccountType` column creates password accounts.
 
-**Test Forgot password first.** Create one test customer and [reset the password](https://learn.microsoft.com/en-us/entra/external-id/customers/how-to-enable-password-reset-customers) in your real user flow. If that doesn't work, nobody you create with a password can sign in. No welcome email is sent.
+**Test Forgot password first.** Create one test customer and [reset the password](https://learn.microsoft.com/en-us/entra/external-id/customers/how-to-enable-password-reset-customers) in your real user flow. If that doesn't work, nobody you create with a password can sign in.
 
 **Details** decides what else to store:
 
@@ -102,7 +121,17 @@ Custom attributes come from the tenant's b2c-extensions-app. For another app's a
 
 Customers with a password can also sign in with a [username](https://learn.microsoft.com/en-us/entra/external-id/customers/how-to-sign-in-alias). The guide has three parts: allow it for the tenant, collect it during sign-up, and give usernames to existing customers.
 
-**Check policy** uses a Graph beta address and needs `SignInIdentifier.Read.All`. You can check it in Entra instead. The saved script previews by default. Turning the policy on asks for `SignInIdentifier.ReadWrite.All` in your PowerShell session.
+**Check** reads the setting, which needs `SignInIdentifier.Read.All`. If usernames are off, **Turn on…** changes it for the whole tenant, after you type the domain. That needs `SignInIdentifier.ReadWrite.All` and the Authentication Policy Administrator role. Nobody gets a username by it. The app only sends the on switch, so if you set your own username rules, check them in Entra afterwards. You can also save a script, or do it in Entra. Both use a [Graph beta address](https://learn.microsoft.com/en-us/graph/api/signinidentifierbase-update?view=graph-rest-beta).
+
+The other tools follow this setting:
+
+| Usernames in the tenant | What you see |
+| --- | --- |
+| On | The username field and column, as usual |
+| Off | No username field. A CSV with usernames stops at **Columns**, where you turn usernames on or go on without them. Entra would save them, but signing in with one would fail |
+| Not checked | The field, with a **Check now** link. A CSV with usernames asks you to confirm that the tenant allows them |
+
+The app looks by itself only if it already has `SignInIdentifier.Read.All`. It never opens a sign-in page for it.
 
 ## Turn sign-in on or off
 

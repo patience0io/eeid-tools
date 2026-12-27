@@ -1,0 +1,141 @@
+#Requires -Version 7.4
+# EEID Tools | Creates the app registration that sends customer emails from a mailbox of your own organization.
+# Run it for the tenant that has the mailbox, not for the customer tenant. Preview by default. -Guided previews first and then asks.
+# No secret, no admin consent and no change to an app that already exists.
+# Install-Module -Name Microsoft.Graph.Authentication -Scope CurrentUser
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][guid]$TenantId,
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9 ._-]{0,60}$')][string]$Name='__APP_NAME__',
+    [switch]$Apply,
+    [switch]$Guided,
+    [ValidatePattern('^EEID-Registration-[0-9a-f]{32}$')][string]$ResultPipe
+)
+$ErrorActionPreference='Stop'
+if($TenantId -eq [guid]::Empty){throw 'Enter the tenant ID of your organization.'}
+if($Guided -and $Apply){throw 'Choose either -Guided or -Apply.'}
+$base='https://graph.microsoft.com/v1.0'
+$graphId='00000003-0000-0000-c000-000000000000'
+$redirect='http://localhost'
+$wanted=@('Mail.Send','Mail.Send.Shared')
+try {
+    Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
+    Get-Command -Name Connect-MgGraph,Get-MgContext,Invoke-MgGraphRequest,Disconnect-MgGraph -ErrorAction Stop | Out-Null
+} catch {throw 'Install-Module Microsoft.Graph.Authentication -Scope CurrentUser in PowerShell 7.4+ first.'}
+
+function Send-SetupResult([guid]$client) {
+    # Only a run that the app started has a waiting pipe. An empty ID means nothing was created.
+    $pipe=[IO.Pipes.NamedPipeClientStream]::new('.',$ResultPipe,[IO.Pipes.PipeDirection]::Out)
+    try {
+        $pipe.Connect(2000)
+        $bytes=[byte[]]($TenantId.ToByteArray()+$client.ToByteArray()+[byte]0)
+        $pipe.Write($bytes,0,$bytes.Length)
+        $pipe.WaitForPipeDrain()
+    } catch {Write-Warning 'The app is no longer waiting. Enter the IDs shown above yourself.'}
+    finally {$pipe.Dispose()}
+}
+function Read-List($path) {
+    $response=Invoke-MgGraphRequest -Method GET -Uri "$base/$path" -ErrorAction Stop
+    if($null -eq $response.value -or $response.'@odata.nextLink'){throw 'Incomplete directory results. Check the directory in Entra.'}
+    $response.value
+}
+function New-Resource($path,$body) {
+    Invoke-MgGraphRequest -Method POST -Uri "$base/$path" -ContentType 'application/json' -Body ($body|ConvertTo-Json -Depth 10 -Compress) -ErrorAction Stop
+}
+function Test-Same($left,$right){return (@($left|Sort-Object) -join '|') -eq (@($right|Sort-Object) -join '|')}
+# "contoso" is enough for contoso.onmicrosoft.com. The whole domain works too.
+function Confirm-Domain([string]$Domain,[string]$Action) {
+    $short=$Domain -replace '\.(onmicrosoft\.(com|us)|partner\.onmschina\.cn)$',''
+    $where=if($short -ne $Domain){" in $Domain"}
+    return "$(Read-Host "Type $short to $Action$where")".Trim() -in $short,$Domain
+}
+function Read-Directory {
+    $context=Get-MgContext
+    if($context.AuthType -ne 'Delegated' -or $context.TenantId -ne "$TenantId"){throw 'Unexpected tenant or authentication type.'}
+    $orgs=@(Read-List 'organization?$select=id,displayName,tenantType,verifiedDomains')
+    if($orgs.Count -ne 1 -or $orgs[0].id -ne "$TenantId"){throw 'Unexpected tenant.'}
+    if($orgs[0].tenantType -eq 'CIAM'){throw 'This is a customer tenant, and those have no mailboxes. Use the tenant of your own organization.'}
+    $domains=@($orgs[0].verifiedDomains | Where-Object isDefault)
+    if($domains.Count -ne 1 -or !$domains[0].name){throw 'Cannot verify the default domain.'}
+    $graph=@(Read-List "servicePrincipals?`$filter=appId%20eq%20'$graphId'&`$select=id,oauth2PermissionScopes")
+    if($graph.Count -ne 1){throw 'Cannot resolve Microsoft Graph.'}
+    $scopes=foreach($value in $wanted){
+        $match=@($graph[0].oauth2PermissionScopes | Where-Object {$_.value -ceq $value -and $_.isEnabled})
+        if($match.Count -ne 1 -or !$match[0].id){throw "Cannot resolve the $value permission."}
+        ([guid]$match[0].id).ToString()
+    }
+    [pscustomobject]@{Domain=$domains[0].name;Name=$orgs[0].displayName;Scopes=@($scopes)}
+}
+# Finds what an earlier run created. Anything that doesn't match exactly is never changed.
+function Find-MailApp($directory) {
+    $filter=[uri]::EscapeDataString("displayName eq '$Name'")
+    $apps=@(Read-List "applications?`$filter=$filter&`$select=id,appId,displayName,signInAudience,publicClient,web,spa,requiredResourceAccess")
+    if($apps.Count -gt 1){throw 'More than one app has this name. Delete the extra ones in Entra first, or use -Name.'}
+    $found=[pscustomobject]@{AppId=$null;Enterprise=$false}
+    if(!$apps.Count){return $found}
+    $app=$apps[0]
+    $access=@($app.requiredResourceAccess)
+    if(!$app.appId -or $app.displayName -cne $Name -or $app.signInAudience -ne 'AzureADMyOrg' -or !(Test-Same @($app.publicClient.redirectUris) @($redirect)) -or
+        @(@($app.web.redirectUris)+@($app.spa.redirectUris)|Where-Object {$_}).Count -or $access.Count -ne 1 -or $access[0].resourceAppId -ne $graphId -or
+        !(Test-Same @($access[0].resourceAccess.id) $directory.Scopes) -or @($access[0].resourceAccess|Where-Object {$_.type -ne 'Scope'}).Count){
+        throw 'An app with this name has different settings. Review it in Entra. No existing app will be changed.'
+    }
+    $found.AppId=([guid]$app.appId).ToString()
+    $enterprises=@(Read-List "servicePrincipals?`$filter=appId%20eq%20'$($found.AppId)'&`$select=id,appId,accountEnabled")
+    if($enterprises.Count -and $enterprises[0].accountEnabled -ne $true){throw 'The enterprise app is turned off. Review it in Entra.'}
+    $found.Enterprise=$enterprises.Count -gt 0
+    return $found
+}
+
+$result=[guid]::Empty
+$started=$false
+$writes=$Apply -or $Guided
+Connect-MgGraph -TenantId $TenantId -Scopes $(if($writes){'Organization.Read.All','Application.ReadWrite.All'}else{'Organization.Read.All','Application.Read.All'}) -ContextScope Process -NoWelcome -ErrorAction Stop | Out-Null
+try {
+    $directory=Read-Directory
+    $found=Find-MailApp $directory
+    function Show-Step($done,$text){Write-Host "$(if($done){'Done already'}else{'To do       '}) | $text"}
+    Write-Host "Your organization | $($directory.Name) | $TenantId | $($directory.Domain)"
+    Write-Host ''
+    Show-Step $found.AppId "Create the app '$Name' for this organization only, with $redirect and no secret"
+    Show-Step $found.AppId "Let it ask for $($wanted -join ' and '). It sends as the person who signs in, never by itself"
+    Show-Step $found.Enterprise 'Turn it on for this organization'
+    Write-Host ''
+    if($found.AppId -and $found.Enterprise){
+        Write-Host "The app is ready. Client ID $($found.AppId)"
+        $result=[guid]$found.AppId
+        return
+    }
+    if(!$writes){Write-Host 'Preview only. Run again with -Apply to make these changes.';return}
+    if(!(Confirm-Domain $directory.Domain 'create it')){throw 'Confirmation failed. No changes made.'}
+    $latest=Find-MailApp (Read-Directory)
+    if(($latest|ConvertTo-Json -Compress) -ne ($found|ConvertTo-Json -Compress)){throw 'The tenant changed. Run the script again. No changes made.'}
+    $started=$true
+    if(!$found.AppId){
+        $created=New-Resource 'applications' @{displayName=$Name;signInAudience='AzureADMyOrg';publicClient=@{redirectUris=@($redirect)}
+            requiredResourceAccess=@(@{resourceAppId=$graphId;resourceAccess=@($directory.Scopes|ForEach-Object {@{id=$_;type='Scope'}})})}
+        if(!$created.appId){throw 'Check the app registration in Entra.'}
+        $found.AppId=([guid]$created.appId).ToString()
+        Write-Host "Created the app. Client ID $($found.AppId)"
+    }
+    if(!$found.Enterprise){
+        # A new app takes a moment to reach every part of Entra. A refused request created nothing.
+        foreach($pause in 2,4,8,16,0){
+            try {New-Resource 'servicePrincipals' @{appId=$found.AppId} | Out-Null;break}
+            catch {
+                $detail="$($_.ErrorDetails.Message) $($_.Exception.Message)"
+                if(!$pause -or $detail -notmatch 'does not reference a valid application object|Request_ResourceNotFound|does not exist or one of its queried'){throw}
+                Start-Sleep -Seconds $pause
+            }
+        }
+        Write-Host 'Turned it on.'
+    }
+    $result=[guid]$found.AppId
+    Write-Host "Ready. Tenant ID $TenantId, client ID $($found.AppId). The first sign-in asks to approve sending mail. Some organizations let only administrators do that."
+} catch {
+    if($started){Write-Warning 'Something may have been created. Run the script again. It continues where it left off.'}
+    throw
+} finally {
+    if($ResultPipe){Send-SetupResult $result}
+    Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null
+}

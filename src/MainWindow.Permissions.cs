@@ -12,7 +12,7 @@ public partial class MainWindow
 
     void SetupPermissions()
     {
-        foreach(var prompt in new[]{TaskAccess,DesignAccess,AppAccessPrompt,FlowAccess,ModernAccess})
+        foreach(var prompt in new[]{TaskAccess,DesignAccess,AppAccessPrompt,FlowAccess,ModernAccess,ThemeAccess})
         {
             prompt.Grant.Click+=async (_,_)=>await GrantAccess(prompt);
             prompt.Copy.Click+=(_,_)=>CopyAccessRequest(prompt);
@@ -21,7 +21,7 @@ public partial class MainWindow
         // The page or dialog on screen decides the task, however it was opened.
         var visibility=DependencyPropertyDescriptor.FromProperty(VisibilityProperty,typeof(UIElement));
         foreach(var view in new UIElement[]{Home,GuidePage,Workflow,UpdatePage,GroupPage,ReportPage,
-            DesignPanel,FlowOptions,TestOptions,BrandUx,ModernPage,BrandReviewPage,FlowDialog,ModernDialog,AccessDialog,AccessPreview})
+            DesignPanel,FlowOptions,TestOptions,BrandUx,ModernPage,BrandReviewPage,FlowDialog,ThemeDialog,ModernDialog,AccessDialog,AccessPreview})
             visibility.AddValueChanged(view,(_,_)=>UpdateAccess());
         foreach(var picker in new[]{Operation,ReportKind})picker.SelectionChanged+=(_,_)=>UpdateAccess();
         ReportUsername.Checked+=(_,_)=>UpdateAccess();
@@ -64,6 +64,7 @@ public partial class MainWindow
     AccessNeed? DesignNeed()
     {
         if(DesignPanel.Visibility!=Visibility.Visible)return null;
+        if(TestOptions.Visibility==Visibility.Visible)return OnThemePage?PagesThemeNeed:null;
         if(FlowOptions.Visibility==Visibility.Visible)
             return createdFlow!=null?null:new("Create a user flow",["EventListener.Read.All"],["EventListener.ReadWrite.All"]);
         if(ModernPage.Visibility==Visibility.Visible || modernReview && !brandComplete)
@@ -84,6 +85,7 @@ public partial class MainWindow
         ShowAccessNeed(DesignAccess,DesignNeed());
         ShowAccessNeed(AppAccessPrompt,AppNeed());
         ShowAccessNeed(FlowAccess,FlowDialog.Visibility==Visibility.Visible?new("User flow",["EventListener.Read.All"],["EventListener.ReadWrite.All"]):null);
+        ShowAccessNeed(ThemeAccess,ThemeDialog.Visibility==Visibility.Visible?new("Theme",ThemeRead,["EventListener.ReadWrite.All"]):null);
         ShowAccessNeed(ModernAccess,ModernDialog.Visibility==Visibility.Visible && ModernSwitch.Visibility==Visibility.Visible?
             new(SignInDesign.Preview,[],["Organization.ReadWrite.All"]):null);
         MarkTools();
@@ -105,7 +107,9 @@ public partial class MainWindow
         (TemplateGallery,Theme),(FlowGallery,new("",["EventListener.Read.All"],["EventListener.ReadWrite.All"])),
         (OpenMfaReview,new("",["Policy.Read.All"],[])),(OpenMfaSetup,new("",["Policy.Read.All"],["Policy.ReadWrite.ConditionalAccess"])),
         (ManageAccess,new("",["Application.Read.All","GroupMember.Read.All"],["AppRoleAssignment.ReadWrite.All"])),
-        (ChangeFlow,new("",["EventListener.Read.All"],["EventListener.ReadWrite.All"])),(CheckMfa,new("",["Policy.Read.All"],[]))];
+        (ChangeFlow,new("",["EventListener.Read.All"],["EventListener.ReadWrite.All"])),(CheckMfa,new("",["Policy.Read.All"],[])),
+        (ChangeTheme,new("",ThemeRead,["EventListener.ReadWrite.All"])),(AssignTheme,new("",ThemeRead,["EventListener.ReadWrite.All"]))];
+    static string[] ThemeRead=>["OrganizationalBranding.Read.All","EventListener.Read.All"];
     static AccessNeed Theme=>new("",["OrganizationalBranding.Read.All","Application.Read.All"],["OrganizationalBranding.ReadWrite.All"]);
 
     // A tool that isn't fully available keeps working as far as it can, and says what is missing.
@@ -181,14 +185,28 @@ public partial class MainWindow
     {
         string[] read=need==null?[]:graph?.Missing(need.Read)??[],write=need==null?[]:graph?.Missing(need.Write)??[];
         string key=string.Join(' ',read.Union(write));
-        if(need==null || key=="" || hiddenAccess.Contains(key)){prompt.Clear();return;}
+        if(need==null || key=="" || hiddenAccess.Contains(key) || need.Inline && read.Length==0 && !refusedAccess.Contains(key)){prompt.Clear();return;}
         prompt.Show(need,read,write,refusedAccess.Contains(key));
+    }
+
+    // One sign-in for everything a task needs. True when nothing is missing any more, or when that isn't known.
+    async Task<bool> AskAccess(AccessNeed? need)
+    {
+        if(need==null || graph is not {} directory || running!=null)return false;
+        string[] all=[..need.Read,..need.Write];
+        if(directory.Missing(all).Length==0)return true;
+        await RequestAccess(directory,directory.Missing(all),false);
+        return graph==directory && directory.Missing(all).Length==0;
     }
 
     async Task GrantAccess(AccessPrompt prompt)
     {
         if(graph is not {} directory || running!=null || prompt.Missing.Length==0)return;
-        string[] wanted=prompt.Missing;
+        await RequestAccess(directory,prompt.Missing,prompt==TaskAccess);
+    }
+
+    async Task RequestAccess(Graph directory,string[] wanted,bool refresh)
+    {
         string key=string.Join(' ',wanted),outcome="";
         bool design=DesignPanel.IsEnabled;
         DesignPanel.IsEnabled=false;
@@ -211,13 +229,13 @@ public partial class MainWindow
                 return;
             }
             // These pages show what the new permissions unlock.
-            if(prompt==TaskAccess && Home.Visibility==Visibility.Visible && OnWorkbench(currentPage) || prompt==TaskAccess && guide is {Rail:true})await ReadInventory(ct);
+            if(refresh && (Home.Visibility==Visibility.Visible && OnWorkbench(currentPage) || guide is {Rail:true}))await ReadInventory(ct);
         });
         DesignPanel.IsEnabled=design;
         if(guide is {Rail:true})DrawScreen();
         if(outcome!="")Status.Text=outcome;
         if(AccessDialog.Visibility==Visibility.Visible)AccessFeedback.Text=Status.Text;
-        FlowFeedback.Text=ModernFeedback.Text=Status.Text;
+        FlowFeedback.Text=ThemeFeedback.Text=ModernFeedback.Text=Status.Text;
         UpdateAccess();
     }
 

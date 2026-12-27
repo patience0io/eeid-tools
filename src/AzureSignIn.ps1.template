@@ -1,0 +1,54 @@
+#Requires -Version 7.4
+# EEID Tools | Signs in to Azure for the app, with Microsoft's Az.Accounts module.
+# The app starts this without a window. The sign-in stays in this process and ends with it. Nothing is saved.
+param([Parameter(Mandatory)][string]$Pipe)
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = $WarningPreference = $InformationPreference = 'SilentlyContinue'
+$azure = 'https://management.azure.com/'
+$link = [IO.Pipes.NamedPipeClientStream]::new('.',$Pipe,[IO.Pipes.PipeDirection]::InOut,[IO.Pipes.PipeOptions]::CurrentUserOnly)
+$link.Connect(15000)
+$reader = [IO.StreamReader]::new($link)
+$writer = [IO.StreamWriter]::new($link)
+$writer.AutoFlush = $true
+$ready = $false
+
+function Open-Module {
+    if ($script:ready) { return }
+    if (!(Get-Module -ListAvailable Az.Accounts | Where-Object Version -ge ([version]'3.0.0'))) { throw 'module' }
+    Import-Module Az.Accounts -MinimumVersion 3.0.0
+    # Leaves the Azure sign-in of other PowerShell windows alone.
+    $null = Disable-AzContextAutosave -Scope Process
+    # Use the browser, and don't ask for a subscription here. The app does that.
+    foreach ($setting in @{EnableLoginByWam=$false},@{LoginExperienceV2='Off'}) {
+        try { $null = Update-AzConfig @setting -Scope Process } catch { Write-Verbose "$_" }
+    }
+    $script:ready = $true
+}
+function Connect-Azure($tenant) {
+    Open-Module
+    $ask = @{Environment='AzureCloud';Scope='Process';SkipContextPopulation=$true}
+    if ($tenant) { $ask.Tenant = $tenant }
+    $null = Connect-AzAccount @ask
+    $context = Get-AzContext
+    if (!$context.Account.Id -or !$context.Tenant.Id -or $context.Environment.Name -ne 'AzureCloud') { throw 'Azure did not confirm the sign-in.' }
+    @{Account="$($context.Account.Id)";Tenant="$($context.Tenant.Id)"}
+}
+function Read-Token($tenant) {
+    Open-Module
+    try { $token = Get-AzAccessToken -TenantId $tenant -ResourceUrl $azure } catch { throw 'browser' }
+    $text = if ($token.Token -is [securestring]) { ConvertFrom-SecureString $token.Token -AsPlainText } else { $token.Token }
+    @{Token=$text;Expires=([DateTimeOffset]$token.ExpiresOn).ToString('o')}
+}
+
+while ($null -ne ($line = $reader.ReadLine())) {
+    $answer = try {
+        $request = $line | ConvertFrom-Json
+        switch ($request.Ask) {
+            'signin' { Connect-Azure $request.Tenant }
+            'token' { Read-Token $request.Tenant }
+            'install' { Install-PSResource Az.Accounts -Repository PSGallery -Scope CurrentUser -TrustRepository -Quiet; @{} }
+            default { throw 'Unknown request.' }
+        }
+    } catch { @{Error="$($_.Exception.Message)"} }
+    $writer.WriteLine(($answer | ConvertTo-Json -Compress))
+}

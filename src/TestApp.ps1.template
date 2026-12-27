@@ -10,10 +10,12 @@ $tenant=[guid]'__TENANT__'
 $client=[guid]'__CLIENT__'
 $flow=[guid]'__FLOW__'
 $flowName=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__NAME__'))
-$name="EEID Tools - Customer Sign-in Lab - $flowName"
-$redirect='http://localhost'
+$name="__PREFIX__$flowName"
+# Where the app says it runs: publicClient for this computer, web for a page in the browser.
+$kind='__KIND__'
+$redirect='__REDIRECT__'
 $graphId='00000003-0000-0000-c000-000000000000'
-$wanted='openid','profile','offline_access'
+$wanted=@(__WANTED__)
 $base='https://graph.microsoft.com/v1.0'
 $flows='identity/authenticationEventsFlows'
 $links="$flows/$flow/conditions/applications/includeApplications"
@@ -54,6 +56,12 @@ function New-DependentResource($path,$body) {
         }
     }
 }
+# "contoso" is enough for contoso.onmicrosoft.com. The whole domain works too.
+function Confirm-Domain([string]$Domain,[string]$Action) {
+    $short=$Domain -replace '\.(onmicrosoft\.(com|us)|partner\.onmschina\.cn)$',''
+    $where=if($short -ne $Domain){" in $Domain"}
+    return "$(Read-Host "Type $short to $Action$where")".Trim() -in $short,$Domain
+}
 function Read-Directory {
     $context=Get-MgContext
     if($context.AuthType -notin 'Delegated','UserProvidedAccessToken' -or $context.TenantId -ne "$tenant"){throw 'Unexpected tenant or authentication type.'}
@@ -63,7 +71,7 @@ function Read-Directory {
     if($domains.Count -ne 1 -or !$domains[0].name){throw 'Cannot verify the default domain.'}
     $current=Read-Resource "$flows/$flow"
     if($current.id -ne "$flow" -or $current.displayName -cne $flowName -or $current.'@odata.type' -ne '#microsoft.graph.externalUsersSelfServiceSignUpEventsFlow'){
-        throw 'The selected flow changed. Choose Check again in the wizard and save this script again.'
+        throw 'The selected flow changed. Choose Check again in the app and save this script again.'
     }
     $graph=@(Read-List "servicePrincipals?`$filter=appId%20eq%20'$graphId'&`$select=id,oauth2PermissionScopes")
     if($graph.Count -ne 1 -or !$graph[0].id){throw 'Cannot resolve Microsoft Graph.'}
@@ -85,7 +93,7 @@ function Find-TestApp($directory) {
     $app=$apps[0]
     $access=@($app.requiredResourceAccess)
     if(!$app.appId -or $app.appId -eq "$client" -or $app.displayName -cne $name -or $app.signInAudience -ne 'AzureADMyOrg' -or
-        !(Test-Same @($app.publicClient.redirectUris) @($redirect)) -or @($app.web.redirectUris|Where-Object {$_}).Count -or @($app.spa.redirectUris|Where-Object {$_}).Count -or
+        !(Test-Same @($app.$kind.redirectUris) @($redirect)) -or @('publicClient','web','spa'|Where-Object {$_ -ne $kind}|ForEach-Object {$app.$_.redirectUris}|Where-Object {$_}).Count -or
         $access.Count -ne 1 -or $access[0].resourceAppId -ne $graphId -or !(Test-Same @($access[0].resourceAccess.id) $directory.Scopes) -or
         @($access[0].resourceAccess|Where-Object {$_.type -ne 'Scope'}).Count){
         throw 'An app with this name has different settings. Review or delete it in Entra. No existing app will be changed.'
@@ -152,8 +160,8 @@ try {
     Write-Host ''
     Show-Step $found.AppId "Create the app '$name' with $redirect and no secret"
     Show-Step $found.Enterprise 'Turn it on for new customers. Assignment stays off'
-    if($SkipConsent){Write-Host 'Skipped      | Approve openid, profile and offline_access. Grant admin consent in Entra yourself'}
-    else{Show-Step $found.Consented 'Approve openid, profile and offline_access for this app, for everyone in the tenant'}
+    if($SkipConsent){Write-Host "Skipped      | Approve $($wanted -join ', '). Grant admin consent in Entra yourself"}
+    else{Show-Step $found.Consented "Approve $($wanted -join ', ') for this app, for everyone in the tenant"}
     Show-Step $found.Linked 'Link the app to the user flow'
     Write-Host ''
     if($found.AppId -and $found.Enterprise -and $found.Linked -and ($found.Consented -or $SkipConsent)){
@@ -162,8 +170,7 @@ try {
     }
     Write-Warning 'Everyone who can register in this flow can use this app. Use it only for testing.'
     if(!$Apply){Write-Host 'Preview only. Run again with -Apply to make these changes.';return}
-    $answer=Read-Host "To create the test app, type this tenant's default domain exactly as shown [$($directory.Domain)]"
-    if($answer.Trim() -ne $directory.Domain){throw 'Confirmation failed. No changes made.'}
+    if(!(Confirm-Domain $directory.Domain 'create the test app')){throw 'Confirmation failed. No changes made.'}
     $again=Read-Directory
     $latest=Find-TestApp $again
     if($again.Domain -ne $directory.Domain -or ($latest|ConvertTo-Json -Compress) -ne ($found|ConvertTo-Json -Compress)){throw 'The tenant changed. Run the script again. No changes made.'}
@@ -171,7 +178,7 @@ try {
     $started=$true
     if(!$found.AppId){
         $created=New-Resource 'applications' @{
-            displayName=$name;signInAudience='AzureADMyOrg';publicClient=@{redirectUris=@($redirect)}
+            displayName=$name;signInAudience='AzureADMyOrg';$kind=@{redirectUris=@($redirect)}
             requiredResourceAccess=@(@{resourceAppId=$graphId;resourceAccess=@($directory.Scopes|ForEach-Object {@{id=$_;type='Scope'}})})}
         if(!$created.appId){throw 'Check the app registration in Entra.'}
         $found.AppId=([guid]$created.appId).ToString()
@@ -186,7 +193,7 @@ try {
     if(!$SkipConsent -and !$found.Consented){
         $grant=New-DependentResource 'oauth2PermissionGrants' @{clientId=$found.Enterprise;consentType='AllPrincipals';resourceId=$directory.Graph;scope=($wanted -join ' ')}
         if(!$grant.id){throw 'Check admin consent in Entra.'}
-        Write-Host 'Approved sign-in, basic profile and offline access.'
+        Write-Host "Approved $($wanted -join ', ')."
     }
     if(!$found.Linked){Add-FlowLink $found.AppId;Write-Host 'Linked the app to the user flow.'}
     Write-Host ''

@@ -48,7 +48,8 @@
        <TextBlock TextWrapping="Wrap" Foreground="#21465D">Passkeys need a password account and a page to manage them. <Hyperlink Click="OpenPasskeys" Foreground="#126C69">What to know</Hyperlink></TextBlock>
       </Border>
       <DockPanel x:Name="UsernameActions" Visibility="Collapsed" Margin="0,10,0,0">
-       <Button x:Name="CheckAlias" DockPanel.Dock="Right" Content="Check policy · β" Click="ReadUsername" Margin="8,0,0,0"/>
+       <Button x:Name="CheckAlias" DockPanel.Dock="Right" Content="Check" Click="ReadUsername" Margin="8,0,0,0"/>
+       <Button x:Name="TurnOnAlias" DockPanel.Dock="Right" Content="Turn on…" Click="TurnOnUsername" Visibility="Collapsed" Margin="8,0,0,0"/>
        <Button x:Name="SaveAlias" DockPanel.Dock="Right" Content="Save PowerShell…" Style="{DynamicResource Quiet}" Click="ExportUsername"/>
        <TextBlock x:Name="AliasStatus" VerticalAlignment="Center" Margin="0,0,8,0" TextWrapping="Wrap" Foreground="#405970" AutomationProperties.LiveSetting="Polite"/>
       </DockPanel>

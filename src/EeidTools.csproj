@@ -13,6 +13,7 @@
     <EmbeddedResource Include="Automation/*" LogicalName="Automation.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Domain/*" LogicalName="Domain.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Modern/*" LogicalName="Modern.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="Mail/*" LogicalName="Mail.%(Filename)%(Extension)" />
     <EmbeddedResource Include="*.ps1.template" LogicalName="%(Filename)%(Extension)" />
     <EmbeddedResource Include="Snapshot.cs;Restore.cs" LogicalName="%(Filename).cs" />
     <PackageReference Include="Microsoft.Identity.Client" Version="4.93.0" />

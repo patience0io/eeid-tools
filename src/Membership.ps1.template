@@ -31,7 +31,9 @@ function Get-GroupPlan([guid]$groupId,$users) {
     }
     $conditions = if ($config.Rules) { @($config.Rules | Where-Object { [guid]$_.Id -eq $groupId })[0].Conditions } else { $config.Conditions }
     $fields = 'id,displayName'
+    $onlyMfa = @($conditions).Count -gt 0 -and !@($conditions | Where-Object { $_.Attribute -notlike 'mfa*' }).Count
     foreach($condition in $conditions){
+        if($condition.Attribute -like 'mfa*'){continue}
         if($condition.Attribute -notin $fields.Split(',')){ $fields += ',' + $condition.Attribute }
         if(!$condition.App){continue}
         $definitions = @(Read-AllPages "applications(appId='$($condition.App)')/extensionProperties" -ExtensionSchema)
@@ -52,19 +54,23 @@ function Get-GroupPlan([guid]$groupId,$users) {
             if (!$id -or !$seen.Add($id)) { throw 'Missing or duplicate user.' }
             $user = Read-Directory ('users/' + $id + '?$select=' + $fields)
             if ([guid]$user.id -ne $id) { throw 'Unexpected user.' }
+            if (Test-NeedsMfa $user $conditions $config.Any) { Add-MfaFacts @($user) }
             $users[$record.Record]=$user
             $rows.Add((Get-ActionRow $user $record.Record $members $conditions))
         }
     } else {
-        foreach ($user in Read-AllPages ('users?$select=accountEnabled,userType,identities,' + $fields)) {
+        $relevant = @(foreach ($user in Read-AllPages ('users?$select=accountEnabled,userType,identities,' + $fields)) {
             if (!$seen.Add([guid]$user.id)) { throw 'Repeated user.' }
             # Only customers are added. When removing, everyone already in the group is checked.
             if (!(Test-Eligible $user) -and !($config.Prune -and $members.Contains([guid]$user.id))) { continue }
-            $rows.Add((Get-ActionRow $user 0 $members $conditions))
-        }
+            $user
+        })
+        Add-MfaFacts @($relevant | Where-Object { Test-NeedsMfa $_ $conditions $config.Any })
+        foreach ($user in $relevant) { $rows.Add((Get-ActionRow $user 0 $members $conditions)) }
         if ($config.Prune) {
             if (!$people.IsSubsetOf($seen)) { throw 'Some group members were missing from the user list.' }
-            if (@($rows | Where-Object Action -eq 'Remove').Count -and !@($rows | Where-Object Action -in 'Add','Keep').Count) {
+            # Everyone can have set up MFA, so a rule about nothing else may leave a group empty.
+            if (!$onlyMfa -and @($rows | Where-Object Action -eq 'Remove').Count -and !@($rows | Where-Object Action -in 'Add','Keep').Count) {
                 throw 'Nobody matches the rule. Check the attribute before emptying the group.'
             }
         }
@@ -100,7 +106,7 @@ if($config.Mode -eq 'Reconcile' -and $changes.Count -gt $config.Limit){
 }
 if ($Apply -and $changes.Count) {
     $changes | Format-List GroupName,GroupId,Record,DisplayName,UserId,Action,Detail | Out-Host
-    $confirmed = (Read-Host "Type $($tenant.Domain) to apply") -eq $tenant.Domain
+    $confirmed = Confirm-Domain $tenant.Domain 'apply'
     if ($confirmed -and $removeCount) {
         $confirmed = (Read-Host "Type REMOVE $removeCount to confirm removals") -ceq "REMOVE $removeCount"
     }

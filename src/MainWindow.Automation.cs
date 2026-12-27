@@ -23,6 +23,7 @@ public partial class MainWindow
     {
         Home.Visibility=Visibility.Collapsed;
         AutomationPage.Visibility=Visibility.Visible;
+        DrawJobs();
     }
 
     void OpenSmartFromAutomation(object sender,RoutedEventArgs e)
@@ -47,19 +48,27 @@ public partial class MainWindow
             new("Name","How should the name look?","It is built from the first and last name in each person’s profile.",DrawNameStyle),
             new("Schedule","How often should it run?","New customers stay unknown until the next run.",DrawNameSchedule){Needs=()=>names.Once==null?"Choose an option":null},
             new("Azure","Who will set it up in Azure?","It runs as an Azure Automation job in a workforce tenant with an Azure subscription.",body=>DrawAzure(body,names))
-                {Included=()=>names.Once==false,Needs=()=>AzureNeeds(names)},
+                {Included=()=>names.Once==false,Needs=()=>AzureNeeds(names),Move=()=>AzureMove(names,()=>OpenJob(NameJob(),guide))},
             new("Save","Save the setup folder","",body=>DrawFolder(body,names,"It holds the runbook and your choices, but no passwords, keys or customer names.",[
                     ("START-HERE.md","Set it up, step by step","What the job does and the order of the steps"),(NameHandoff.File,"The runbook","Your choices and this tenant are built in"),
                     ("Deploy.ps1","Creates the job as a draft","Shows what it would do first. Never publishes"),("PERMISSIONS.md","Access for the job","The app, certificate and Graph permissions"),
                     ("TEST-PLAN.md","Checks before going live","Five short tests"),("ROLLBACK.md","Stop or undo","How to find and reverse changes")],
                 "",parent=>SetupFolder.Save(parent,"Display names",BuildNames().Files())))
-                {Included=()=>names.Once==false,Next="Finish",Needs=()=>names.Folder==null?"Save the folder":null},
+                {Included=()=>names.Once==false && names.HandOff!=false,Next="Finish",Needs=()=>names.Folder==null?"Save the folder":null},
             new("List","Save the names and apply them","",DrawNameList){Included=()=>names.Once==true,Next="Finish",Needs=()=>names.SavedList==""?"Save the list":null}
         ]){Need=()=>new("Populate display names",["User.Read.All"],[]),Closed=()=>names=new(),
             TenantChanged=cleared=>{if(!cleared)return;names=new(){Hourly=true};guide!.Current=guide.Included[0];}});
     }
 
-    internal NameHandoff BuildNames()=>new(graph!.Tenant.Id,graph.Tenant.Name,names.LastFirst,names.Partial,names.Hourly,AzureTarget(names,NameHandoff.Book));
+    internal NameHandoff BuildNames()=>new(graph!.Tenant.Id,graph.Tenant.Name,names.LastFirst,names.Partial,names.Hourly);
+
+    AzureJob NameJob()
+    {
+        var hand=BuildNames();
+        // The job names up to 500 people in one run.
+        JobCount[]? expected=names.Found is {} found?[new(hand.Tenant.ToString(),"Display names",Math.Min(500,found.Count(p=>p.Name(names.LastFirst,names.Partial)!=null)))]:null;
+        return new(NameHandoff.Book,AzureJob.NameFor(NameHandoff.Book,hand.Tenant,[]),hand.Tenant,hand.TenantName,"Unknown display names",names.Hourly,hand.Runbook(),["User.Read.All"],expected);
+    }
 
     async Task CheckNames(bool again)
     {

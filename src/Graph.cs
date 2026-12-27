@@ -35,7 +35,7 @@ public sealed partial class Graph(HttpClient http, Func<CancellationToken, Task<
 {
     // When a change was last sent, for the message after an unexpected error.
     internal static DateTimeOffset? LastChange { get; private set; }
-    sealed class Watch() : DelegatingHandler(new HttpClientHandler { AllowAutoRedirect = false })
+    internal sealed class Watch() : DelegatingHandler(new HttpClientHandler { AllowAutoRedirect = false })
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -62,6 +62,8 @@ public sealed partial class Graph(HttpClient http, Func<CancellationToken, Task<
     internal void Learn(IEnumerable<string> scopes)=>
         granted=(granted??new HashSet<string>()).Concat(scopes.Select(s=>s[(s.LastIndexOf('/')+1)..])).ToHashSet(StringComparer.OrdinalIgnoreCase);
     internal string[] Missing(IEnumerable<string> scopes)=>granted is {} known?scopes.Where(s=>!known.Contains(s)).Distinct().ToArray():[];
+    // True only when Entra said so. Unknown is not enough for a request nobody asked for.
+    internal bool Known(params string[] any)=>granted is {} known && any.Any(known.Contains);
     internal async Task Grant(string[] scopes,CancellationToken ct)
     {
         if(Request!=null)Learn(await Request(scopes,ct));

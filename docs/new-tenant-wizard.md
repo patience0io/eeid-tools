@@ -81,7 +81,7 @@ A Help desk connection can't create flows. Switch to a Full administration regis
 
 **Create it with PowerShell** saves a script and runs it. The script needs PowerShell 7.4 or later and the Microsoft.Graph.Authentication module. It shows what it will do, and you type the tenant's default domain to confirm. It then:
 
-1. Creates **EEID Tools - Customer Sign-in Lab - *your flow***, for this tenant only, with `http://localhost` and no secret.
+1. Creates **EEID Tools - User Sign-In (Wizard) - *your flow***, for this tenant only, with `http://localhost` and no secret.
 2. Turns off assignment, so new customers can use it.
 3. Grants admin consent for openid, profile and offline_access, for this app only.
 4. Links it to the flow.

@@ -5,6 +5,20 @@ using System.Windows.Media;
 
 namespace Eeid;
 
+// Microsoft adds the same ending to every tenant's first domain, so only the part before it says which tenant it is.
+internal static class TenantDomain
+{
+    static readonly string[] Endings=[".onmicrosoft.com",".onmicrosoft.us",".partner.onmschina.cn"];
+
+    // A domain of your own has no such ending and stays whole.
+    internal static (string Name,string Ending) Split(string domain)=>
+        Endings.FirstOrDefault(e=>domain.Length>e.Length && domain.EndsWith(e,StringComparison.OrdinalIgnoreCase)) is {} ending?(domain[..^ending.Length],domain[^ending.Length..]):(domain,"");
+
+    // The whole domain is fine too, for example when it is pasted.
+    internal static bool Matches(string typed,string domain)=>
+        typed.Trim() is {Length:>0} text && (text.Equals(domain,StringComparison.OrdinalIgnoreCase) || text.Equals(Split(domain).Name,StringComparison.OrdinalIgnoreCase));
+}
+
 public partial class MainWindow
 {
     bool Confirm(Tenant tenant,string title,string action,string message,string[]? risks=null)
@@ -12,8 +26,12 @@ public partial class MainWindow
         return Confirm(ConfirmationDialog(tenant,title,action,message,risks));
     }
 
+    // Tests answer here instead of in a window.
+    internal Func<Window,bool>? Confirming {get;set;}
+
     bool Confirm(Window dialog)
     {
+        if(Confirming!=null)return Confirming(dialog);
         dialog.Owner=this;
         FitDialog(dialog);
         return dialog.ShowDialog()==true;
@@ -67,13 +85,24 @@ public partial class MainWindow
             panel.Children.Add(new Border{Background=new SolidColorBrush(Color.FromRgb(0xFF,0xF4,0xE0)),CornerRadius=new CornerRadius(8),
                 Padding=new Thickness(14,12,14,12),Margin=new Thickness(0,14,0,0),Child=list});
         }
-        string prompt=$"Type {tenant.Issuer} to confirm";
+        var (unique,ending)=TenantDomain.Split(tenant.Issuer);
+        string prompt=$"Type {unique} to confirm";
         panel.Children.Add(new TextBlock{Text=prompt,Margin=new Thickness(0,16,0,6),FontWeight=FontWeights.SemiBold,TextWrapping=TextWrapping.Wrap});
         var input=new TextBox{Style=(Style)Resources[typeof(TextBox)]};
         AutomationProperties.SetName(input,prompt);
-        panel.Children.Add(input);
+        var domain=new DockPanel();
+        if(ending!="")
+        {
+            AutomationProperties.SetHelpText(input,"The rest of the domain, "+ending+", is already filled in.");
+            var rest=new Border{Background=Frozen("#EEF3F7"),BorderBrush=Frozen("#B6C9D6"),BorderThickness=new Thickness(0,1,1,1),CornerRadius=new CornerRadius(0,6,6,0),Padding=new Thickness(12,0,14,0),
+                Child=new TextBlock{Text=ending,Foreground=Muted,VerticalAlignment=VerticalAlignment.Center}};
+            DockPanel.SetDock(rest,Dock.Right);
+            domain.Children.Add(rest);
+        }
+        domain.Children.Add(input);
+        panel.Children.Add(domain);
 
-        var accept=new Button{Content=action,Style=(Style)Resources[typeof(Button)],IsEnabled=false,Margin=new Thickness(12,0,0,0)};
+        var accept=new Button{Content=action,Style=(Style)Resources[typeof(Button)],IsEnabled=false,IsDefault=true,Margin=new Thickness(12,0,0,0)};
         var cancel=new Button{Content="Cancel",IsCancel=true,Style=(Style)Resources["Quiet"]};
         var needed=new TextBlock{VerticalAlignment=VerticalAlignment.Center,FontSize=13,TextWrapping=TextWrapping.Wrap,
             Foreground=new SolidColorBrush(Color.FromRgb(0x52,0x67,0x7C)),Margin=new Thickness(0,0,12,0)};
@@ -84,24 +113,29 @@ public partial class MainWindow
         {
             List<string> missing=[];
             if(accepted.Any(c=>c.IsChecked!=true))missing.Add("risks");
-            if(!input.Text.Trim().Equals(tenant.Issuer,StringComparison.OrdinalIgnoreCase))missing.Add("tenant domain");
+            if(!TenantDomain.Matches(input.Text,tenant.Issuer))missing.Add("tenant domain");
             accept.IsEnabled=missing.Count==0;
             needed.Text=missing.Count==0 ? "" : "Still needed: "+string.Join(", ",missing);
         }
         foreach(var check in accepted){check.Checked+=(_,_)=>Refresh();check.Unchecked+=(_,_)=>Refresh();}
-        input.TextChanged+=(_,_)=>Refresh();
+        input.TextChanged+=(_,_)=>{
+            // A pasted domain loses the part that is already there.
+            if(ending!="" && input.Text.Trim().Equals(tenant.Issuer,StringComparison.OrdinalIgnoreCase)){input.Text=unique;input.CaretIndex=unique.Length;}
+            Refresh();
+        };
         Refresh();
         dialog.Loaded+=(_,_)=>{if(accepted.Count>0)accepted[0].Focus();else input.Focus();};
         accept.Click+=(_,_)=>dialog.DialogResult=true;
         return dialog;
     }
 
-    internal static (string Message,string[] Risks) ProvisionReview(Result[] rows,string hint,IEnumerable<string>? more=null)
+    internal static (string Message,string[] Risks) ProvisionReview(Result[] rows,string hint,IEnumerable<string>? more=null,bool namesUnknown=false)
     {
         var ready=rows.Where(r=>r.Status=="Ready").ToArray();
         bool passwords=ready.Any(r=>r.Person.AccountType=="Password");
         List<string> risks=[];
         if(passwords)risks.Add("I tested Forgot password for this customer flow. The generated passwords aren’t saved anywhere.");
+        if(namesUnknown && ready.Any(r=>r.Person.Username!=null))risks.Add("I checked in Entra that this tenant allows usernames. The app couldn’t check it.");
         var message=string.Join("\n",ready.GroupBy(r=>r.Person.AccountType).Select(g=>$"{g.Key}   {g.Count():N0}"))+
             $"\n{rows.Length-ready.Length:N0} skipped. Verify provider settings."+(more?.ToArray() is {Length:>0} names?"\nAlso stores "+string.Join(", ",names)+".":"")+(passwords && hint!="" ? "\n\n"+hint : "");
         return (message,risks.ToArray());

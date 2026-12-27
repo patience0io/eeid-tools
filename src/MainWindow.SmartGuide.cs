@@ -12,9 +12,10 @@ internal sealed record SmartSlot(string Name,bool YesNo,string Operator,string V
 // PerGroup templates use the first attribute's value to choose between several groups.
 internal sealed record SmartTemplate(string Icon,string Title,string Detail,bool PerGroup,SmartSlot[] Slots,(string Value,string Group)[] Groups,string Upkeep)
 {
+    internal bool Mfa=>Slots.All(s=>MfaFacts.Label(s.Name)!=null);
     internal static readonly SmartTemplate[] All=
     [
-        new("\uE716","Birthright access","Give customers, vendors and contractors their own group from day one.",true,
+        new("\uE716","Birthright access","Each kind of customer gets their own group.",true,
             [new("CustomerType",false,"Equals","","Says which kind of customer someone is")],[("Customer","Customers"),("Vendor","Vendors"),("Contractor","Contractors")],
             "Set CustomerType when you create accounts, or from the system that knows who your vendors and contractors are."),
         new("\uE73E","Administrative approval","Only people an administrator approved become members.",false,
@@ -29,7 +30,13 @@ internal sealed record SmartTemplate(string Icon,string Title,string Detail,bool
             "Set OrganizationId when you invite or create someone. Never take it from what they type at sign-up."),
         new("\uE734","Feature or beta access","People you chose to try something new.",false,
             [new("BetaApproved",true,"Equals","true","Set to true for people in the trial")],[("","Beta testers")],
-            "Your product team decides who is in. Set BetaApproved to false when the trial ends.")
+            "Your product team decides who is in. Set BetaApproved to false when the trial ends."),
+        new("\uE7BA","No MFA set up","No passkey, authenticator app or phone number yet.",false,[new(MfaFacts.All[0].Key,true,"Equals","false","")],[("","No MFA set up")],
+            "People leave the group by themselves once they set up a method, and come back if they remove it."),
+        new("\uE8D7","Passkey set up","People who registered a passkey.",false,[new(MfaFacts.All[1].Key,true,"Equals","true","")],[("","Passkey users")],
+            "People join by themselves once they register a passkey, and leave if they remove it."),
+        new("\uE8EA","Authenticator app set up","People who get codes from an authenticator app.",false,[new(MfaFacts.All[2].Key,true,"Equals","true","")],[("","Authenticator app users")],
+            "People join by themselves once they set up an app, and leave if they remove it.")
     ];
 }
 
@@ -67,6 +74,10 @@ public partial class MainWindow
         internal GroupDetails[]? Details;
         internal string? Script;
         internal bool Applied;
+        // The people in an existing group who don't match lose their membership.
+        internal bool Accepted;
+        // The job in Azure that is being changed. It keeps its name when the groups change, so no second job appears.
+        internal string? Job;
     }
 
     SmartPlan smart=new();
@@ -83,7 +94,7 @@ public partial class MainWindow
                 {Needs=()=>graph==null?"Connect a tenant to continue":smart.Chosen?null:"Choose a starting point"},
             new("Group","Which group should it fill?","",DrawSmartGroups){Needs=SmartGroupNeeds,Leave=PrepareSmartGroups},
             new("Attributes","Which attributes decide who belongs?","The rule reads these from each person’s profile.",DrawSmartAttributes)
-                {Included=()=>smart.Template!=null,Needs=()=>smart.Lines.Any(l=>FieldOf(l.Field)==null)?"Create or choose each attribute":null},
+                {Included=()=>smart.Template is {Mfa:false},Needs=()=>smart.Lines.Any(l=>FieldOf(l.Field)==null)?"Create or choose each attribute":null},
             new("Conditions","Check the rule","",DrawSmartRule){Needs=SmartRuleNeeds},
             new("Preview","","Nothing has changed yet. Choose a number to see those people.")
                 {Page=GroupPage,Enter=PreviewSmart,Needs=()=>groupPlan==null?"Preview first":null},
@@ -91,28 +102,35 @@ public partial class MainWindow
             new("Safety","How many removals are normal?","A mistake in your data could remove a lot of people at once. The limit stops that.",DrawSmartLimit)
                 {Included=()=>smart.Automatic==true,Needs=()=>SmartLimit()==null?"Enter a whole number from 0 to 10,000":null,Enter=()=>_=LoadSmartOwners()},
             new("Azure","Who will set it up in Azure?","The rule runs as an Azure Automation job in a workforce tenant with an Azure subscription.",body=>DrawAzure(body,smart))
-                {Included=()=>smart.Automatic==true,Needs=()=>AzureNeeds(smart)},
-            new("Save","Save the setup folder","",DrawSmartFolder){Included=()=>smart.Automatic==true,Next="Finish",Needs=()=>smart.Folder==null?"Save the folder":null}
+                {Included=()=>smart.Automatic==true,Needs=()=>AzureNeeds(smart),Move=()=>AzureMove(smart,()=>OpenJob(SmartJob(),guide))},
+            new("Save","Save the setup folder","",DrawSmartFolder){Included=()=>smart.Automatic==true && smart.HandOff!=false,Next="Finish",Needs=()=>smart.Folder==null?"Save the folder":null}
         ]){Need=SmartNeed,Closed=()=>{smart=new();GroupTable.Columns[0].Visibility=Visibility.Visible;ClearGroups();},TenantChanged=cleared=>{if(!cleared)return;smart=new();groupPlan=null;guide!.Current=guide.Included[0];}});
     }
 
     AccessNeed SmartNeed()
     {
         List<string> write=["GroupMember.ReadWrite.All"];
-        if(smart.New==true && !smart.Made)write.Add("Group.ReadWrite.All");
-        if(smart.AttributeForm || smart.Template!=null && guide?.Current.Name=="Attributes" && smart.Lines.Any(l=>FieldOf(l.Field)==null))write.Add("IdentityUserFlow.ReadWrite.All");
+        if(smart.New!=false && !smart.Made)write.Add("Group.ReadWrite.All");
+        if(smart.AttributeForm || smart.Template!=null && (inventory!=null || guide?.Current.Name=="Attributes") && smart.Lines.Any(l=>FieldOf(l.Field)==null))write.Add("IdentityUserFlow.ReadWrite.All");
         if(smart.Fill)write.Add("User.ReadUpdate.All");
-        return new("Smart groups",["User.Read.All","GroupMember.Read.All","Application.Read.All"],[..write]);
+        return new("Smart groups",["User.Read.All","GroupMember.Read.All","Application.Read.All",..SmartMfa?new[]{Graph.MfaScope}:[]],[..write]){Inline=true};
     }
 
     // ---- 1. Start ----
 
     void DrawSmartStart(StackPanel body)
     {
-        var grid=CardGrid(body,2);
-        foreach(var template in SmartTemplate.All)
-            Choice(grid,template.Icon,template.Title,template.Detail,smart.Template==template,()=>{if(smart.Template!=template)UseSmartTemplate(template);});
-        Choice(grid,"\uE710","Start with a blank rule","Use any attribute, such as department or country.",smart.Blank,()=>{if(!smart.Blank)UseSmartTemplate(null);});
+        void Show(Panel cards,bool mfa)
+        {
+            foreach(var template in SmartTemplate.All.Where(t=>t.Mfa==mfa))
+                Choice(cards,template.Icon,template.Title,template.Detail,smart.Template==template,()=>{if(smart.Template!=template)UseSmartTemplate(template);});
+        }
+        Heading(body,"By what their profile says",0);
+        var grid=CardGrid(body,3);
+        Show(grid,false);
+        Choice(grid,"\uE710","Start with a blank rule","Combine any attributes and MFA methods.",smart.Blank,()=>{if(!smart.Blank)UseSmartTemplate(null);});
+        Heading(body,"By their MFA methods");
+        Show(CardGrid(body,3),true);
         if(graph==null)Tip(body,"Connect a tenant to find its groups and attributes and to preview who is affected.");
         Action(Actions(body,10),"Use the rule editor instead (CSV lists and saved rules)",()=>{
             CloseGuide();
@@ -122,9 +140,9 @@ public partial class MainWindow
 
     void UseSmartTemplate(SmartTemplate? template)
     {
-        smart=new(){Template=template,Blank=template==null};
+        smart=new(){Template=template,Blank=template==null,Job=smart.Job};
         smart.Groups=template==null?[new()]:template.Groups.Select(g=>new SmartTarget{Value=g.Value,Name=g.Group}).ToList();
-        smart.Lines=template==null?[new()]:template.Slots.Select(s=>new RuleLine{Field="Custom · "+s.Name,Operator=s.Operator,Value=s.Value}).ToList();
+        smart.Lines=template==null?[new()]:template.Slots.Select(s=>new RuleLine{Field=template.Mfa?s.Name:"Custom · "+s.Name,Operator=s.Operator,Value=s.Value}).ToList();
     }
 
     // ---- 2. Groups ----
@@ -133,9 +151,9 @@ public partial class MainWindow
     {
         bool several=smart.PerGroup;
         var ways=CardGrid(body,2);
-        void Use(bool fresh){if(smart.New==fresh)return;smart.New=fresh;smart.Made=false;foreach(var g in smart.Groups)g.Id=default;groupPlan=null;}
+        void Use(bool fresh){if(smart.New==fresh)return;smart.New=fresh;smart.Made=smart.Accepted=false;foreach(var g in smart.Groups)g.Id=default;groupPlan=null;}
         Choice(ways,"\uE902",several?"Create new groups":"Create a new group",several?"One empty security group for each value.":"Starts as an empty security group.",smart.New==true,()=>Use(true));
-        Choice(ways,"\uE716",several?"Use existing groups":"Use an existing group","People already in it who don’t match will be removed. You review them first.",smart.New==false,()=>Use(false));
+        Choice(ways,"\uE716",several?"Use existing groups":"Use an existing group","For a group you already use. The rule takes over who is in it.",smart.New==false,()=>Use(false));
         if(smart.New==null)return;
         if(several)
         {
@@ -171,6 +189,12 @@ public partial class MainWindow
                 picker.Requested+=FindTargets;
                 picker.TextChanged+=(_,_)=>{
                     Guid.TryParse(picker.Text,out var id);
+                    if(id!=target.Id && target.Id!=default)
+                    {
+                        // Another group needs its own answer.
+                        smart.Accepted=false;
+                        foreach(var risk in body.Children.OfType<CheckBox>())risk.IsChecked=false;
+                    }
                     if(id!=target.Id)groupPlan=null;
                     target.Id=id;
                     target.Name=picker.Entry.Text;
@@ -192,8 +216,13 @@ public partial class MainWindow
         }
         if(several && smart.Groups.Count<20 && !smart.Made)Action(Actions(body,0),"Add another value",()=>{smart.Groups.Add(new());DrawScreen();});
         if(smart.Made)Tip(body,"Created in your tenant. They stay empty until you run the rule.");
-        else if(smart.New==true)Tip(body,"Continue creates "+(smart.Groups.Count==1?"the empty group":$"{smart.Groups.Count} empty groups")+" after you confirm. An empty group gives nobody access.");
-        else Tip(body,"Choose cloud security groups with assigned members. Groups used for roles, email or synced from on-premises are refused.");
+        else if(smart.New==true)Tip(body,"Continue creates "+(smart.Groups.Count==1?"the empty group":$"{smart.Groups.Count} empty groups")+" after you confirm. An empty group gives nobody access."+(graph?.Missing(SmartNeed().Write).Length>0?" If Microsoft asks, allow the access for the whole setup.":""));
+        else
+        {
+            Words(body,"Choose cloud security groups with assigned members. Groups used for roles, email or synced from on-premises are refused.");
+            string them=smart.Groups.Count==1?"this group":"these groups";
+            Option(body,"\uE7BA",$"I understand the rule decides who is in {them}",$"People in {them} who don’t match are removed, and lose the access it gives them. You see who first.",smart.Accepted,on=>smart.Accepted=on);
+        }
     }
 
     string? SmartGroupNeeds()
@@ -204,7 +233,8 @@ public partial class MainWindow
         if(smart.New==true)
             return smart.Groups.Any(g=>g.Name=="")?"Enter a name":smart.Groups.DistinctBy(g=>g.Name,StringComparer.OrdinalIgnoreCase).Count()!=smart.Groups.Count?"Use a different name for each group":null;
         if(smart.Groups.Any(g=>g.Id==default))return smart.Groups.Count==1?"Choose a group":"Choose each group";
-        return smart.Groups.DistinctBy(g=>g.Id).Count()!=smart.Groups.Count?"Choose a different group for each value":null;
+        if(smart.Groups.DistinctBy(g=>g.Id).Count()!=smart.Groups.Count)return "Choose a different group for each value";
+        return smart.Accepted?null:"Confirm the risk to continue";
     }
 
     internal static string AliasFor(string name)
@@ -221,6 +251,8 @@ public partial class MainWindow
         bool ready=false;
         if(plan.New==true && plan.Groups.Any(g=>g.Id==default))
         {
+            // Everything the setup needs, in one sign-in.
+            if(!await AskAccess(SmartNeed()) || smart!=plan || graph!=directory)return false;
             var missing=plan.Groups.Where(g=>g.Id==default).ToArray();
             var request=new GroupRequest(Goal.CreateGroup,Definitions:missing.Select(g=>new GroupSpec(g.Name,AliasFor(g.Name))).ToArray());
             GroupPlan? create=null;
@@ -275,7 +307,9 @@ public partial class MainWindow
 
     // ---- 3. Attributes ----
 
-    UpdateField? FieldOf(string key)=>customFields.GetValueOrDefault(key)??(UpdateField.Standard.ContainsKey(key)?new UpdateField(-1,key):null);
+    UpdateField? FieldOf(string key)=>customFields.GetValueOrDefault(key)??(UpdateField.Standard.ContainsKey(key)?new UpdateField(-1,key):MfaFacts.Field(key));
+    bool SmartMfa=>smart.Lines.Any(l=>MfaFacts.Field(l.Field)!=null);
+    bool OnlySmartMfa=>smart.Lines.All(l=>MfaFacts.Field(l.Field)!=null);
 
     // User flows where customers can type this value themselves.
     string[] SignUpFlows(string attribute)=>inventory?.In(Graph.Flows).Where(flow=>(flow.Fields.GetValueOrDefault("Sign-up inputs")??"").Split('\n')
@@ -284,6 +318,7 @@ public partial class MainWindow
 
     void WarnAboutSignUp(StackPanel body)
     {
+        if(OnlySmartMfa)return;
         foreach(var field in smart.Lines.Select(l=>FieldOf(l.Field)).OfType<UpdateField>().DistinctBy(f=>f.Name))
             if(SignUpFlows(field.Name) is {Length:>0} flows)
                 Tip(body,$"Customers can fill in {(field.Extension?field.Name[43..]:Friendly(field.Name))} themselves when they sign up with {string.Join(", ",flows)}. They could give themselves access. Hide it in the user flow, or use another attribute.",warn:true);
@@ -359,31 +394,35 @@ public partial class MainWindow
             join.Margin=new Thickness(0,0,0,12);
             body.Children.Add(join);
         }
-        var fields=UpdateField.Standard.Keys.Concat(customFields.Keys).ToArray();
+        var fields=MfaFacts.All.Select(f=>f.Key).Concat(UpdateField.Standard.Keys).Concat(customFields.Keys).ToArray();
         for(int i=0;i<smart.Lines.Count;i++)
         {
             var line=smart.Lines[i];
             bool fixedValue=smart.PerGroup && i==0;
             string type=FieldOf(line.Field)?.Type??"String";
+            bool mfa=MfaFacts.Field(line.Field)!=null;
             var row=new Grid{Margin=new Thickness(0,0,0,10)};
             foreach(var width in new[]{new GridLength(1.4,GridUnitType.Star),new GridLength(170),new GridLength(1.2,GridUnitType.Star),new GridLength(96)})row.ColumnDefinitions.Add(new(){Width=width});
             void Add(FrameworkElement item,int column){item.Margin=new Thickness(0,0,column<3?10:0,0);Grid.SetColumn(item,column);row.Children.Add(item);}
             var pick=Pick("Attribute "+(i+1),fields,line.Field,key=>{
+                bool before=SmartMfa;
                 line.Field=key;
+                if(MfaFacts.Field(key)!=null)line.Operator="Equals";
                 var now=FieldOf(key)?.Type;
                 if(now!="String" && line.Operator is "Today or later" or "Before today")line.Operator="Equals";
                 line.Value=now=="Boolean"?"true":"";
                 Changed();
+                if(before!=SmartMfa)UpdateAccess();
             });
             pick.IsEnabled=smart.Template==null || i>=smart.Template.Slots.Length;
             Add(pick,0);
             var options=Comparisons.Where(c=>type=="String" || c.Operator is "Equals" or "Not equal" or "Present").Select(c=>c.Text);
             var compare=Pick("Comparison "+(i+1),options,Spoken(line.Operator),text=>{line.Operator=Comparisons.Single(c=>c.Text==text).Operator;Changed();});
-            compare.IsEnabled=!fixedValue;
+            compare.IsEnabled=!fixedValue && !mfa;
             Add(compare,1);
             if(fixedValue)Add(new TextBlock{Text=string.Join(", ",smart.Groups.Select(g=>g.Value)),Foreground=Muted,VerticalAlignment=VerticalAlignment.Center},2);
             else if(SmartCondition.TakesValue(line.Operator))
-                Add(type=="Boolean"?Pick("Value "+(i+1),["true","false"],line.Value,text=>{line.Value=text;Changed();}):Input("Value "+(i+1),line.Value,text=>{line.Value=text;Changed();}),2);
+                Add(mfa?Pick("Value "+(i+1),["set up","not set up"],line.Value=="true"?"set up":"not set up",text=>{line.Value=text=="set up"?"true":"false";Changed();}):type=="Boolean"?Pick("Value "+(i+1),["true","false"],line.Value,text=>{line.Value=text;Changed();}):Input("Value "+(i+1),line.Value,text=>{line.Value=text;Changed();}),2);
             if(smart.Lines.Count>1 && (smart.Template==null || i>=smart.Template.Slots.Length))
             {
                 var remove=new Button{Content="Remove",Style=(Style)Resources["Quiet"],Padding=new Thickness(10,7,10,7)};
@@ -395,14 +434,20 @@ public partial class MainWindow
         }
         var actions=Actions(body,0);
         if(smart.Lines.Count<8)Action(actions,"Add a condition",()=>{smart.Lines.Add(new());Changed();DrawScreen();});
-        Action(actions,smart.AttributeForm?"Cancel new attribute":"Create an attribute…",()=>{smart.AttributeForm=!smart.AttributeForm;DrawScreen();UpdateAccess();});
+        if(!OnlySmartMfa || smart.AttributeForm)Action(actions,smart.AttributeForm?"Cancel new attribute":"Create an attribute…",()=>{smart.AttributeForm=!smart.AttributeForm;DrawScreen();UpdateAccess();});
         if(smart.AttributeForm)
         {
             Row(body,"New attribute","Letters and numbers. Can’t be renamed later",Input("New attribute name",smart.AttributeName,text=>smart.AttributeName=text));
             Row(body,"Type","For a date, use text such as 2026-12-31",Pick("New attribute type",["Text","True or false"],smart.AttributeYesNo?"True or false":"Text",text=>smart.AttributeYesNo=text!="Text"));
             Action(Actions(body,0),"Create",()=>_=CreateSmartAttribute(smart.AttributeName,"Used by a smart group",smart.AttributeYesNo));
         }
-        Words(body,"People with a blank attribute are never added. If they are already in the group, they stay and are listed for you.",top:8);
+        if(SmartMfa)
+        {
+            if(smart.Template is {Mfa:true} example)Words(body,example.Upkeep,top:8);
+            if(smart.Lines.Any(l=>l.Field==MfaFacts.All[0].Key))Tip(body,"Email codes don’t count. They work for everyone with an email address, so nobody sets them up. Someone without a method here can still pass MFA with an email code.");
+        }
+        Words(body,OnlySmartMfa?"If someone’s methods can’t be read, nothing changes for them and they are listed for you. With many thousands of people, reading takes a while.":
+            $"People with a blank attribute{(SmartMfa?", or MFA methods that can’t be read,":"")} are never added. If they are already in the group, they stay and are listed for you.",top:8);
         WarnAboutSignUp(body);
         Heading(body,"Try it on one person");
         DrawGiveValue(body);
@@ -412,7 +457,7 @@ public partial class MainWindow
         DockPanel.SetDock(run,Dock.Right);
         test.Children.Add(run);
         test.Children.Add(Input("Sign-in email or object ID",smart.TestKey,text=>smart.TestKey=text,"Sign-in email or object ID"));
-        Row(body,"Sign-in email or object ID",smart.Fill?"The existing user to change":"Reads one profile. Changes nothing",test);
+        Row(body,"Sign-in email or object ID",smart.Fill?"The existing user to change":SmartMfa?"Reads one profile and its MFA methods. Changes nothing":"Reads one profile. Changes nothing",test);
         DrawValueForm(body);
         if(smart.TestNote!="")Tip(body,smart.TestNote,warn:true);
         if(smart.Test is {} person)DrawPersonCheck(body,person);
@@ -424,12 +469,13 @@ public partial class MainWindow
     {
         var joins=person.Groups.Where(g=>g.Match==true).Select(g=>smart.Groups.Single(t=>t.Id==g.Group).Name).ToArray();
         string result=!person.Customer?"Not added. This account is disabled or isn’t a customer.":joins.Length>0?"Belongs in "+string.Join(", ",joins)+".":
-            person.Groups.Any(g=>g.Match==null)?"Can’t be decided because a value is blank or isn’t a valid date. Not added.":"Doesn’t match.";
+            person.Groups.Any(g=>g.Match==null)?"Can’t be decided because a value is blank, isn’t a valid date or couldn’t be read. Not added.":"Doesn’t match.";
         Heading(body,person.Name,10);
         Words(body,result,muted:false);
         if(person.GroupValue!=null)Row(body,Friendly(smart.Lines[0].Field),"Decides the group",new TextBlock{Text=person.GroupValue==""?"Blank":person.GroupValue},joins.Length>0);
         foreach(var (condition,value,ok) in person.Parts)
-            Row(body,(condition.Field.Extension?condition.Field.Name[43..]:Friendly(condition.Field.Name))+" "+Spoken(condition.Operator)+" "+condition.Value,"",new TextBlock{Text=value==""?"Blank":value},ok==true);
+            if(condition.Mfa)Row(body,Friendly(condition.Field.Name),"The rule asks for “"+(condition.Value=="true"?"set up":"not set up")+"”",new TextBlock{Text=value==""?"Couldn’t be read":value.Equals("true",StringComparison.OrdinalIgnoreCase)?"Set up":"Not set up"},ok==true);
+            else Row(body,(condition.Field.Extension?condition.Field.Name[43..]:Friendly(condition.Field.Name))+" "+Spoken(condition.Operator)+" "+condition.Value,"",new TextBlock{Text=value==""?"Blank":value},ok==true);
     }
 
     string? SmartRuleNeeds()
@@ -504,7 +550,7 @@ public partial class MainWindow
         if(groupPlan is not {} plan){GroupBlank.Visibility=Visibility.Visible;GroupBlankText.Text="The preview didn’t finish";GuideHosted.Text=Status.Text;return;}
         (string Name,string Label,GroupRow[] Rows)[] sets=[
             ("Add","will be added",plan.Rows.Where(r=>r.Action=="Add").ToArray()),("Remove","will be removed",plan.Rows.Where(r=>r.Action=="Remove").ToArray()),
-            ("Keep","stay in the group",plan.Rows.Where(r=>r.Action=="Keep").ToArray()),("Undecided","kept, value is blank",plan.Rows.Where(r=>r.Action=="Unknown" && r.Member).ToArray())];
+            ("Keep","stay in the group",plan.Rows.Where(r=>r.Action=="Keep").ToArray()),("Undecided",OnlySmartMfa?"kept, couldn’t be read":SmartMfa?"kept, not decided":"kept, value is blank",plan.Rows.Where(r=>r.Action=="Unknown" && r.Member).ToArray())];
         if(smart.Filter=="")smart.Filter=(sets.Skip(1).Take(1).Concat(sets).FirstOrDefault(s=>s.Rows.Length>0)).Name??"Add";
         foreach(var set in sets)
         {
@@ -523,7 +569,7 @@ public partial class MainWindow
         int blank=plan.Rows.Count(r=>r.Action=="Unknown" && !r.Member);
         GuideHosted.Text=plan.Emptied is {} empty?$"Nobody matches the rule for {empty.TargetName}, so it would be emptied. That is blocked. Go back and check the attribute.":
             smart.Filter=="Remove" && shown.Length>0?"These people no longer match and will lose this group. That includes people who were added by hand.":
-            "Nothing has changed yet. Choose a number to see those people."+(blank>0?$" {blank:N0} other people have a blank attribute and won’t be added.":"");
+            "Nothing has changed yet. Choose a number to see those people."+(blank>0?$" {blank:N0} other people {(SmartMfa?"couldn’t be decided":"have a blank attribute")} and won’t be added.":"");
     }
 
     // ---- 6. Run ----
@@ -626,7 +672,17 @@ public partial class MainWindow
         request.Validate();
         var saved=SavedRule.From(graph!.Tenant.Id,request) with{Remove=true,RemoveLimit=SmartLimit()??throw new InvalidDataException("Check the removal limit."),
             Groups=smart.Groups.Select(g=>new SavedGroup(g.Id,g.Name,smart.PerGroup?g.Value:null)).ToArray()};
-        return new(saved,graph.Tenant.Name,smart.Groups.Count==1?smart.Groups[0].Name:smart.Template!.Title,smart.Hourly,AzureTarget(smart,SmartHandoff.Book));
+        return new(saved,graph.Tenant.Name,smart.Groups.Count==1?smart.Groups[0].Name:smart.Template!.Title,smart.Hourly);
+    }
+
+    internal string SmartJobName=>smart.Job??AzureJob.NameFor(SmartHandoff.Book,graph!.Tenant.Id,smart.Groups.Select(g=>g.Id));
+
+    internal AzureJob SmartJob()
+    {
+        var hand=BuildHandoff();
+        // What the last preview found, for the comparison after the test.
+        JobCount[]? expected=groupPlan is {} plan?[..hand.Rule.Groups!.Select(g=>new JobCount(g.Id.ToString(),g.Name,smart.Applied?0:plan.Rows.Count(r=>r.TargetId==g.Id && r.Action=="Add"),Pending(g.Id)))]:null;
+        return new(SmartHandoff.Book,SmartJobName,hand.Rule.Tenant,hand.TenantName,hand.Title,hand.Hourly,SmartHandoff.Runbook(hand.Rule),hand.Reads,expected);
     }
 
     void DrawSmartFolder(StackPanel body)=>DrawFolder(body,smart,"It holds the runbook, your rule, and your group names and IDs, but no passwords or keys.",[

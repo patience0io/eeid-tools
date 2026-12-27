@@ -12,7 +12,7 @@ $client=[guid]'__CLIENT__'
 $flow=[guid]'__FLOW__'
 $expectedName=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('__NAME__'))
 $dedicated=__DEDICATED__
-$teamName="EEID Testers - OIDC - $expectedName"
+$teamName="EEID Testers - User Sign-In - $expectedName"
 $alias="eeid-test-oidc-$($flow.ToString('N'))"
 $resume=$PSBoundParameters.ContainsKey('ResumeClientId')
 if($resume -and (!$ResumeClientId -or $ResumeClientId -eq $client)){throw 'Resume requires a separate OIDC test application client ID.'}
@@ -22,7 +22,7 @@ $redirect='__REDIRECT__'
 $wanted=@('openid','profile','email')
 $base='https://graph.microsoft.com/v1.0'
 $graphId='00000003-0000-0000-c000-000000000000'
-$name="EEID Tools - User Flow Validation - $expectedName"
+$name="EEID Tools - User Sign-In (OIDC) - $expectedName"
 if($name.Length -gt 256 -or $expectedName -match '[\p{Cc}\p{Cf}]' -or !$expectedName.Trim()){throw 'Invalid flow name.'}
 try {
     Import-Module Microsoft.Graph.Authentication -ErrorAction Stop
@@ -81,10 +81,15 @@ function Assert-NewTeam {
         if(@(Read-List $query).Count){throw 'Tester group name or alias already exists. Check partial resources and app access. No existing group will be reused.'}
     }
 }
+# "contoso" is enough for contoso.onmicrosoft.com. The whole domain works too.
+function Confirm-Domain([string]$Domain,[string]$Action) {
+    $short=$Domain -replace '\.(onmicrosoft\.(com|us)|partner\.onmschina\.cn)$',''
+    $where=if($short -ne $Domain){" in $Domain"}
+    return "$(Read-Host "Type $short to $Action$where")".Trim() -in $short,$Domain
+}
 function Confirm-Tenant($directory,$action){
     Write-Host "Confirm tenant | $($directory.TenantName) | $tenant"
-    $answer=Read-Host "To $action, type this tenant's default domain exactly as shown [$($directory.Domain)]"
-    if($answer.Trim() -ne $directory.Domain){throw 'Confirmation failed. No changes made.'}
+    if(!(Confirm-Domain $directory.Domain $action)){throw 'Confirmation failed. No changes made.'}
 }
 # The profile holds IDs and addresses only. SSO Test App imports it, so nobody has to type them.
 function Save-Profile($directory,$appId){

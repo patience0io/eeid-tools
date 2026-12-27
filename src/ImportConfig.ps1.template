@@ -40,7 +40,7 @@ if ($BackupPath) {
 if ($Apply -and $changes.Count) {
     $plan | Format-List Area,Setting,Before,After,Action | Out-Host
     Write-Host "Destination | $($tenant.Name) | $TenantId | $($changes.Count) changes. New flows have no apps yet."
-    $confirmed = (Read-Host "Type $($tenant.Domain) to import") -eq $tenant.Domain
+    $confirmed = Confirm-Domain $tenant.Domain 'import'
     if ($confirmed -and $changes.Area -contains 'authentication') {
         $confirmed = (Read-Host 'Type EMAIL POLICY to confirm tenant-wide email policy changes') -ceq 'EMAIL POLICY'
     }

@@ -17,7 +17,7 @@ if ($Apply -and $pending.Count) {
         Write-Host "$($entry.Action) | $($entry.DisplayName) | $($entry.Alias)"
         if ($entry.Action -eq 'Create') { $entry.Status='Not run' }
     }
-    if ((Read-Host "Type $($tenant.Domain) to create $($pending.Count) security groups") -eq $tenant.Domain) {
+    if (Confirm-Domain $tenant.Domain "create $($pending.Count) security groups") {
         $fresh = Get-VerifiedTenant
         if ($fresh.Domain -ne $tenant.Domain -or $fresh.Name -ne $tenant.Name) { throw 'Target changed.' }
         foreach ($entry in $results) {

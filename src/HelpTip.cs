@@ -20,13 +20,18 @@ public sealed class HelpTip:ToggleButton
         set
         {
             topic=value;
-            var note=Describe(value);
-            IsChecked=false;
-            Tag=note;
-            if(ToolTip is System.Windows.Controls.ToolTip preview)preview.Content=note;
-            AutomationProperties.SetName(this,"Help · "+note.Title);
-            AutomationProperties.SetHelpText(this,note.Detail+" "+note.Tip);
+            Show(Describe(value));
         }
+    }
+
+    // A note that is made on the page itself.
+    internal void Show(HelpNote note)
+    {
+        IsChecked=false;
+        Tag=note;
+        if(ToolTip is System.Windows.Controls.ToolTip preview)preview.Content=note;
+        AutomationProperties.SetName(this,"Help · "+note.Title);
+        AutomationProperties.SetHelpText(this,note.Detail+" "+note.Tip);
     }
 
     public HelpTip()

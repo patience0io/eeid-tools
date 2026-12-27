@@ -256,7 +256,7 @@ function Assert-Flow {
 function Show-Rows { $records | Select-Object Record,Status,State,UserId,NewId,InPlace,@{n='Groups';e={$_.Groups -join ','}},@{n='Apps';e={$_.Apps -join ', '}},@{n='Attributes';e={$_.Attributes -join ','}} }
 function Test-Picked($row) { !$picked.Count -or $row.Record -in $picked }
 function Confirm-Change([string]$Phrase) {
-    if ((Read-Host "Type $($tenant.Domain) to continue") -ne $tenant.Domain -or (Read-Host "Type $Phrase") -cne $Phrase) { throw 'Not confirmed.' }
+    if (!(Confirm-Domain $tenant.Domain 'continue') -or (Read-Host "Type $Phrase") -cne $Phrase) { throw 'Not confirmed.' }
     $fresh=Get-VerifiedTenant
     if ($fresh.Name -ne $tenant.Name -or $fresh.Domain -ne $tenant.Domain) { throw 'Changed tenant.' }
 }

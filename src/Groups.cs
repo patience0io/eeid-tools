@@ -30,9 +30,15 @@ public record SmartCondition(UpdateField Field,string Operator,string Value)
     internal static Func<DateOnly> Today=()=>DateOnly.FromDateTime(DateTime.UtcNow);
     internal static bool TakesValue(string comparison)=>comparison is "Equals" or "Not equal";
     bool ComparesDate=>Operator is "Today or later" or "Before today";
+    internal bool Mfa=>MfaFacts.Is(Field.Name);
 
     public void Validate()
     {
+        if(Field!=null && !string.IsNullOrEmpty(Field.Name) && Mfa)
+        {
+            if(Field.Type!="Boolean" || Operator!="Equals" || Field.Parse(Value??"") is not bool)throw new InvalidDataException("Choose if the MFA method is set up or not.");
+            return;
+        }
         if(Field==null || string.IsNullOrEmpty(Field.Name) || !Field.Supported || !Operators.Contains(Operator) || ComparesDate && Field.Type!="String" ||
             (TakesValue(Operator) && (string.IsNullOrWhiteSpace(Value) || Field.Parse(Value)==null)))
             throw new InvalidDataException("Check the attribute, comparison and value type for each condition.");
@@ -72,20 +78,29 @@ public record GroupRequest(Goal Mode, Guid GroupId = default, GroupSpec[]? Defin
     public SmartCondition[] Conditions=>Attribute==null?[]:[new(Attribute,Operator,Expected),..More??[]];
     public bool? Matches(JsonElement user)
     {
+        // Someone who fails on their profile is outside, whatever their MFA. It isn't even read for them.
+        if(!Any && UsesMfa && !OnlyMfa && Profile.Matches(user) is var first and not true)return first;
         var answers=Conditions.Select(c=>c.Test(user)).ToArray();
         if(Any && answers.Contains(true))return true;
         if(answers.Contains(null))return null;
         return answers.All(a=>a==true);
     }
+    internal bool UsesMfa=>Conditions.Any(c=>c.Mfa);
+    // Everyone can have set up MFA, so a rule about nothing else may leave a group empty.
+    internal bool OnlyMfa=>UsesMfa && Conditions.All(c=>c.Mfa);
+    GroupRequest Profile=>Conditions.Where(c=>!c.Mfa).ToArray() is var rest?this with{Attribute=rest[0].Field,Operator=rest[0].Operator,Expected=rest[0].Value,More=rest[1..],Values=null}:this;
+    // MFA is read one person at a time, so only when it decides something.
+    internal bool NeedsMfa(JsonElement user)=>UsesMfa && (OnlyMfa || Profile.Matches(user)==true!=Any);
     public Guid[] Targets => Values!=null ? Values.Select(v=>v.Group).ToArray() : [GroupId,..AdditionalGroups ?? []];
     // The rule for one group.
     public GroupRequest For(Guid target)=>Values==null ? this with {GroupId=target} : this with {GroupId=target,Expected=Values.Single(v=>v.Group==target).Value,Values=null};
     internal string Why(JsonElement user,bool member)
     {
+        string Show(SmartCondition c)=>c.Mfa?MfaFacts.Say(c.Field.Name,c.Current(user)):Plain(c);
         string Name(SmartCondition c)=>c.Field.Extension?c.Field.Name[43..]:c.Field.Name;
-        string Show(SmartCondition c)=>c.Current(user) is {Length:>0} now?Name(c)+" is "+(now.Length>40?now[..40]+"…":now):Name(c)+" is blank";
+        string Plain(SmartCondition c)=>c.Current(user) is {Length:>0} now?Name(c)+" is "+(now.Length>40?now[..40]+"…":now):Name(c)+" is blank";
         bool blank=Matches(user)==null;
-        var failed=Conditions.Where(c=>blank?c.Test(user)==null:c.Test(user)==false).Select(Show).Distinct();
+        var failed=Conditions.Where(c=>blank?c.Test(user)==null && (!c.Mfa || NeedsMfa(user)):c.Test(user)==false).Select(Show).Distinct();
         return string.Join(", ",failed)+(blank?member?" · kept":" · not added":"");
     }
     public bool Removes => Mode == Goal.RemoveMembers || Prune;
@@ -158,7 +173,7 @@ public record GroupPlan(GroupRequest Request, Guid Tenant, string Name, GroupRow
 {
     public bool ExceedsLimit=>Request.Mode==Goal.Reconcile && Rows.Count(r=>r.Changes)>Request.Limit;
     // Removing everyone usually means the attribute is wrong, so it is never treated as a normal change.
-    public GroupRow? Emptied => Request.Mode==Goal.Reconcile && Request.File==null ? Rows.GroupBy(r=>r.TargetId)
+    public GroupRow? Emptied => Request.Mode==Goal.Reconcile && Request.File==null && !Request.OnlyMfa ? Rows.GroupBy(r=>r.TargetId)
         .Where(g=>g.Any(r=>r.Action=="Remove") && !g.Any(r=>r.Action is "Add" or "Keep")).Select(g=>g.First()).FirstOrDefault() : null;
     public bool CanApply => !ExceedsLimit && Emptied==null && Rows.Any(r => r.Changes) && !Rows.Any(r => r.Action == "Unresolved");
     public string Summary => Request.Mode==Goal.Reconcile ? string.Join("   •   ",new[]{"Add","Keep","Remove","Skip","Unknown","Unresolved"}.Select(a=>$"{a} {Rows.Count(r=>r.Action==a)}")) + (ExceedsLimit?"   •   Limit exceeded":"") : Request.Mode == Goal.CreateGroup ?
@@ -197,7 +212,7 @@ public sealed class Groups(Graph graph)
         if (request.Mode == Goal.Reconcile && request.File == null) return await Scan(request,progress,ct);
         var (name,members,_)=await ReadTarget(request.GroupId,ct);
         var fields = new HashSet<string>{"displayName"};
-        foreach(var c in request.Conditions)fields.Add(c.Field.Name);
+        foreach(var c in request.Conditions.Where(c=>!c.Mfa))fields.Add(c.Field.Name);
         await Runner.Waves<GroupRow>(input, _ => true, async row =>
         {
             try
@@ -206,6 +221,8 @@ public sealed class Groups(Graph graph)
                 if (id != null)
                 {
                     var user = await graph.Profile(id.Value,fields,ct);
+                    if (user.GetProperty("id").GetGuid() == id && request.NeedsMfa(user))
+                        user = MfaFacts.Add(user,(await graph.ReadMfa([id.Value],(_,_)=>{},ct))[id.Value]);
                     if (user.GetProperty("id").GetGuid() == id)
                         return (Decide(request,user,row.Record,members),null);
                 }
@@ -242,18 +259,28 @@ public sealed class Groups(Graph graph)
             var (name,members,people)=await ReadTarget(id,ct);
             targets.Add((request.For(id),name,members,people,[]));
         }
-        var fields=request.Conditions.Select(c=>c.Field.Name).Prepend("displayName").Distinct();
+        var fields=request.Conditions.Where(c=>!c.Mfa).Select(c=>c.Field.Name).Prepend("displayName").Distinct();
         var seen=new HashSet<Guid>();
+        List<JsonElement> waiting=[];
+        // Only customers are added. When removing, everyone already in the group is checked.
+        bool Counts(HashSet<Guid> members,JsonElement user)=>IsCustomer(user) || request.Prune && members.Contains(user.GetProperty("id").GetGuid());
+        void Settle(JsonElement user)
+        {
+            foreach(var target in targets.Where(t=>Counts(t.Members,user)))
+                target.Rows.Add(Decide(target.Rule,user,0,target.Members) with{TargetId=target.Rule.GroupId,TargetName=target.Name});
+        }
         await foreach(var user in graph.Pages("users?$select=id,accountEnabled,userType,identities,"+string.Join(",",fields)+"&$top=500",ct))
         {
             var id=user.GetProperty("id").GetGuid();
             if(!seen.Add(id))throw new InvalidDataException("The user list changed while it was read. Preview again.");
-            bool customer=IsCustomer(user);
-            foreach(var target in targets)
-                // Only customers are added. When removing, everyone already in the group is checked.
-                if(customer || request.Prune && target.Members.Contains(id))
-                    target.Rows.Add(Decide(target.Rule,user,0,target.Members) with{TargetId=target.Rule.GroupId,TargetName=target.Name});
+            if(request.UsesMfa && targets.Any(t=>Counts(t.Members,user) && t.Rule.NeedsMfa(user)))waiting.Add(user.Clone());
+            else Settle(user);
             if(seen.Count%500==0)progress(seen.Count,0);
+        }
+        if(waiting.Count>0)
+        {
+            var mfa=await graph.ReadMfa([..waiting.Select(u=>u.GetProperty("id").GetGuid())],progress,ct);
+            foreach(var user in waiting)Settle(MfaFacts.Add(user,mfa[user.GetProperty("id").GetGuid()]));
         }
         ct.ThrowIfCancellationRequested();
         if(request.Prune && targets.Any(t=>!t.People.IsSubsetOf(seen)))
@@ -274,11 +301,12 @@ public sealed class Groups(Graph graph)
         await graph.GroupAccess(request,false,ct);
         var id=await graph.OnePerson(key,ct);
         if(id==null)return null;
-        var fields=request.Conditions.Select(c=>c.Field.Name).Concat(["displayName","accountEnabled","userType","identities"]).Distinct();
+        var fields=request.Conditions.Where(c=>!c.Mfa).Select(c=>c.Field.Name).Concat(["displayName","accountEnabled","userType","identities"]).Distinct();
         JsonElement user;
         try{user=await graph.Profile(id.Value,fields,ct);}
         catch(GraphError e) when(e.Status==404){return null;}
         if(user.GetProperty("id").GetGuid()!=id)return null;
+        if(request.UsesMfa)user=MfaFacts.Add(user,(await graph.ReadMfa([id.Value],(_,_)=>{},ct))[id.Value]);
         var shared=request.Values==null?request.Conditions:request.Conditions.Skip(1);
         return new(user.GetProperty("displayName").GetString()??id.ToString()!,IsCustomer(user),
             request.Targets.Select(t=>(t,request.For(t).Matches(user))).ToArray(),

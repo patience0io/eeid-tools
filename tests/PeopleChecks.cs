@@ -27,12 +27,19 @@ sealed class PeopleChecks : HttpMessageHandler
     public bool? Defaults;
     public int Refuse;
     public bool NoFax;
+    // The tenant setting for usernames. Null refuses to say.
+    public bool? Names;
+    public int NameReads;
     public bool HideGroups;
     public bool LoseAnswers;
     public readonly HashSet<Guid> RoleGroups=[];
     readonly Dictionary<Guid,(string Name,string Alias)> named=new(){[Portal]=("Portal","portal"),[Beta]=("Beta testers","beta-testers"),[Mail]=("Portal","mail")};
     public JsonElement LastBody;
     public object? this[Guid person,string field]{get=>users[person].GetValueOrDefault(field);set=>users[person][field]=value;}
+    // A member list that also says how people sign in.
+    public bool FullMembers;
+    public void Join(Guid group,Guid member)=>groups[group].Add(member);
+    public void Quit(Guid group,Guid member)=>groups[group].Remove(member);
     public bool Member(Guid group,Guid person)=>groups[group].Contains(person);
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
@@ -43,6 +50,13 @@ sealed class PeopleChecks : HttpMessageHandler
         if(request.Method!=HttpMethod.Get)
         {
             Writes.Add(request.Method+" "+path);
+            if(path=="identity/signInIdentifiers/Username" && request.Method==HttpMethod.Patch)
+            {
+                LastPatch=await request.Content!.ReadFromJsonAsync<JsonElement>(ct);
+                if(Refuse==403)return new(HttpStatusCode.Forbidden);
+                Names=LastPatch.GetProperty("isEnabled").GetBoolean();
+                return Json(new{name="Username",isEnabled=Names});
+            }
             if(Refuse>0 && path.StartsWith(Refuse==403?"users/":"groups/"))return new(HttpStatusCode.Forbidden);
             if(request.Method==HttpMethod.Post && parts.Length==1)
             {
@@ -69,6 +83,7 @@ sealed class PeopleChecks : HttpMessageHandler
         }
         Dictionary<string,object?> Show(Guid id)=>new(users[id]){["id"]=id};
         if(path=="organization")return Json(new{value=new[]{new{id=Tenant,tenantType="CIAM",displayName="Contoso External",verifiedDomains=new[]{new{isDefault=true,name="example.org"}}}}});
+        if(path=="identity/signInIdentifiers/Username"){NameReads++;return Names==null?new(HttpStatusCode.Forbidden):Json(new Dictionary<string,object>{["@odata.type"]="#microsoft.graph.exampleIdentifier",["name"]="Username",["isEnabled"]=Names});}
         if(path=="applications")return Json(new{value=new[]{new{id=Guid.NewGuid(),appId="33333333-3333-3333-3333-333333333333",displayName="b2c-extensions-app. Do not modify. Used by AADB2C for storing user data."}}});
         if(path.EndsWith("/extensionProperties"))return Json(new{value=new[]{(Tier,"String"),(Level,"Integer"),(Vip,"Boolean")}.Select(a=>new{name=a.Item1,dataType=a.Item2,targetObjects=new[]{"User"}})});
         if(path=="identity/conditionalAccess/policies")return Policies.Length==0?new(HttpStatusCode.Forbidden):Json(new{value=Policies});
@@ -77,6 +92,7 @@ sealed class PeopleChecks : HttpMessageHandler
         if(path=="identity/identityProviders" || path.StartsWith("identity/authenticationEventsFlows/"))return Json(new{value=new[]{new{id="EmailOtpSignup-OAUTH",displayName="Email code",identityProviderType="EmailOTP"}}});
         if(path=="users")
         {
+            if(query.Contains("id in ("))return Json(new{value=users.Where(u=>query.Contains($"'{u.Key}'")).Select(u=>Show(u.Key))});
             if(query.Contains("$search"))return new(HttpStatusCode.BadRequest);
             bool Match(Dictionary<string,object?> user)=>JsonSerializer.SerializeToElement(user["identities"]).EnumerateArray().Any(i=>
                 query.Contains($"i/issuerAssignedId eq '{i.GetProperty("issuerAssignedId").GetString()}' and i/issuer eq '{i.GetProperty("issuer").GetString()}'")) ||
@@ -85,7 +101,10 @@ sealed class PeopleChecks : HttpMessageHandler
         }
         if(path=="groups")return Json(new{value=named.Where(g=>query.Contains($"displayName eq '{g.Value.Name}'") || query.Contains($"mailNickname eq '{g.Value.Alias}'")).Select(g=>new{id=g.Key})});
         if(parts[0]=="groups" && !groups.ContainsKey(Guid.Parse(parts[1])))return new(HttpStatusCode.NotFound);
-        if(parts[0]=="groups" && parts.Length==3 && parts[2]=="members")return Json(new{value=groups[Guid.Parse(parts[1])].Select(id=>new{id})});
+        if(parts[0]=="groups" && parts.Length==3 && parts[2]=="members")return Json(new{value=groups[Guid.Parse(parts[1])].Select(id=>{
+            var member=FullMembers && users.ContainsKey(id)?Show(id):new Dictionary<string,object?>{["id"]=id};
+            member["@odata.type"]=users.ContainsKey(id)?"#microsoft.graph.user":"#microsoft.graph.group";
+            return member;})});
         if(parts[0]=="groups")return Json(new{id=parts[1],displayName=named[Guid.Parse(parts[1])].Name,securityEnabled=true,mailEnabled=Guid.Parse(parts[1])==Mail,groupTypes=Array.Empty<string>(),onPremisesSyncEnabled=(bool?)null,isAssignableToRole=false});
         var person=Guid.Parse(parts[1]);
         if(!users.ContainsKey(person))return new(HttpStatusCode.NotFound);

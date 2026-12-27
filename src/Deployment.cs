@@ -1,44 +1,13 @@
 using System.IO;
-using System.Text.RegularExpressions;
 
 namespace Eeid;
 
-// Where a runbook runs. The Azure tenant is never the external tenant it changes.
-internal record Deployment(Guid Target,Guid Host,Guid Subscription,string ResourceGroup,string Account,string Region,string Runtime,string Book)
+internal static class Deployment
 {
     internal const string DefaultRuntime="EEID-PowerShell74";
 
-    void Check()
-    {
-        if(Host==Guid.Empty || Target==Guid.Empty || Subscription==Guid.Empty || Host==Target ||
-            !Regex.IsMatch(ResourceGroup,@"\A[A-Za-z0-9_-]{1,90}\z") ||
-            !Regex.IsMatch(Account,@"\A[A-Za-z][A-Za-z0-9-]{4,48}[A-Za-z0-9]\z") ||
-            !Regex.IsMatch(Region,@"\A[a-z0-9]{2,48}\z") ||
-            new[]{Runtime,Book}.Any(n=>!Regex.IsMatch(n,@"\A[A-Za-z][A-Za-z0-9-]{0,62}\z")))
-            throw new InvalidDataException("Check the distinct host and target IDs, subscription and Azure names. Use short letters, digits and hyphens. Enter a region code such as eastus.");
-    }
-
-    // Reads the runbook next to it, so the reviewed file is the one that is uploaded. Without Azure details it asks for them.
-    internal static string ForFolder(Guid target,Deployment? azure,string file,string book)
-    {
-        azure?.Check();
-        var script=ScriptExport.Template("Deploy").ReplaceLineEndings("\n").Replace("__FILE__",file);
-        if(azure==null)
-            script=script.Replace("[switch]$ImportDraft\n)","""
-                [switch]$ImportDraft,
-                    [Parameter(Mandatory)][guid]$HostTenant,
-                    [Parameter(Mandatory)][guid]$Subscription,
-                    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_-]{1,90}$')][string]$ResourceGroup,
-                    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z][A-Za-z0-9-]{4,48}[A-Za-z0-9]$')][string]$Account,
-                    [Parameter(Mandatory)][ValidatePattern('^[a-z0-9]{2,48}$')][string]$Region,
-                    [ValidatePattern('^[A-Za-z][A-Za-z0-9-]{0,62}$')][string]$Runtime='__RUNTIME__',
-                    [ValidatePattern('^[A-Za-z][A-Za-z0-9-]{0,62}$')][string]$Book='__BOOK__'
-                )
-                """.ReplaceLineEndings("\n")).Replace("$hostTenant='__HOST__'\n$subscription='__SUB__'\n$rg='__RG__'\n$account='__ACCOUNT__'\n$region='__REGION__'\n$runtime='__RUNTIME__'\n$book='__BOOK__'\n","$rg=$ResourceGroup\n");
-        else script=script.Replace("__HOST__",azure.Host.ToString()).Replace("__SUB__",azure.Subscription.ToString()).Replace("__RG__",azure.ResourceGroup)
-            .Replace("__ACCOUNT__",azure.Account).Replace("__REGION__",azure.Region);
-        return script.Replace("__RUNTIME__",azure?.Runtime??DefaultRuntime).Replace("__BOOK__",azure?.Book??book).Replace("__TARGET__",target.ToString());
-    }
+    // Reads the runbook next to it, so the reviewed file is the one that is uploaded. It asks where to put it.
+    internal static string ForFolder(Guid target,string file,string book)=>ScriptExport.Template("Deploy").Replace("__FILE__",file).Replace("__RUNTIME__",DefaultRuntime).Replace("__BOOK__",book).Replace("__TARGET__",target.ToString());
 }
 
 // A folder another team can use without this app. It never holds a password or key.
@@ -57,12 +26,12 @@ internal static class SetupFolder
         .Replace("$ErrorActionPreference = 'Stop'",$"if($TenantId -ne [guid]'{tenant}'){{throw 'Unexpected external tenant.'}}\n$ErrorActionPreference = 'Stop'");
 
     // Shared by every START-HERE.md.
-    internal static string Steps(Deployment? azure,string runbook,string often,Guid tenant,string alert)=>$"""
+    internal static string Steps(string runbook,string often,Guid tenant,string alert)=>$"""
         1. Create the app and certificate in `PERMISSIONS.md`.
         2. In PowerShell 7.4 or later, open this folder and check the Azure target. This makes no changes:
 
            ```powershell
-           {(azure==null?"./Deploy.ps1 -HostTenant <Azure tenant ID> -Subscription <subscription ID> -ResourceGroup <name> -Account <name> -Region eastus":"./Deploy.ps1")}
+           ./Deploy.ps1 -HostTenant <Azure tenant ID> -Subscription <subscription ID> -ResourceGroup <name> -Account <name> -Region eastus
            ```
 
         3. Run the same command with `-Prepare` to create the Automation account if it doesn't exist. Costs may apply.

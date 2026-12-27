@@ -3,12 +3,12 @@ namespace Eeid;
 // The questions the filter pane asks about apps. Within one question any pick counts. Across questions all must match.
 internal static class AppFilters
 {
-    internal const string Status="Status",Type="Sign-in type",Flow="User flow",Mfa="MFA",Assigned="Assignment required",Keys="Certificates and secrets",Api="API permissions",Owner="Owner";
-    internal const string NoFlow="No user flow",Expired="Expired",Expiring="Expires within 30 days",Microsoft="Microsoft";
-    internal static readonly string[] Names=[Status,Type,Flow,Mfa,Assigned,Keys,Api,Owner];
+    internal const string Status="Status",Type="Sign-in type",Flow="User flow",Theme="Theme",Mfa="MFA",Assigned="Assignment required",Keys="Certificates and secrets",Api="API permissions",Owner="Owner";
+    internal const string NoFlow="No user flow",NoTheme="No theme of its own",Expired="Expired",Expiring="Expires within 30 days",Microsoft="Microsoft";
+    internal static readonly string[] Names=[Status,Type,Flow,Theme,Mfa,Assigned,Keys,Api,Owner];
 
     static readonly Dictionary<string,string[]> Known=new(){
-        [Status]=["Enabled","Disabled"],[Type]=["OIDC","SAML","Other",AppKind.None],[Flow]=[NoFlow],
+        [Status]=["Enabled","Disabled"],[Type]=["OIDC","SAML","Other",AppKind.None],[Flow]=[NoFlow],[Theme]=[NoTheme],
         [Mfa]=["Required","Some sign-ins","Might be required","Report-only","Not guaranteed","Not required"],
         [Assigned]=["Yes","No"],[Keys]=[Expired,Expiring,"OK","None"],[Api]=["Application","Delegated only","None"],
         [Owner]=["This tenant","Another publisher",Microsoft,"EEID Tools"]};
@@ -19,7 +19,7 @@ internal static class AppFilters
     internal static string[] Answers(string name,InventoryItem app,Func<InventoryItem,MfaAnswer?> mfa)
     {
         string? one=name switch{
-            Status=>Switch(app,"Enabled","Enabled","Disabled"),
+            Status=>app.Deactivated?"Deactivated":Switch(app,"Enabled","Enabled","Disabled"),
             Type=>app.ExtensionStore?null:app.Kind is "OIDC" or "SAML" or AppKind.None or AppKind.Unreported?app.Kind:"Other",
             Mfa=>app.SystemApp?null:mfa(app) switch{MfaAnswer.Required=>"Required",MfaAnswer.Partly=>"Some sign-ins",MfaAnswer.Possible=>"Might be required",MfaAnswer.ReportOnly=>"Report-only",
                 MfaAnswer.NotGuaranteed=>"Not guaranteed",MfaAnswer.No=>"Not required",_=>null},
@@ -28,6 +28,7 @@ internal static class AppFilters
             Owner=>MainWindow.OwnerOf(app),
             _=>null};
         if(name==Flow)return app.SystemApp?[]:AppKind.Flows(app.Fields) is {Length:>0} flows?flows:app.Fields.GetValueOrDefault("User flows")=="Unavailable"?[]:[NoFlow];
+        if(name==Theme)return app.SystemApp?[]:app.Fields.GetValueOrDefault("Theme") switch{null or "" or "Unavailable"=>[],"None listed"=>[NoTheme],var own=>own.Split('\n')};
         if(name==Keys)
         {
             var keys=app.Parts.Credentials;

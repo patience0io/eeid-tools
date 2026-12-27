@@ -14,6 +14,12 @@ try {
     Get-Command Connect-MgGraph,Get-MgContext,Invoke-MgGraphRequest,Disconnect-MgGraph -ErrorAction Stop | Out-Null
 } catch {throw 'Install-Module Microsoft.Graph.Authentication -Scope CurrentUser in PowerShell 7.4+ first.'}
 
+# "contoso" is enough for contoso.onmicrosoft.com. The whole domain works too.
+function Confirm-Domain([string]$Domain,[string]$Action) {
+    $short=$Domain -replace '\.(onmicrosoft\.(com|us)|partner\.onmschina\.cn)$',''
+    $where=if($short -ne $Domain){" in $Domain"}
+    return "$(Read-Host "Type $short to $Action$where")".Trim() -in $short,$Domain
+}
 function Test-FlowDestination {
     $context=Get-MgContext
     if($context.AuthType -notin 'Delegated','UserProvidedAccessToken' -or $context.TenantId -ne "$tenant"){throw 'Unexpected tenant or authentication type.'}
@@ -45,7 +51,7 @@ try {
     Write-Host 'New user flow only. No app association, policy change or automation deployment.'
     Write-Host ($flow|ConvertTo-Json -Depth 16)
     if(!$Apply){Write-Host 'Preview only. Rerun with -Apply to create.';return}
-    if((Read-Host "To create this flow, type the selected tenant's default domain exactly as shown [$domain]").Trim() -ne $domain){throw 'Confirmation failed.'}
+    if(!(Confirm-Domain $domain 'create this flow')){throw 'Confirmation failed.'}
     if((Test-FlowDestination) -ne $domain){throw 'Tenant changed.'}
     try {
         $result=Invoke-MgGraphRequest -Method POST -Uri $path -ContentType 'application/json' -Body $payload

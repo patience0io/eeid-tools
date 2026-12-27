@@ -245,10 +245,15 @@ public partial class MainWindow
     {
         var review=ReviewLab();
         if(graph==null || review.FlowIssue!=null || review.Flow is not {} flow)throw new InvalidDataException("Check the sign-in flow first.");
-        return ScriptExport.Template("TestApp").Replace("__TENANT__",graph.Tenant.Id.ToString()).Replace("__CLIENT__",graph.ConnectedClient.ToString())
-            .Replace("__FLOW__",Guid.Parse(flow.Id).ToString())
-            .Replace("__NAME__",Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(flow.Name)));
+        return AppScript(flow,Companion.Lab,"publicClient","http://localhost","openid","profile","offline_access");
     }
+
+    // One script for both small test apps. It finishes an earlier attempt and never changes an app it doesn't recognize.
+    string AppScript(InventoryItem flow,string prefix,string kind,string redirect,params string[] wanted)=>
+        ScriptExport.Template("TestApp").Replace("__TENANT__",graph!.Tenant.Id.ToString()).Replace("__CLIENT__",graph.ConnectedClient.ToString())
+            .Replace("__FLOW__",Guid.Parse(flow.Id).ToString()).Replace("__PREFIX__",prefix).Replace("__KIND__",kind).Replace("__REDIRECT__",redirect)
+            .Replace("__WANTED__",string.Join(",",wanted.Select(w=>$"'{w}'")))
+            .Replace("__NAME__",Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(flow.Name)));
 
     internal string FlowScript()
     {

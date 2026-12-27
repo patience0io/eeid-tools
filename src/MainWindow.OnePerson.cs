@@ -24,7 +24,7 @@ public partial class MainWindow
         void Add(string header,string value){headers.Add(header);values.Add(value);}
         if(plan.Workforce){Add("SourceDomain",plan.Home);Add("SourceObjectId",plan.Source);}
         void Store(UpdateField field,string value){more.Add(field with{Column=values.Count});Add(field.Name,value);}
-        if(plan.Password && plan.Alias!="")Store(new(-1,"Username"),plan.Alias);
+        if(plan.Password && plan.Alias!="" && Usernames!=false)Store(new(-1,"Username"),plan.Alias);
         foreach(var (name,text) in plan.Values)if(text!="")Store(customFields.GetValueOrDefault(name)??new(-1,name),text);
         return (new Import([..headers],[[..values]],"").Map(1,2,3,4,more:[..more])[0],[..more]);
     }
@@ -64,12 +64,15 @@ public partial class MainWindow
         }
         var who=CardGrid(body,2);
         Cell(who,"Email","Required. They sign in with this",create.Email,text=>create.Email=text);
-        if(create.Password)Cell(who,"Username","Optional, such as alex123",create.Alias,text=>create.Alias=text);
+        // Without the tenant setting a username can't be used, so it isn't offered.
+        bool named=create.Password && Usernames!=false;
+        if(!named)create.Alias="";
+        if(named)Cell(who,"Username","Optional, such as alex123",create.Alias,text=>create.Alias=text);
         else display=Cell(who,"Display name","Required",create.Name,text=>{create.Name=text;create.NameTyped|=!filling && text!="";});
         Cell(who,"First name","",create.First,text=>{create.First=text;Suggest();});
         Cell(who,"Last name","",create.Last,text=>{create.Last=text;Suggest();});
-        if(create.Password)display=Cell(who,"Display name","Required",create.Name,text=>{create.Name=text;create.NameTyped|=!filling && text!="";});
-        if(create.Password && create.Alias!="")Words(body,"A username only works after the tenant allows it. You can check that in Username setup.",top:4).FontSize=13;
+        if(named)display=Cell(who,"Display name","Required",create.Name,text=>{create.Name=text;create.NameTyped|=!filling && text!="";});
+        if(create.Password)UsernameNote(body);
         if(create.Workforce)
         {
             Heading(body,"Their work account");
@@ -179,8 +182,10 @@ public partial class MainWindow
         if(create.Row is not {} row || graph==null)return;
         body.Children.Add(FileSummary(create.Name,$"{create.Email}   ·   {graph.Tenant.Name}","\uE77B"));
         if(row.Status!="Created"){Tip(body,"Entra didn’t answer in time. Search for this email address in Find users before you try again.",true);return;}
-        Tip(body,row.Detail.StartsWith("Username not")?"The account is ready, but the username isn’t confirmed yet. Open this person in a minute to check it.":
-            create.Password?"Tell the customer to open your app, choose Forgot password and set their own password.":create.Otp?"The customer can sign in now. They get a code by email.":"The employee can sign in with their work account now.",row.Detail.StartsWith("Username not"));
+        if(row.Detail.StartsWith("Username not"))Tip(body,"The account is ready, but the username isn’t confirmed yet. Open this person in a minute to check it.",true);
+        Heading(body,"Tell them");
+        Words(body,"Entra doesn’t send them anything, so they only know about their account when you tell them.");
+        DrawEmailOffer(body,[new(create.Email,create.Name,create.Password?"Password":create.Otp?"EmailOTP":"Federated")]);
         var actions=Actions(body,12);
         if(row.Id is {} id)Action(actions,"Open this person",()=>_=OpenCreated(id));
         Action(actions,"Create another customer",()=>{

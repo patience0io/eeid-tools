@@ -8,31 +8,97 @@ namespace Eeid;
 // The apps in a snapshot are there to compare. Recovery never creates or changes an app.
 internal static class AppList
 {
-    static readonly string[] Kept=["Enabled","Assignment required","User flows","Event listeners","Audience","Reported SSO mode","Web redirects","SPA redirects",
+    internal const string Groups="Assigned groups",People="People assigned directly",Methods="Sign-in methods",SignUp="Sign-up allowed",Asked="API permissions",Granted="Permissions granted to the app",
+        Delegated="Permissions granted for people",Credentials="Certificates and secrets",Mfa="MFA",Policies="MFA policies",Extensions="Custom extensions";
+    // These need a request of their own. A file only holds them when they were read.
+    static readonly string[] Extras=[Groups,People,Methods,SignUp,Asked,Granted,Delegated,Credentials,Mfa,Policies,Extensions];
+    static readonly string[] Kept=["Deactivated","Theme",..Extras,..Early];
+    // Every file has these. Files from version 1.0 have nothing else, and don't say so.
+    static string[] Early=>["Enabled","Assignment required","User flows","Event listeners","Audience","Reported SSO mode","Web redirects","SPA redirects",
         "Public client redirects","Reply URLs","Identifier URIs","Login URL","Logout URL","App roles","Exposed API scopes","Requested API permissions","Group claims",
         "Public client fallback","Native authentication APIs","ID token implicit grant","Access token implicit grant","Application template"];
 
-    internal static JsonArray Build(IEnumerable<InventoryItem> apps)=>new([..apps.Where(a=>!a.SystemApp && !a.ToolApp && Guid.TryParse(a.Id,out _) && a.Name.Trim()!="").OrderBy(a=>a.Id,StringComparer.Ordinal).Select(a=>new JsonObject{
-        ["id"]=a.Id,["name"]=a.Name,["kind"]=a.Kind,["settings"]=new JsonObject(Kept.Where(k=>a.Fields.GetValueOrDefault(k)is {Length:>0}).Select(k=>KeyValuePair.Create(k,(JsonNode?)Portable(k,a.Fields[k]))))})]);
+    internal static JsonArray Build(IEnumerable<InventoryItem> apps,Dictionary<string,AppExtra>? extras=null,Dictionary<string,string>? issues=null,bool one=false)=>
+        new([..apps.Where(a=>!a.SystemApp && (one || !a.ToolApp) && Guid.TryParse(a.Id,out _) && a.Name.Trim()!="").OrderBy(a=>a.Id,StringComparer.Ordinal).Select(a=>Describe(a,extras?.GetValueOrDefault(a.Id),issues,one))]);
+
+    static JsonNode Describe(InventoryItem app,AppExtra? extra,Dictionary<string,string>? issues,bool one)
+    {
+        JsonObject settings=[],unread=[];
+        List<string> holds=[];
+        foreach(var key in Kept)
+        {
+            string? reason=null,value=null;
+            if(Extras.Contains(key)){if(extra?.Settings.TryGetValue(key,out value)!=true && extra?.Unread.TryGetValue(key,out reason)!=true)continue;}
+            else
+            {
+                if(key=="Theme" && !app.Fields.ContainsKey(key))continue;
+                value=app.Fields.GetValueOrDefault(key);
+                if(value=="Unavailable")reason=(key switch{"User flows"=>new[]{Graph.Flows},"Event listeners"=>[Graph.Listeners],_=>[Graph.Themes,Graph.ThemeLinks]})
+                    .Select(a=>issues?.GetValueOrDefault(a)).FirstOrDefault(i=>i!=null) is {} issue?issue+".":"Entra didn’t answer as expected.";
+            }
+            if(reason!=null){unread[key]=reason;continue;}
+            holds.Add(key);
+            if(value is {Length:>0})settings[key]=Portable(key,value);
+        }
+        var row=new JsonObject{["id"]=app.Id,["name"]=app.Name,["kind"]=app.Kind,["settings"]=settings,["holds"]=new JsonArray([..holds.Select(h=>(JsonNode?)h)])};
+        if(unread.Count>0)row["unread"]=unread;
+        if(app.Shortened.Length>0)row["shortened"]=new JsonArray([..app.Shortened.Select(s=>(JsonNode?)s)]);
+        if(one)row["about"]=new JsonObject(new[]{("Owner",(string?)MainWindow.OwnerOf(app)),("Owner tenant",app.Fields.GetValueOrDefault("Owner tenant")),("App registration",app.Fields.GetValueOrDefault("Application object")),("Enterprise app",app.Fields.GetValueOrDefault("Enterprise object")),
+            ("Registration name",app.Fields.GetValueOrDefault("Registration name")),("Enterprise app name",app.Fields.GetValueOrDefault("Enterprise name"))}.Where(p=>p.Item2 is {Length:>0}).Select(p=>KeyValuePair.Create(p.Item1,(JsonNode?)p.Item2)));
+        return row;
+    }
+
+    // The settings that were read for an app, empty ones included.
+    internal static HashSet<string> Holds(JsonNode app)=>app["holds"] is JsonArray list?[..list.Select(k=>k!.ToString())]:[..Early];
+
+    // Settings that couldn't be read when the snapshot was saved.
+    internal static string[] Gaps(TenantConfig snapshot)=>JsonNode.Parse(snapshot.Json)!["apps"] is JsonArray apps?[..apps.SelectMany(a=>(a!["unread"] as JsonObject)?.Select(p=>p.Key)??[]).Distinct()]:[];
+
+    // Pairs of the same app. With one app in a file, only that app matters.
+    static IEnumerable<(string Key,JsonNode[] From,JsonNode[] To)> Pairs(JsonArray from,JsonArray to,bool same,bool oneFrom,bool oneTo)
+    {
+        string Key(JsonNode? app)=>app![same?"id":"name"]!.ToString().Trim();
+        if(oneFrom && oneTo){yield return((from.FirstOrDefault()??to.FirstOrDefault())?["name"]?.ToString()??"",[..from.OfType<JsonNode>()],[..to.OfType<JsonNode>()]);yield break;}
+        var left=from.OfType<JsonNode>().ToLookup(Key,StringComparer.OrdinalIgnoreCase);
+        var right=to.OfType<JsonNode>().ToLookup(Key,StringComparer.OrdinalIgnoreCase);
+        foreach(var key in (oneFrom?left:oneTo?right:left.Concat(right)).Select(g=>g.Key).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.CurrentCultureIgnoreCase))
+            yield return(key,[..left[key]],[..right[key]]);
+    }
+
+    static string[] Shared(JsonNode a,JsonNode b)
+    {
+        var both=Holds(a);
+        both.IntersectWith(Holds(b));
+        // The names say the same as the IDs, and are the same in every tenant.
+        if(both.Contains(Asked))both.Remove("Requested API permissions");
+        return [..Kept.Where(both.Contains)];
+    }
+
+    // What only one side knows. It is named instead of shown as a difference.
+    internal static string[] Skipped(JsonArray from,JsonArray to,bool same,bool oneFrom,bool oneTo)=>[..Pairs(from,to,same,oneFrom,oneTo).Where(p=>p.From.Length==1 && p.To.Length==1)
+        .SelectMany(p=>{
+            var all=Holds(p.From[0]);
+            all.SymmetricExceptWith(Holds(p.To[0]));
+            foreach(var side in new[]{p.From[0],p.To[0]})if(side["unread"] is JsonObject gaps)all.UnionWith(gaps.Select(g=>g.Key));
+            return all;
+        }).Distinct().Where(Kept.Contains).OrderBy(k=>Array.IndexOf(Kept,k))];
 
     // Role and scope IDs differ between tenants. Their names are what an app checks.
     static string Portable(string field,string value)=>field is "App roles" or "Exposed API scopes"?string.Join("\n",value.Split('\n').Select(l=>l.Split(" · ")[0])):value;
 
-    internal static IEnumerable<ConfigChange> Compare(JsonArray from,JsonArray to,bool same)
+    internal static IEnumerable<ConfigChange> Compare(JsonArray from,JsonArray to,bool same,bool oneFrom=false,bool oneTo=false)
     {
         ConfigChange Row(string setting,string? now,string? then)=>new(Areas.Apps,setting,now,then,now==then?"Same":then==null?"Preserve":"Manual");
-        string Key(JsonNode? app)=>app![same?"id":"name"]!.ToString().Trim();
-        var left=from.ToLookup(Key,StringComparer.OrdinalIgnoreCase);
-        var right=to.ToLookup(Key,StringComparer.OrdinalIgnoreCase);
-        foreach(var key in left.Concat(right).Select(g=>g.Key).Distinct(StringComparer.OrdinalIgnoreCase).Order(StringComparer.CurrentCultureIgnoreCase))
+        foreach(var (key,left,right) in Pairs(from,to,same,oneFrom,oneTo))
         {
-            if(left[key].Count()>1 || right[key].Count()>1){yield return new(Areas.Apps,key,$"{right[key].Count()} apps with this name",$"{left[key].Count()} apps with this name","Manual");continue;}
-            var a=left[key].SingleOrDefault();
-            var b=right[key].SingleOrDefault();
+            if(left.Length>1 || right.Length>1){yield return new(Areas.Apps,key,$"{right.Length} apps with this name",$"{left.Length} apps with this name","Manual");continue;}
+            var a=left.SingleOrDefault();
+            var b=right.SingleOrDefault();
+            if(a==null && b==null)continue;
             string name=(a??b)!["name"]!.ToString(),kind=(a??b)!["kind"]!.ToString();
             if(a==null || b==null){yield return Row(name,b==null?null:kind,a==null?null:kind);continue;}
             var changed=new[]{"name","kind"}.Select(f=>Row(name+" / "+(f=="name"?"Name":"Sign-in type"),b[f]!.ToString(),a[f]!.ToString()))
-                .Concat(Kept.Select(k=>Row(name+" / "+k,b["settings"]![k]?.ToString(),a["settings"]![k]?.ToString()))).Where(r=>r.Action!="Same").ToArray();
+                .Concat(Shared(a,b).Select(k=>Row(name+" / "+k,b["settings"]![k]?.ToString(),a["settings"]![k]?.ToString()))).Where(r=>r.Action!="Same").ToArray();
             if(changed.Length==0)yield return Row(name,kind,kind);
             foreach(var row in changed)yield return row;
         }

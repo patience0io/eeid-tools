@@ -6,17 +6,18 @@
 [CmdletBinding(DefaultParameterSetName='Review')]
 param(
     [Parameter(ParameterSetName='Prepare')][switch]$Prepare,
-    [Parameter(ParameterSetName='Import')][switch]$ImportDraft
+    [Parameter(ParameterSetName='Import')][switch]$ImportDraft,
+    [Parameter(Mandatory)][guid]$HostTenant,
+    [Parameter(Mandatory)][guid]$Subscription,
+    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z0-9_-]{1,90}$')][string]$ResourceGroup,
+    [Parameter(Mandatory)][ValidatePattern('^[A-Za-z][A-Za-z0-9-]{4,48}[A-Za-z0-9]$')][string]$Account,
+    [Parameter(Mandatory)][ValidatePattern('^[a-z0-9]{2,48}$')][string]$Region,
+    [ValidatePattern('^[A-Za-z][A-Za-z0-9-]{0,62}$')][string]$Runtime='__RUNTIME__',
+    [ValidatePattern('^[A-Za-z][A-Za-z0-9-]{0,62}$')][string]$Book='__BOOK__'
 )
 $ErrorActionPreference='Stop'
 $target='__TARGET__'
-$hostTenant='__HOST__'
-$subscription='__SUB__'
-$rg='__RG__'
-$account='__ACCOUNT__'
-$region='__REGION__'
-$runtime='__RUNTIME__'
-$book='__BOOK__'
+$rg=$ResourceGroup
 $source=Get-Content -LiteralPath (Join-Path $PSScriptRoot '__FILE__') -Raw
 if(!(Get-Module -ListAvailable Az.Accounts)){throw 'Install-Module Az.Accounts -Scope CurrentUser (current version)'}
 Disable-AzContextAutosave -Scope Process | Out-Null

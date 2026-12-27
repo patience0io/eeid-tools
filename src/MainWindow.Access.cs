@@ -19,7 +19,13 @@ public partial class MainWindow
 
     async void OpenAccess(object sender,RoutedEventArgs e)=>await LoadAccess();
 
-    async Task LoadAccess(DirectoryChoice? created=null)
+    // The switch for the whole app opens at its review, because there is nothing else to choose.
+    async void ChangePower(object sender,RoutedEventArgs e)
+    {
+        if(drawnApp is {} app)await LoadAccess(power:app.Fields.GetValueOrDefault("Enabled")=="false"?AccessAction.TurnOn:AccessAction.TurnOff);
+    }
+
+    async Task LoadAccess(DirectoryChoice? created=null,AccessAction? power=null)
     {
         if(helpDesk || graph==null || InventoryList.SelectedItem is not InventoryItem app || !LiveApp(app) ||
            app.DesktopClient || !Guid.TryParse(app.Id,out var client) || client==graph.ConnectedClient ||
@@ -37,7 +43,8 @@ public partial class MainWindow
                 AccessPicker.Clear();
                 AccessPicker.InvalidateChoices();
                 ShowAccess(state);
-                Status.Text=state.Enabled?"Review assignments before changing sign-in.":"Disabled enterprise app. Review settings in Entra.";
+                Status.Text=state.Enabled?"Review assignments before changing sign-in.":"Sign-in to this app is off. Turn it on before you change who has access.";
+                if(power is {} action)ShowAccessPlan(state.Plan(action));
                 if(created!=null)
                 {
                     AccessPicker.SetCreated(created);
@@ -96,7 +103,7 @@ public partial class MainWindow
         AccessToggle.Content=open?"Let anyone sign in   →":"Require assignment   →";
         AccessToggle.IsEnabled=open?state.Required && assignmentApp?.ToolApp!=true:state.Grants.Any(g=>g.Type is "Group" or "User");
         AccessWarning.Text=open? !state.Required?"This app already allows directory-wide sign-in.":
-            assignmentApp?.ToolApp==true?"Keep validation apps restricted to assigned testers.":"Unassigned users could gain access.":
+            assignmentApp?.ToolApp==true?"Keep test apps restricted to assigned testers.":"Unassigned users could gain access.":
             "Sign-in is currently open. Verify at least one assignment and its members before restricting access.";
     }
 
@@ -166,22 +173,37 @@ public partial class MainWindow
                 }
                 ct.ThrowIfCancellationRequested();
                 if(!CurrentAccess)return;
-                accessChange=plan;
-                AccessEditor.Visibility=Visibility.Collapsed;
-                AccessActions.Visibility=AccessPreview.Visibility=Visibility.Visible;
-                AccessDiff.Text=plan.Preview;
-                AccessPermission.Text="Delegated permission   ·   "+plan.Scope;
-                AccessDetails.IsExpanded=false;
-                AccessScroll.ScrollToTop();
-                Status.Text="Apply after tenant confirmation or save a tenant-bound PowerShell script.";
+                ShowAccessPlan(plan);
             }
             catch(InvalidDataException ex){Status.Text=ex.Message;}
             catch(GraphError){Status.Text="Cannot verify the group. Check its object ID and GroupMember.Read.All.";}
         });
     }
 
+    void ShowAccessPlan(AccessChange plan)
+    {
+        accessChange=plan;
+        AccessEditor.Visibility=Visibility.Collapsed;
+        AccessActions.Visibility=AccessPreview.Visibility=Visibility.Visible;
+        AccessDiff.Text=plan.Preview;
+        var parts=assignmentApp!.Parts;
+        string[] more=plan.Action!=AccessAction.TurnOff?[]:[
+            ..parts.Permissions.Any(p=>p.Application)?new[]{"This app also has permissions it uses without a signed-in user. That access stops too."}:[],
+            ..parts.Scopes.Any(s=>s.On)?new[]{"Other apps can call this app’s API. Those calls may stop too."}:[]];
+        AccessRisk.Visibility=more.Length==0?Visibility.Collapsed:Visibility.Visible;
+        AccessRiskText.Text=string.Join("\n",more);
+        AccessPermission.Text="Delegated permission   ·   "+plan.Scope;
+        ApplyAccess.Content=plan.Action switch{AccessAction.TurnOff=>"Turn off sign-in   →",AccessAction.TurnOn=>"Turn on sign-in   →",_=>"Confirm change   →"};
+        EditAccess.Content=plan.Power?"Cancel":"←  Back";
+        AccessDetails.IsExpanded=false;
+        AccessScroll.ScrollToTop();
+        Status.Text="Apply after tenant confirmation or save a tenant-bound PowerShell script.";
+        UpdateAccess();
+    }
+
     void EditAccessPlan(object sender,RoutedEventArgs e)
     {
+        if(sender==EditAccess && accessChange is {Power:true}){DismissAccess(sender,e);return;}
         accessChange=null;
         AccessActions.Visibility=AccessPreview.Visibility=Visibility.Collapsed;
         AccessEditor.Visibility=Visibility.Visible;
@@ -192,8 +214,10 @@ public partial class MainWindow
     async void CommitAccess(object sender,RoutedEventArgs e)
     {
         if(!CurrentAccess || running!=null || graph==null || accessChange is not {} plan)return;
-        if(!Confirm(graph.Tenant,"Change application access?","Apply change",
-            $"{plan.Before.Name}\nClient ID   {plan.Before.Client}\n\n{plan.Preview}"))return;
+        if(!Confirm(graph.Tenant,plan.Action switch{AccessAction.TurnOff=>"Turn off sign-in for this app?",AccessAction.TurnOn=>"Turn on sign-in for this app?",_=>"Change application access?"},
+            plan.Action switch{AccessAction.TurnOff=>"Turn off sign-in",AccessAction.TurnOn=>"Turn on sign-in",_=>"Apply change"},
+            $"{plan.Before.Name}\nClient ID   {plan.Before.Client}\n\n{plan.Preview}"+(AccessRisk.Visibility==Visibility.Visible?"\n"+AccessRiskText.Text:"")))return;
+        if(plan.Power){await ApplyPower(plan);return;}
         await Busy("Rechecking and applying access…",async ct=>{
             try
             {
@@ -218,6 +242,33 @@ public partial class MainWindow
         });
     }
 
+    async Task ApplyPower(AccessChange plan)
+    {
+        bool on=plan.Action==AccessAction.TurnOn;
+        string outcome="";
+        await Busy(on?"Turning sign-in on…":"Turning sign-in off…",async ct=>{
+            refreshNeeded=true;
+            bool sent=false;
+            try
+            {
+                await graph!.ApplyAccess(plan,ct);
+                sent=true;
+                outcome=$"Sign-in to {plan.Before.Name} is {(on?"on":"off")}. It can take a few minutes to apply everywhere.";
+            }
+            catch(InvalidDataException ex){outcome=ex.Message;}
+            catch(NotSentException){outcome="Stopped before anything was sent.";}
+            catch(GraphError ex){outcome=ex.Status is 401 or 403?"Entra refused the change. Check Application.ReadWrite.All and the Cloud Application Administrator role.":
+                $"Graph returned HTTP {ex.Status}. Refresh and check the app.";}
+            HideAccess();
+            await ReadInventory(ct);
+            // The list can lag behind a change that was just accepted.
+            if(sent && inventory?.In(Graph.Apps).FirstOrDefault(i=>i.Id.Equals(plan.Before.Client.ToString(),StringComparison.OrdinalIgnoreCase)) is {} row)row.Fields["Enabled"]=on?"true":"false";
+        });
+        if(AccessDialog.Visibility==Visibility.Visible)HideAccess();
+        if(outcome!="")Status.Text=refreshNeeded?outcome+" Refresh inventory.":outcome;
+        SelectApp(plan.Before.Client);
+    }
+
     void SaveAccess(object sender,RoutedEventArgs e)
     {
         if(!CurrentAccess || accessChange is not {} change)return;
@@ -234,7 +285,7 @@ public partial class MainWindow
     void AccessKeys(object sender,KeyEventArgs e)
     {
         if(e.Key!=Key.Escape || e.Handled)return;
-        if(accessChange!=null)EditAccessPlan(sender,e);
+        if(accessChange is {Power:false})EditAccessPlan(sender,e);
         else DismissAccess(sender,e);
         e.Handled=true;
     }
@@ -244,7 +295,7 @@ public partial class MainWindow
         if(running!=null)return;
         HideAccess();
         InspectRecord();
-        ManageAccess.Focus();
+        (ManageAccess.IsEnabled && ManageAccess.IsVisible?(UIElement)ManageAccess:AppMore).Focus();
     }
 
     void HideAccess()

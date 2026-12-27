@@ -234,7 +234,7 @@ public partial class MainWindow
 
     async Task RunPreview(GroupRequest request)
     {
-        await Busy("Reading group and directory data…", async ct =>
+        await Busy(request.UsesMfa?"Reading people and their MFA methods…":"Reading group and directory data…", async ct =>
         {
             try
             {

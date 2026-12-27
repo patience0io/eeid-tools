@@ -9,7 +9,7 @@ There are two designs, and most tenants need both:
 | Covers | The whole tenant | One app |
 | Status | Generally available | Microsoft preview, off by default |
 | Looks | The classic page | Light and dark modes, a full color palette, a larger logo |
-| Where you change it | The Entra admin center | This app creates it, and you assign it in Entra |
+| Where you change it | The Entra admin center | This app creates and assigns it. You edit it in Entra |
 
 **Set up company branding even if you use modern themes.** Customers see it wherever modern themes don't apply yet, such as federated sign-in. Entra has a [full editor](https://learn.microsoft.com/en-us/entra/external-id/customers/how-to-customize-branding-customers) for it, so this app only shows whether it's there and keeps a copy in [snapshots](configuration.md).
 
@@ -30,13 +30,21 @@ Choose one of seven styles: **Modern waves**, **Minimal**, **Architectural**, **
 2. Enter the organization name and any help, privacy and terms pages. Links must start with `https://`.
 3. Choose **Preview full page** to see it in your browser. The sign-in box there is a stand-in.
 4. Pick one test app, review the settings and choose **Create theme**.
-5. In Entra, go to **Entra ID → Custom branding → Branding themes → Themes**, open the theme, and set **Apply theme to** under **Basics**. The app never assigns a theme.
+5. Choose **Assign to** your app, or do it later. Nothing uses the theme until you assign it.
+
+## See which apps use a theme
+
+Select a theme on the Branding page. **Apps using this theme** lists them, and **Assign to an app** adds another. You can also start from the [app](apps.md#change-the-theme). An app can have one theme, and several apps can share one.
+
+Reading and assigning use a Graph preview that Microsoft doesn't document yet. When it isn't available, use Entra: **Entra ID → Custom branding → Branding themes → Themes**, open the theme, and set **Apply theme to** under **Basics**.
+
+## Good to know about themes
 
 A new theme can take a minute or two to be recognized. If Graph still can't find it, wait and choose **Try again**. A tenant can have five themes. If Graph refuses a file, the app names it, and the theme keeps the rest.
 
 **Save template files** writes the images, `styling.json`, `sign-in-page.html` and your brand settings to a folder. You can upload them in Entra yourself: images under **Assets**, and `styling.json` under **Styling → Advanced**. Choose **Save** there, then **Apply**.
 
-Creating a theme needs Application.Read.All, OrganizationalBranding.ReadWrite.All and the Organizational Branding Administrator role.
+Creating a theme needs Application.Read.All, OrganizationalBranding.ReadWrite.All and the Organizational Branding Administrator role. Assigning it needs EventListener.ReadWrite.All, and the Application Administrator role too.
 
 ### Use your own images
 

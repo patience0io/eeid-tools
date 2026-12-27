@@ -9,7 +9,7 @@ public sealed partial class Graph
     internal string[] Domains {get;private set;}=[];
     string[] signInDomains=[];
     internal const string Apps="Applications", Providers="Identity providers", Listeners="Event listeners", Attributes="Custom attributes",
-        ExtensionsArea="Custom extensions", Flows="User flows", Branding="Branding", Themes="Themes", EmailPolicy="Email policy";
+        ExtensionsArea="Custom extensions", Flows="User flows", Branding="Branding", Themes="Themes", ThemeLinks="Theme assignments", EmailPolicy="Email policy";
 
     internal async Task<UpdateField[]> FindAttributes(CancellationToken ct,bool interactive=true)
     {
@@ -36,14 +36,14 @@ public sealed partial class Graph
         return await Extensions(owner,ct);
     }
 
-    internal async Task<Inventory> Discover(Action<string> progress,CancellationToken ct,bool helpDesk=false,bool labOnly=false)
+    internal async Task<Inventory> Discover(Action<string> progress,CancellationToken ct,bool helpDesk=false,bool labOnly=false,bool export=false)
     {
         await VerifyTenant(ct);
         List<InventoryItem> items=[];
         Dictionary<string,string> issues=[];
         items.Add(new("Directory","tenant","Tenant","External ID",new(){
             ["Default domain"]=Tenant.Issuer,["Verified domains"]=string.Join("\n",Domains)}));
-        if(!helpDesk && !labOnly)
+        if(!helpDesk && !labOnly && !export)
             try
             {
                 progress(SignInDesign.Preview);
@@ -54,6 +54,8 @@ public sealed partial class Graph
         async Task Read(string area,string scope,Func<Graph,Task> action)
         {
             ct.ThrowIfCancellationRequested();
+            // A snapshot of apps only reads what an app can use.
+            if(export && area is ("Users" or "Groups" or Attributes or EmailPolicy or Branding))return;
             if(labOnly && area is not ("Registrations" or "Enterprise apps" or Flows))return;
             if(helpDesk && area is not ("Registrations" or "Enterprise apps" or Flows or Attributes))return;
             progress(area);
@@ -99,7 +101,7 @@ public sealed partial class Graph
             "applications?$select=id,appId,displayName,signInAudience,web,spa,publicClient,identifierUris,requiredResourceAccess,keyCredentials,passwordCredentials,appRoles,api,groupMembershipClaims,isFallbackPublicClient";
         await Read("Registrations","Application.Read.All",async client=>{
             if(helpDesk){apps=await List(client,registrationsPath);return;}
-            try { apps=await List(client,registrationsPath+",nativeAuthenticationApisEnabled"); }
+            try { apps=await List(client,registrationsPath+",nativeAuthenticationApisEnabled,isDisabled"); }
             catch(GraphError e) when(e.Status is 400 or 501){apps=await List(client,registrationsPath);}
         });
         if(issues.TryGetValue("Registrations",out var appIssue)) issues[Attributes]=appIssue;
@@ -125,7 +127,9 @@ public sealed partial class Graph
             string json=await Snapshot.Capture(Tenant.Id,Tenant.Name,["flows"],(kind,path)=>client.ReadSnapshot(kind,path,ct));
             flows=JsonNode.Parse(json)!["flows"]!.AsArray().OfType<JsonNode>().ToList();
         });
-        await Read(Listeners,"EventListener.Read.All",async client=>listeners=await List(client,"identity/authenticationEventListeners"));
+        await Read(Listeners,"EventListener.Read.All",async client=>
+            // Theme assignments are listeners too. They are shown with the themes instead.
+            listeners=(await List(client,ListenerRoot)).Where(l=>TypeName(l)!=ThemeEvent).ToList());
         await Read(Providers,"IdentityProvider.Read.All",async client=>{
             foreach(var provider in await List(client,"identity/identityProviders"))
             {
@@ -182,6 +186,9 @@ public sealed partial class Graph
                     [SignInDesign.Field]=await client.ThemeDesign(Id(theme),ct)}));
         });
 
+        List<ThemeUse> uses=[];
+        await Read(ThemeLinks,"EventListener.Read.All",async client=>uses=await client.ReadThemeUses(ct));
+
         string Links(string area,IEnumerable<string> names)=>issues.ContainsKey(area)?"Unavailable":Join(names,"None listed");
         var registrations=apps.ToLookup(a=>Text(a["appId"]),StringComparer.OrdinalIgnoreCase);
         var enterprise=principals.Where(s=>Text(s["servicePrincipalType"])!="ManagedIdentity").ToLookup(a=>Text(a["appId"]),StringComparer.OrdinalIgnoreCase);
@@ -223,6 +230,8 @@ public sealed partial class Graph
                 ["Signing thumbprint"]=Text(sp?["preferredTokenSigningKeyThumbprint"]),
                 ["Requested API permissions"]=Join(ArrayOf(app?["requiredResourceAccess"]).SelectMany(api=>ArrayOf(api["resourceAccess"])
                     .Select(p=>Text(api["resourceAppId"])+" · "+Text(p["type"])+" · "+Id(p))))};
+            if(!helpDesk && !labOnly)fields["Theme"]=issues.ContainsKey(Themes)?"Unavailable":Links(ThemeLinks,uses.Where(u=>u.Apps.Contains(Guid.Parse(id)))
+                .Select(u=>items.FirstOrDefault(i=>i.Area==Themes && SameTheme(i.Id,u.Theme))?.Name??u.Theme));
             var (kind,why)=AppKind.Read(fields);
             var parts=AppParts.Read(app,sp,kind,why);
             int expired=parts.Credentials.Count(c=>c.Expired),soon=parts.Credentials.Count(c=>c.Soon);
@@ -237,9 +246,13 @@ public sealed partial class Graph
                     }
                     if(metadata.Count>0) fields[origin+" "+label]=Join(metadata);
                 }
+            if(Text(app?["isDisabled"]).Equals("true",StringComparison.OrdinalIgnoreCase))fields["Deactivated"]="true";
             if(expired+soon>0) fields["Credential review"]=$"{expired} expired · {soon} due within 30 days";
             if(ConnectedClient!=Guid.Empty && Guid.Parse(id)==ConnectedClient)fields["EEID client"]="Active desktop registration";
+            static bool Cut(JsonNode? node)=>node is JsonArray list?list.Any(Cut):Text(node).AsSpan().IndexOfAny('?','#')>=0;
             var row=new InventoryItem(Apps,id,Name((app??sp)!),kind,fields){Parts=parts,
+                Shortened=[..new[]{("Web redirects",app?["web"]?["redirectUris"]),("SPA redirects",app?["spa"]?["redirectUris"]),("Public client redirects",app?["publicClient"]?["redirectUris"]),("Reply URLs",sp?["replyUrls"]),
+                    ("Identifier URIs",app?["identifierUris"]),("Login URL",sp?["loginUrl"]),("Logout URL",sp?["logoutUrl"]??app?["web"]?["logoutUrl"])}.Where(p=>Cut(p.Item2)).Select(p=>p.Item1)],
                 LabRedirect=ArrayOf(app?["publicClient"]?["redirectUris"]).Any(r=>Text(r) is "http://localhost" or "http://localhost/"),
                 LabScopes=CustomerLab.OnlyOidc(app?["requiredResourceAccess"])};
             if(row.ExtensionStore)
@@ -285,6 +298,8 @@ public sealed partial class Graph
             items.Add(ListenerRow(listener,new(){
                 ["Applications"]=Join(AppIds(listener).Select(id=>Describe(Apps,id)),"None explicitly listed"),
                 ["Extension"]=Describe(ExtensionsArea,ExtensionId(listener)),["Priority"]=Text(listener["priority"])}));
+        foreach(var theme in items.Where(i=>i.Area==Themes))
+            theme.Fields["Applications"]=Links(ThemeLinks,uses.Where(u=>SameTheme(u.Theme,theme.Id)).SelectMany(u=>u.Apps).Select(a=>Describe(Apps,a.ToString())));
         var index=items.ToLookup(i=>(i.Area,i.Id.ToUpperInvariant()));
         void Link(string area,string key,string other,string otherId)
         {
@@ -308,6 +323,8 @@ public sealed partial class Graph
             foreach(var app in AppIds(listener))Link(Listeners,Id(listener),Apps,app);
             Link(Listeners,Id(listener),ExtensionsArea,ExtensionId(listener));
         }
+        foreach(var use in uses)
+            foreach(var app in use.Apps)Link(Themes,use.Theme,Apps,app.ToString());
         ct.ThrowIfCancellationRequested();
         return new(Tenant,DateTimeOffset.UtcNow,items.ToArray(),issues);
     }
