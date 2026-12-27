@@ -99,6 +99,7 @@ public static class ScriptExport
                 if (group == null || group.Mode != id) throw new InvalidDataException("Choose the group operation first.");
                 group.Validate();
                 if(group.Conditions.Any(c=>c.Field.Extension)) scopes.Add("Application.Read.All");
+                if(group.UsesMfa) scopes.Add(Graph.MfaScope);
                 var config = System.Text.Json.JsonSerializer.Serialize(new {
                     Mode=id.ToString(), group.Targets, group.Definitions, group.ById, group.Prune,
                     Scoped=group.File != null,group.Any,group.Limit,Conditions=group.Conditions.Select(c=>c.ForScript()),

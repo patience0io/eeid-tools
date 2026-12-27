@@ -468,7 +468,7 @@ public partial class MainWindow
         {
             Words(body,"A PowerShell script can do all of this. It shows what it would change, and asks you to confirm the tenant first:");
             Numbered(body,null,
-                "Creates an app named **EEID Tools - Customer Sign-in Lab - "+flow.Name.Replace("*","")+"**, without a secret.",
+                "Creates an app named **EEID Tools - User Sign-In (Wizard) - "+flow.Name.Replace("*","")+"**, without a secret.",
                 "Lets new customers use it, because assignment is off. Use it only for this test.",
                 "Approves sign-in, basic profile and offline access for this app only.",
                 "Links it to your sign-in flow.");

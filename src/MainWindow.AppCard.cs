@@ -45,13 +45,15 @@ public partial class MainWindow
         AppName.Text=row?.Name??(explorerRows.Length>0 && explorerRows.All(i=>i.SystemApp)?"Microsoft applications hidden":explorerRows.Length>0?"No app matches":"No apps to show");
         AppMore.Visibility=row!=null && !helpDesk?Visibility.Visible:Visibility.Collapsed;
         ExpireStrip.Visibility=Visibility.Collapsed;
+        DrawPower(row);
         UpdateFlowStrip(row);
+        UpdateThemeStrip(row);
         UpdateMfaStrip(row);
         TestSignIn.Visibility=row is {SystemApp:false,DesktopClient:false}?Visibility.Visible:Visibility.Collapsed;
-        TestSignIn.IsEnabled=LiveApp(row) && row!.SignIns.Length>0;
-        TestSignIn.ToolTip=TestSignIn.IsEnabled?"Review the destination and choose a browser window.":
+        TestSignIn.IsEnabled=LiveApp(row) && CanTest(row!);
+        TestSignIn.ToolTip=TestSignIn.IsEnabled?"Choose what to test and open it in your browser.":
             refreshNeeded?"Refresh the inventory before testing.":row?.Fields.GetValueOrDefault("Enabled")=="false"?
-            "This enterprise app is disabled.":"Check the sign-in URL, tenant domain and web or SPA redirects.";
+            "Sign-in to this app is off.":"Link a user flow or add a web address first.";
         AppReport.Visibility=row!=null && !helpDesk && !row.ExtensionStore?Visibility.Visible:Visibility.Collapsed;
         AppMfa.Visibility=MfaStrip.Visibility;
         if(row==null){FrameSummary();return;}
@@ -69,8 +71,9 @@ public partial class MainWindow
             chip.Margin=new Thickness(0,0,6,6);
             AppChips.Children.Add(chip);
         }
-        if(row.Fields.GetValueOrDefault("Enabled") is {} enabled && enabled!="")
-            Add(enabled=="true"?"Enabled":"Disabled",enabled=="true"?Tone.Good:Tone.Warn,enabled=="true"?"Sign-in to this app is turned on.":"Nobody can sign in to this app until it is turned on in Entra.");
+        if(row.Deactivated)Add("Deactivated",Tone.Warn,"The app registration is deactivated, so the app is off in every tenant that uses it.");
+        else if(row.Fields.GetValueOrDefault("Enabled") is {} enabled && enabled!="")
+            Add(enabled=="true"?"Enabled":"Disabled",enabled=="true"?Tone.Good:Tone.Warn,enabled=="true"?"Sign-in to this app is turned on.":"Nobody can sign in to this app until it is turned on.");
         Add(row.Kind,Tone.Plain,row.Parts.Why==""?null:row.Parts.Why);
         string owner=OwnerOf(row);
         Add(owner,Tone.Plain,owner switch{"This tenant"=>"The app is registered in this tenant.","Another publisher"=>"The app is registered in another tenant. Its settings are managed there.",
@@ -78,12 +81,35 @@ public partial class MainWindow
         if(NativeOn(row))Add("Native sign-in APIs",Tone.Plain,"The app is allowed to show its own sign-in screens. Check what it really uses.");
     }
 
+    // Entra has two switches: sign-in for this tenant, and the registration itself. Only the first one is changed here.
+    void DrawPower(InventoryItem? row)
+    {
+        bool own=!helpDesk && row is {SystemApp:false,DesktopClient:false} && Enterprise(row)!=default,off=row?.Fields.GetValueOrDefault("Enabled")=="false";
+        AppPower.Visibility=own?Visibility.Visible:Visibility.Collapsed;
+        AppPower.Header=off?"Turn on sign-in…":"Turn off sign-in…";
+        AppPower.IsEnabled=own && LiveApp(row);
+        AppExport.Visibility=!helpDesk && row is {SystemApp:false}?Visibility.Visible:Visibility.Collapsed;
+        AppExport.IsEnabled=CanExport(row);
+        PowerStrip.Visibility=own && (off || row!.Deactivated)?Visibility.Visible:Visibility.Collapsed;
+        if(PowerStrip.Visibility!=Visibility.Visible)return;
+        PowerChip.Content=Chips.Make(row!.Deactivated?"Deactivated":"Off",Tone.Warn);
+        PowerSummary.Text=row.Deactivated?"Nobody can sign in. The app registration is deactivated. Reactivate it in Entra."+(off?" Sign-in for this tenant is off too.":""):
+            "Nobody can sign in to this app. Its settings and assignments are kept.";
+        TurnOn.Content=off?"Turn on sign-in":"Open in Entra";
+        TurnOn.IsEnabled=!off || LiveApp(row);
+    }
+
+    void TurnOnApp(object sender,RoutedEventArgs e)
+    {
+        if(drawnApp?.Fields.GetValueOrDefault("Enabled")=="false")ChangePower(sender,e);else OpenInEntra(sender,e);
+    }
+
     static bool NativeOn(InventoryItem app)=>app.Fields.GetValueOrDefault("Native authentication APIs") is {Length:>0} native && native is not ("none" or "Not returned");
 
     // Lines between the visible rows, without one above the first.
     void FrameSummary()
     {
-        var rows=new[]{AccessStrip,FlowStrip,MfaStrip,ExpireStrip}.Where(r=>r.Visibility==Visibility.Visible).ToArray();
+        var rows=new[]{PowerStrip,AccessStrip,FlowStrip,ThemeStrip,MfaStrip,ExpireStrip}.Where(r=>r.Visibility==Visibility.Visible).ToArray();
         for(int i=0;i<rows.Length;i++)rows[i].BorderThickness=new Thickness(0,i==0?0:1,0,0);
         AppSummary.Visibility=rows.Length==0?Visibility.Collapsed:Visibility.Visible;
     }
@@ -158,7 +184,7 @@ public partial class MainWindow
                 }
                 Fact(body,"Sign-out URL",Value("Logout URL"));
                 Fact(body,"Group claims",Value("Group claims"));
-                Fact(body,"Accounts",Value("Audience") switch{"AzureADMyOrg"=>"This tenant only","AzureADMultipleOrgs"=>"Any Entra tenant","AzureADandPersonalMicrosoftAccount"=>"Any Entra tenant and personal Microsoft accounts","PersonalMicrosoftAccount"=>"Personal Microsoft accounts only",var other=>other});
+                Fact(body,"Accounts",OneAppReport.Accounts(Value("Audience")));
                 if(body.Children.Count==0)Words(body,"Entra didn’t return any sign-in settings for this app.");
             });
 

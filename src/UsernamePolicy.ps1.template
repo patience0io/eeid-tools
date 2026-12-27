@@ -6,18 +6,27 @@ $tenant='__TENANT__'
 if(!(Get-Module -ListAvailable Microsoft.Graph.Authentication)){throw 'Install Microsoft.Graph.Authentication first.'}
 if(!(Get-Variable EeidTab -Scope Global -ErrorAction Ignore) -and (Get-MgContext)){throw 'Start a fresh PowerShell session.'}
 $scope=if($Apply){'SignInIdentifier.ReadWrite.All'}else{'SignInIdentifier.Read.All'}
+# "contoso" is enough for contoso.onmicrosoft.com. The whole domain works too.
+function Confirm-Domain([string]$Domain,[string]$Action) {
+    $short=$Domain -replace '\.(onmicrosoft\.(com|us)|partner\.onmschina\.cn)$',''
+    $where=if($short -ne $Domain){" in $Domain"}
+    return "$(Read-Host "Type $short to $Action$where")".Trim() -in $short,$Domain
+}
 try{
     Connect-MgGraph -TenantId $tenant -Scopes @('Organization.Read.All',$scope) -ContextScope Process -NoWelcome
-    $org=(Invoke-MgGraphRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/organization?$select=id,displayName,tenantType').value
+    $org=(Invoke-MgGraphRequest -Method GET -Uri 'https://graph.microsoft.com/v1.0/organization?$select=id,displayName,tenantType,verifiedDomains').value
     if($org.Count -ne 1 -or $org[0].id -ne $tenant -or $org[0].tenantType -ne 'CIAM'){throw 'Tenant mismatch'}
     $url='https://graph.microsoft.com/beta/identity/signInIdentifiers/Username'
     $policy=Invoke-MgGraphRequest -Method GET -Uri $url
     if($policy.name -ne 'Username' -or $policy.isEnabled -isnot [bool]){throw 'Unsupported policy'}
     Write-Host "$($org[0].displayName) | $tenant | Username enabled $($policy.isEnabled)"
     if(!$Apply -or $policy.isEnabled){return}
-    if((Read-Host 'Review any custom patterns in Entra. Type the external tenant ID to enable username sign-in across the tenant') -ne $tenant){return}
+    $domain=@($org[0].verifiedDomains|Where-Object isDefault)[0].name
+    if(!$domain){throw 'Cannot verify the default domain.'}
+    Write-Host 'Review any custom patterns in Entra first. This applies to the whole tenant.'
+    if(!(Confirm-Domain $domain 'turn on usernames')){return}
     if((Get-MgContext).TenantId -ne $tenant){throw 'Tenant changed'}
-    $null=Invoke-MgGraphRequest -Method PATCH -Uri $url -ContentType application/json -Body '{"@odata.type":"#microsoft.graph.usernameSignInIdentifier","name":"Username","isEnabled":true}'
+    $null=Invoke-MgGraphRequest -Method PATCH -Uri $url -ContentType application/json -Body (@{'@odata.type'=if($policy.'@odata.type'){$policy.'@odata.type'}else{'#microsoft.graph.signInIdentifierBase'};name='Username';isEnabled=$true}|ConvertTo-Json -Compress)
     if(!(Invoke-MgGraphRequest -Method GET -Uri $url).isEnabled){throw 'Verify policy in Entra.'}
     Write-Host 'Username enabled. Check collection separately on each sign-up flow.'
 }finally{Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null}

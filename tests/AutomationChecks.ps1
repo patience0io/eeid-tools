@@ -3,12 +3,13 @@ $ErrorActionPreference = 'Stop'
 $folder = Join-Path $PSScriptRoot 'bin/Release/net10.0-windows'
 $dest = [guid][regex]::Match((Get-Content -Raw "$folder/DisplayName0.ps1"),"TenantId -ne \[guid\]'([^']+)'").Groups[1].Value
 $params = @{TenantId=$dest; ClientId=[guid]::NewGuid(); CertificateName='test'}
-$state = @{writes=[Collections.Generic.List[object]]::new(); people=@{}; refuse=@(); lost=$false}
+$state = @{writes=[Collections.Generic.List[object]]::new(); people=@{}; refuse=@(); lost=$false; roles=@('User.Read.All','User.ReadUpdate.All')}
 function Assert-Job($ok,$name) { if (!$ok) { throw $name }; "PASS $name" }
 function Get-AutomationCertificate($Name) { 'test' }
 function Connect-MgGraph($TenantId,$ClientId,$Certificate,$ContextScope,[switch]$NoWelcome) {
-    $state.context = @{TenantId="$TenantId"; ClientId="$ClientId"; AuthType='AppOnly'}
+    $state.context = @{TenantId="$TenantId"; ClientId="$ClientId"; AuthType='AppOnly'; Scopes=$state.roles}
 }
+function Start-Sleep($Seconds) { $state.waits++; if ($state.waits -eq $state.arrives) { $state.roles += 'User.ReadUpdate.All' } }
 function Disconnect-MgGraph { $state.context=$null }
 function Get-MgContext { $state.context }
 function Add-Person($first,$last,$name='unknown') {
@@ -46,9 +47,17 @@ catch { Assert-Job ($_.Exception.Message -like 'Check the destination*') 'ApplyT
 $other=$params.Clone(); $other.TenantId=[guid]::NewGuid()
 try { & "$folder/DisplayName0.ps1" @other; throw 'Allowed another tenant' }
 catch { Assert-Job ($_.Exception.Message -like 'Unexpected external*') 'The runbook only works for its own tenant' }
-$log=& "$folder/DisplayName0.ps1" @params -ApplyTo $dest 6>&1
+$state.roles=@('User.Read.All')
+try { & "$folder/DisplayName0.ps1" @params -ApplyTo $dest; throw 'Allowed without permission' }
+catch { Assert-Job ($_.Exception.Message -like "*still doesn't include User.ReadUpdate.All*" -and !$state.writes.Count -and $state.waits -eq 20) 'Without the permission to change, the job waits, then stops before any change' }
+$r=& "$folder/DisplayName0.ps1" @params 3>&1
+Assert-Job (@($r.Named) -contains 1 -and "$r" -like '*Changes need it*') 'Counting needs no permission to change, and says when it is missing'
+($state.waits,$state.arrives)=(0,3)
+$log=& "$folder/DisplayName0.ps1" @params -ApplyTo $dest
 Assert-Job ($state.people[$mia].displayName -ceq 'Mia Berg' -and $state.people[$noor].displayName -eq 'unknown' -and $state.writes.Count -eq 1 -and $state.writes[0].Count -eq 1) 'Only the display name changes, and only with both names'
+Assert-Job ($state.waits -eq 3) 'An approval that arrives late is picked up in the same run'
 Assert-Job (($log -join ' ') -match "Named $mia" -and ($log -join ' ') -notmatch 'Berg') 'The log has IDs and no names'
+Assert-Job ($log[-1] -ceq ('RESULT [{"Id":"' + $dest + '","Name":"Display names","Add":1}]')) 'The last line gives the app the numbers'
 $r=& "$folder/DisplayName0.ps1" @params -ApplyTo $dest
 Assert-Job ($r.Named -eq 0 -and $state.writes.Count -eq 1) 'A second run changes nothing'
 $r=& "$folder/DisplayName2.ps1" @params -ApplyTo $dest 6>$null
@@ -93,6 +102,7 @@ function Invoke-WebRequest($Uri,$Method,$Body){
 }
 function Read-Host { 'declined' }
 $state.put=0
-& "$folder/NameDeploy.ps1"
-& "$folder/NameDeploy.ps1" -Prepare
+$azure=@{HostTenant=[guid]::NewGuid();Subscription=[guid]::NewGuid();ResourceGroup='identity-rg';Account='eeid-automation';Region='eastus'}
+& "$folder/NameDeploy.ps1" @azure
+& "$folder/NameDeploy.ps1" @azure -Prepare
 Assert-Job ($state.put -eq 0) 'Preview and declined Azure preparation send no writes'

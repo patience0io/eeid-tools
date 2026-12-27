@@ -60,10 +60,11 @@ internal static class AppOwnership
             && Has("Public client redirects","http://localhost");
         bool validation=local && Companion.IsTester(name) &&
             fields.GetValueOrDefault("SPA redirects")?.Split('\n').Any(x=>Companion.TestAddress(x)!=null)==true;
-        if(!(desktop || validation) || app.Kind is not ("OIDC" or AppKind.None or AppKind.Unreported))return app;
-        fields["Tool purpose"]=desktop?"Operator desktop client":"SSO Test App · OIDC";
+        bool pages=local && Companion.IsPages(name) && Has("Web redirects",Companion.PagesEnd);
+        if(!(desktop || validation || pages) || app.Kind is not ("OIDC" or AppKind.None or AppKind.Unreported))return app;
+        fields["Tool purpose"]=desktop?"Operator desktop client":pages?"Sign-in page preview":"SSO Test App · OIDC";
         fields["Sign-in experience"]=desktop?"Microsoft-hosted browser sign-in via MSAL on the desktop.":
-            "Microsoft-hosted browser sign-in, started from SSO Test App.";
+            pages?"Shows the sign-in pages of its user flow. It never gets a token.":"Microsoft-hosted browser sign-in, started from SSO Test App.";
         fields["Detection"]=fields.ContainsKey("EEID client")?"Active desktop client ID.":
             "Inferred from the local registration name and redirect configuration. Verify ownership before use.";
         return app with {Kind="OIDC"};

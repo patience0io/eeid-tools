@@ -65,6 +65,12 @@ function Read-Settled([scriptblock]$Read,[string]$Failure) {
     throw $Failure
 }
 
+# "contoso" is enough for contoso.onmicrosoft.com. The whole domain works too.
+function Confirm-Domain([string]$Domain,[string]$Action) {
+    $short=$Domain -replace '\.(onmicrosoft\.(com|us)|partner\.onmschina\.cn)$',''
+    $where=if($short -ne $Domain){" in $Domain"}
+    return "$(Read-Host "Type $short to $Action$where")".Trim() -in $short,$Domain
+}
 function Get-VerifiedTenant {
     $context = Get-MgContext
     if ($context.AuthType -ne $(if ($tab) { 'UserProvidedAccessToken' } else { 'Delegated' }) -or $context.TenantId -ne "$TenantId" -or $context.ClientId -ne "$ClientId") { throw 'Unexpected session.' }

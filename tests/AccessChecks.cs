@@ -11,7 +11,7 @@ internal sealed class AccessChecks:HttpMessageHandler
         sp=Guid.Parse("44444444-4444-4444-4444-444444444444"),group=Guid.Parse("55555555-5555-5555-5555-555555555555"),
         role=Guid.Parse("66666666-6666-6666-6666-666666666666");
     static readonly Guid desktop=Guid.Parse("22222222-2222-2222-2222-222222222222");
-    bool required,drift,protectedGroup,shared;
+    bool required,drift,protectedGroup,shared,off;
     readonly List<(HttpMethod method,string path,string payload)> writes=[];
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request,CancellationToken ct)
     {
@@ -28,7 +28,7 @@ internal sealed class AccessChecks:HttpMessageHandler
         if(path==$"servicePrincipals/{desktop}/appRoleAssignedTo")return Ok(new{value=new[]{
             new{resourceId=desktop,principalId=shared?group:client,principalType="Group"}}});
         if(path==$"servicePrincipals/{sp}")return Ok(new{id=sp,appId=client,servicePrincipalType="Application",appOwnerOrganizationId=tenant,
-            displayName="App",appRoleAssignmentRequired=required,accountEnabled=true,appRoles=new[]{
+            displayName="App",appRoleAssignmentRequired=required,accountEnabled=!off,appRoles=new[]{
                 new{id=role,displayName="Reader",isEnabled=true,allowedMemberTypes=new[]{"User"}},
                 new{id=group,displayName="Workload role",isEnabled=true,allowedMemberTypes=new[]{"Application"}}}});
         if(path==$"servicePrincipals/{sp}/appRoleAssignedTo")return Ok(new{value=new[]{
@@ -55,7 +55,9 @@ internal sealed class AccessChecks:HttpMessageHandler
         var restrict=state.Plan(AccessAction.Require);
         var restricted=state with{Required=true};
         var open=restricted.Plan(AccessAction.Open);
-        foreach(var plan in new[]{grant,revoke,restrict,open})
+        var turnOff=state.Plan(AccessAction.TurnOff);
+        var turnOn=(state with{Enabled=false}).Plan(AccessAction.TurnOn);
+        foreach(var plan in new[]{grant,revoke,restrict,open,turnOff,turnOn})
         {
             var script=plan.Script();
             File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"Access"+plan.Action+".ps1"),script);
@@ -63,7 +65,8 @@ internal sealed class AccessChecks:HttpMessageHandler
         }
         foreach(var invalid in new Func<AccessChange>[] {()=>state.Plan(AccessAction.Assign,client,role),
             ()=>restricted.Plan(AccessAction.Unassign,assignment:"A_a"),()=>state.Plan(AccessAction.Assign,group,group),
-            ()=>(state with{Grants=[]}).Plan(AccessAction.Require)})
+            ()=>(state with{Grants=[]}).Plan(AccessAction.Require),()=>state.Plan(AccessAction.TurnOn),()=>(state with{Enabled=false}).Plan(AccessAction.TurnOff),
+            ()=>(state with{Enabled=false}).Plan(AccessAction.Require)})
         {
             try { invalid();throw new Exception("Invalid plan accepted"); }
             catch(InvalidDataException){check(true,"Duplicate, unsupported or lockout-prone operation blocked");}
@@ -85,6 +88,15 @@ internal sealed class AccessChecks:HttpMessageHandler
         check(posts.Count==4 && posts[0].method==HttpMethod.Post && posts[0].payload.Contains(group.ToString()) &&
             posts[0].payload.Contains(role.ToString()) && posts[1].method==HttpMethod.Delete && posts[1].path==$"servicePrincipals/{sp}/appRoleAssignedTo/A_a" &&
             posts[2].payload=="{\"appRoleAssignmentRequired\":true}" && posts[3].payload=="{\"appRoleAssignmentRequired\":false}","Only reviewed app assignments and flags written");
+        posts.Clear();
+        handler.required=false;
+        await graph.ApplyAccess(turnOff,default);
+        handler.off=true;
+        try{await graph.ApplyAccess(turnOff,default);throw new Exception("Turned off twice");}
+        catch(InvalidDataException){check(posts.Count==1,"An app someone else already turned off is not changed again");}
+        await graph.ApplyAccess(turnOn,default);
+        check(posts.Count==2 && posts.All(p=>p.method==HttpMethod.Patch && p.path==$"servicePrincipals/{sp}") && posts[0].payload=="{\"accountEnabled\":false}" && posts[1].payload=="{\"accountEnabled\":true}" &&
+            turnOff.Scope=="Application.ReadWrite.All","Turning sign-in off or on changes only that setting");
         InventoryItem Tool(string name,string redirect)=>AppOwnership.IdentifyTool(new(Graph.Apps,client.ToString(),name,"OIDC",
             new(){["Audience"]="AzureADMyOrg",["Ownership"]=AppOwnership.Local,["Public client redirects"]=redirect,["SPA redirects"]=redirect}));
         check(Tool("EEID Tools - Full administration","http://localhost").DesktopClient && Tool("EEID Tools - Help desk","http://localhost").DesktopClient &&

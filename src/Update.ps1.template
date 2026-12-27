@@ -74,7 +74,7 @@
     } elseif ($Apply -and $ready.Count) {
         Write-UpdateReport | Where-Object Status -eq 'Ready' | Format-List Record,UserId,Attribute,Before,After | Out-Host
         Write-Host "Update $($ready.Count) accounts in $($tenant.Name) | $TenantId. Blank values are skipped."
-        if ((Read-Host "Type $($tenant.Domain) to update") -eq $tenant.Domain) {
+        if (Confirm-Domain $tenant.Domain 'update people') {
             $fresh = Get-VerifiedTenant
             if ($fresh.Domain -ne $tenant.Domain -or $fresh.Name -ne $tenant.Name) { throw 'Tenant changed.' }
             Test-ExtensionSchema

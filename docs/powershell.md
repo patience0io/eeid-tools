@@ -54,7 +54,7 @@ Most scripts use the same switches. A few short ones have no `-ValidateOnly`.
 | --- | --- |
 | none | Signs in, reads the tenant and shows a preview. Nothing changes |
 | `-ValidateOnly` | Checks the script and your file. Doesn't sign in |
-| `-Apply` | Shows a new preview, asks you to type the tenant's domain, reads everything again and makes the changes |
+| `-Apply` | Shows a new preview, asks you to type the tenant's domain (`contoso` is enough for `contoso.onmicrosoft.com`), reads everything again and makes the changes |
 
 - A script saved while you are connected only works for that tenant.
 - Permission to write is requested only with `-Apply`.
@@ -78,7 +78,8 @@ Most scripts use the same switches. A few short ones have no `-ValidateOnly`.
 | `EEID-SmartGroup.ps1`, `EEID-Reconcile.ps1` | Groups → Build a smart group, or its rule editor | `-Csv` when the rule is limited to a file |
 | `EEID-ApplicationAccess.ps1` | Apps → Manage access | |
 | `EEID-CreateFlow.ps1` | Sign-in → Flow templates | |
-| `EEID-ValidateFlow.ps1`, `EEID-CreateTestApp.ps1` | Test apps, and the New tenant wizard | |
+| `EEID-UserSignIn.ps1`, `EEID-UserSignIn-Preview.ps1`, `EEID-CreateTestApp.ps1` | Test user sign-in, and the New tenant wizard | |
+| `EEID-MailApp-….ps1` | Users → Email customers | `-TenantId` of your own organization |
 | `EEID-ExportConfig.ps1` | Configuration → Snapshots & recovery → Save | `-ExportPath` |
 | `EEID-ImportConfig.ps1` | Configuration → Snapshots & recovery → Recover | `-Template`, and `-BackupPath` |
 | `EEID-TenantDetails.ps1` | Overview → More | Only reads |

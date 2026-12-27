@@ -30,7 +30,7 @@ Both editions use the same Windows profile for data. Connection profiles, script
 From an unelevated PowerShell session, install for the current user. Use `/ALLUSERS` in an elevated deployment instead for a shared installation.
 
 ```powershell
-$p = Start-Process .\EeidTools-1.0.0-Setup.exe -Wait -PassThru -ArgumentList '/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG'
+$p = Start-Process .\EeidTools-1.1.0-Setup.exe -Wait -PassThru -ArgumentList '/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /LOG'
 if ($p.ExitCode) { throw "Setup exited with $($p.ExitCode)" }
 ```
 

@@ -15,7 +15,7 @@ function Get-MgContext {$sim.session}
 function Get-MgRequestContext {@{MaxRetry=$sim.retry}}
 function Set-MgRequestContext($MaxRetry){$sim.retry=$MaxRetry}
 function Disconnect-MgGraph {$sim.session=$null}
-function Read-Host($Prompt){if($sim.approve){$Prompt.Replace('Type external tenant ','').Replace('Type ','')}}
+function Read-Host($Prompt){if($sim.approve){$Prompt -replace '^Type (\S+) to .*','$1' -replace '^Type ',''}}
 function Invoke-MgGraphRequest($Method,$Uri,$Body,$OutputType,$ContentType,[switch]$SkipHttpErrorCheck){
     $r=[Net.Http.HttpResponseMessage]::new()
     if($Method -ne 'GET'){

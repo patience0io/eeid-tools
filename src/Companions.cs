@@ -22,7 +22,7 @@ internal sealed record Companion(string Name,string Repository,string Question,G
         new("\uE8A1","Read the result in plain words",
             "It shows who signed in, whether MFA was used and every claim. Tokens are read in your browser."),
         new("\uE774","Test OIDC on your computer",
-            "It runs at http://localhost:3000. Under Apps, Set up a test app registers it and links a user flow."),
+            "It runs at http://localhost:3000. Under Apps, Test user sign-in registers it and links a user flow."),
         new("\uE72E","Test SAML too",
             "SAML needs HTTPS. The project has scripts for a local certificate and for the registration."),
         new("\uE9F5","Start it with two commands",
@@ -30,9 +30,15 @@ internal sealed record Companion(string Name,string Repository,string Question,G
         "Use test customers only.","Tokens contain personal data. Remove the test app when you’re done.");
 
     // Registrations made here, and by the test app's own scripts.
-    internal const string Validation="EEID Tools - User Flow Validation - ",Own="EEID Tools - SSO Test App (OIDC ";
+    // One name for all of them: what they are for, then how they do it, then the user flow.
+    internal const string Validation="EEID Tools - User Sign-In (OIDC) - ",Saml="EEID Tools - User Sign-In (SAML) - ",Own="EEID Tools - SSO Test App (OIDC ";
+    // Small apps this app sets up itself: one for the new tenant wizard, one that only shows the sign-in pages.
+    internal const string Lab="EEID Tools - User Sign-In (Wizard) - ",Pages="EEID Tools - User Sign-In (Preview) - ",PagesEnd="https://localhost";
+    // Names from version 1.0.0 and its previews. Apps that already exist keep working.
+    internal const string OldValidation="EEID Tools - User Flow Validation - ",OldPages="EEID Tools - Sign-in Preview - ";
+    internal static bool IsPages(string? name)=>name!=null && (name.StartsWith(Pages,StringComparison.Ordinal) || name.StartsWith(OldPages,StringComparison.Ordinal));
     internal const string LocalAddress="http://localhost:3000/";
-    internal static bool IsTester(string? name)=>name!=null && (name.StartsWith(Validation,StringComparison.Ordinal) || name.StartsWith(Own,StringComparison.Ordinal));
+    internal static bool IsTester(string? name)=>name!=null && (name.StartsWith(Validation,StringComparison.Ordinal) || name.StartsWith(OldValidation,StringComparison.Ordinal) || name.StartsWith(Own,StringComparison.Ordinal));
 
     // The test app signs in at the root of its address. Entra compares it exactly, so it's always written the same way.
     internal static string? TestAddress(string? text)

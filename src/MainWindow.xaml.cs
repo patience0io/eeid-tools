@@ -30,6 +30,7 @@ public partial class MainWindow : Window
         UpdateField.FaxRefused=display.FaxRefused;
         InitializeComponent();
         SetupDisplay();
+        SetupView();
         Welcome();
         SetupConnection();
         RestoreLearning();
@@ -82,7 +83,7 @@ public partial class MainWindow : Window
         FlowId.TextChanged += (_, _) => ResetPreview();
         foreach (var box in new[] { Email, Display, Given, Surname })
             box.SelectionChanged += (_, _) => ResetPreview();
-        Closed += (_, _) => pendingSetup?.Cancel();
+        Closed += (_, _) => { pendingSetup?.Cancel(); LeaveAzure(); };
         Closing += (_, e) =>
         {
             if (running == null)
@@ -116,6 +117,7 @@ public partial class MainWindow : Window
 
     void Back(object sender, RoutedEventArgs e)
     {
+        if(ReturnFromEmails())return;
         CloseGuide();
         var client=returnToClient;
         var created=createdGroup;
@@ -211,7 +213,7 @@ public partial class MainWindow : Window
         StartWait(message,detail,stop);
         Status.Text = message;
         SwitchTenant.IsEnabled = Connection.IsEnabled = Body.IsEnabled = false;
-        AccessDialog.IsEnabled=FlowDialog.IsEnabled=ModernDialog.IsEnabled=false;
+        AccessDialog.IsEnabled=FlowDialog.IsEnabled=ThemeDialog.IsEnabled=ModernDialog.IsEnabled=false;
         try { await action(source.Token); }
         catch (Exception) when (source.IsCancellationRequested) { Status.Text = stopped??"Stopped. Recheck the directory before applying changes."; }
         catch (OperationCanceledException) { Status.Text = "Stopped. Recheck the directory before applying changes."; }
@@ -223,7 +225,7 @@ public partial class MainWindow : Window
             running = null;
             EndWait();
             Body.IsEnabled = Connection.IsEnabled = SwitchTenant.IsEnabled = true;
-            AccessDialog.IsEnabled=FlowDialog.IsEnabled=ModernDialog.IsEnabled=true;
+            AccessDialog.IsEnabled=FlowDialog.IsEnabled=ThemeDialog.IsEnabled=ModernDialog.IsEnabled=true;
             UpdateAccess();
             if(AccessDialog.Visibility==Visibility.Visible)AccessFeedback.Text=Status.Text;
             FlowFeedback.Text=ModernFeedback.Text=Status.Text;
@@ -391,7 +393,7 @@ public partial class MainWindow : Window
         Export.IsEnabled = rows.Length > 0;
     }
 
-    async Task Process(bool apply)
+    internal async Task Process(bool apply)
     {
         Apply.IsEnabled = false;
         var directory = graph!;
@@ -489,9 +491,10 @@ public partial class MainWindow : Window
     async void Execute(object sender, RoutedEventArgs e)
     {
         if (Assess || graph == null || !Apply.IsEnabled || Overlaps(graph,rows.Select(r=>r.Person.Email))) return;
+        if(NamesBlocked && guide!=null){ShowScreen(guide.Included.Single(s=>s.Name=="Columns"));return;}
         var tenant = graph.Tenant;
         var count = rows.Count(r => r.Status == "Ready");
-        var review=ProvisionReview(rows,recovery,Extras().Select(DetailName));
+        var review=ProvisionReview(rows,recovery,Extras().Select(DetailName),Usernames==null);
         if(!Confirm(tenant,$"Create {count:N0} accounts?",$"Create {count:N0} accounts",review.Message,review.Risks))return;
         await Process(true);
     }
@@ -532,6 +535,10 @@ public partial class MainWindow : Window
         // A page is locked while it checks, so a button there can’t be asked whether it is ready.
         Apply.IsEnabled=create;
         Migration.IsEnabled=convert;
+        bool told=guide!=null && !this.create.One && Made.Length>0;
+        TellCustomers.Visibility=told?Visibility.Visible:Visibility.Collapsed;
+        if(!Assess)Apply.Visibility=told?Visibility.Collapsed:Visibility.Visible;
+        if(told)DrawScreen();
         int ready=rows.Count(r=>r.Status=="Ready");
         Apply.Content=create?Counted("Create",ready,"account")+"   →":"Create accounts   →";
         Apply.ToolTip=create?null:graph==null?ConnectFirst:"Nobody on this list is ready to be created.";

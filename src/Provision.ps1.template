@@ -114,7 +114,7 @@ function New-Account($record) {
         $kinds | Group-Object | Format-Table Count,Name | Out-Host
         Write-Host "Create $($ready.Count) accounts. Verify recovery and workforce federation settings first."
         if ($passwords -and (Read-Host 'Type RESET TESTED after verifying recovery') -cne 'RESET TESTED') { Write-Warning 'No users created.'; Write-Report; return }
-        if ((Read-Host "Type $($tenant.Domain) to create accounts") -eq $tenant.Domain) {
+        if (Confirm-Domain $tenant.Domain 'create accounts') {
             $fresh = Get-VerifiedTenant
             if ($fresh.Domain -ne $tenant.Domain -or $fresh.Name -ne $tenant.Name) { throw 'Tenant changed.' }
             Test-ExtensionSchema

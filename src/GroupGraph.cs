@@ -14,6 +14,7 @@ public sealed partial class Graph
         if (apply) scopes.Add(tool.WriteScope!);
         var extensions=request.Conditions.Select(c=>c.Field).Where(f=>f.Extension).Distinct().ToArray();
         if (extensions.Length>0) scopes.Add("Application.Read.All");
+        if (request.UsesMfa) scopes.Add(MfaScope);
         if (authorize != null) await authorize(scopes.ToArray(), ct);
         await VerifyTenant(ct);
         if (extensions.Length>0)

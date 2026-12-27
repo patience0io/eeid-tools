@@ -120,11 +120,12 @@ public partial class MainWindow
         FilterBody.Children.Clear();
         bool read=KnownPolicies?.Raw!=null;
         var flows=inventory?.In(Graph.Flows).Select(f=>f.Name).Order(StringComparer.CurrentCultureIgnoreCase).ToArray()??[];
+        var themes=ThemeIssue!=null?null:inventory?.In(Graph.Themes).Select(t=>t.Name).Order(StringComparer.CurrentCultureIgnoreCase).ToArray();
         foreach(var name in AppFilters.Names)
         {
             Heading(FilterBody,name,FilterBody.Children.Count==0?0:14).FontSize=14;
             var row=new WrapPanel();
-            foreach(var (choice,count) in AppFilters.Choices(name,explorerRows,appPicks,AnswerFor,name==AppFilters.Flow?flows:null))
+            foreach(var (choice,count) in AppFilters.Choices(name,explorerRows,appPicks,AnswerFor,name==AppFilters.Flow?flows:name==AppFilters.Theme?themes:null))
             {
                 bool known=name!=AppFilters.Mfa || read;
                 var words=new TextBlock{TextWrapping=TextWrapping.NoWrap};

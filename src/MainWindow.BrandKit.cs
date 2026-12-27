@@ -179,7 +179,8 @@ public partial class MainWindow
     void PassWheel(object sender,System.Windows.Input.MouseWheelEventArgs e)
     {
         e.Handled=true;
-        DesignScroll.ScrollToVerticalOffset(DesignScroll.VerticalOffset-e.Delta);
+        var view=SignInDialog.Visibility==Visibility.Visible?SignInScroll:DesignScroll;
+        view.ScrollToVerticalOffset(view.VerticalOffset-e.Delta);
     }
 
     void PickImage(object sender,RoutedEventArgs e)

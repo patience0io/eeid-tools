@@ -29,16 +29,18 @@ Existing flows, accounts and apps don't change. The new flow has no app until yo
 
 ## Test a sign-in
 
-Select a flow and choose **Test user flow**, or select an app and choose **Test sign-in**. Check the tenant, app and address, then open your browser or a private window. **Copy link** lets you use another browser.
+Choose **Test user sign-in** on a user flow or an app. It asks one thing per page: which app, if the flow has several, what you want to see, and where the sign-in should end. A question with only one answer is skipped. The last page shows the theme and the addresses, and opens your browser or a private window. **Copy link** lets you use another browser.
 
 Use a made-up customer. Signing up creates a real account in the tenant. The app only opens the link and never sees the sign-in.
 
-| Test | What you see |
+| Card | What you see |
 | --- | --- |
-| Start at the application | The whole journey, as a customer has it. Prefer this one |
-| OIDC, SSO Test App | Every claim in the token. Start [SSO Test App](apps.md#sso-test-app) first, and import the profile in the window that opens |
-| OIDC, preview | Only the sign-in pages. Your app may show an error at the end, because it can't use the result |
-| SAML, My Apps shortcut | Can use an employee session, so start at the application for a customer journey |
+| **Start at the app** | The whole journey, as a customer has it. The best final check |
+| **Only the sign-in pages** | The user flow and theme, through a small [preview app](apps.md#only-the-sign-in-pages). Your own app doesn't change |
+| **SSO Test App** | Every claim that an app gets, through a [test app](apps.md#every-claim) with the same user flow |
+| **Start from My Apps** | Opens a SAML app from Microsoft's app list. Can use your work account, so prefer the app itself |
+
+If your choice needs a test app, the last page offers to set it up with the same user flow.
 
 Close other private windows first, because they can share a session. If no app is linked to the flow, you can [set up a test app](apps.md#set-up-a-test-app).
 

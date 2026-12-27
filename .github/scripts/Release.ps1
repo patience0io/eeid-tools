@@ -21,7 +21,8 @@ function Get-ReleaseNotes {
     $pattern='(?ms)^##[ \t]+\['+[regex]::Escape($Version)+'\](?:[ \t]+-[ \t]+[^\r\n]*)?[ \t]*\r?\n(.*?)(?=^##[ \t]+|\z)'
     $sections=[regex]::Matches((Get-Content "$root/CHANGELOG.md" -Raw),$pattern)
     if($sections.Count -ne 1 -or !$sections[0].Groups[1].Value.Trim()){throw "Expected one nonempty ## [$Version] section in CHANGELOG.md."}
-    $sections[0].Groups[1].Value.Trim()
+    # A release page can't open links relative to the repository. Point them at the files of this version.
+    $sections[0].Groups[1].Value.Trim() -replace '\]\((?![a-z][a-z0-9+.-]*:|[#/])(?:\./)?',"](https://github.com/$repo/blob/$tag/"
 }
 
 function Read-GitHub($route,$query){

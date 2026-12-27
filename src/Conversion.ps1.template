@@ -41,7 +41,7 @@ if (!$Apply) { Show-Plan; return }
 Show-Plan | Format-List | Out-Host
 if (!$Journal -or $plans.Count -ne $records.Count) { Write-Warning 'Supply a fresh journal and resolve all blocked rows. No changes made.'; Show-Plan; return }
 Write-Host 'Try this with one test customer first. There is no automatic way back.'
-if ((Read-Host "Type $($tenant.Domain) to continue") -ne $tenant.Domain -or (Read-Host 'Type OTP PILOT') -cne 'OTP PILOT') { throw 'Not confirmed.' }
+if (!(Confirm-Domain $tenant.Domain 'continue') -or (Read-Host 'Type OTP PILOT') -cne 'OTP PILOT') { throw 'Not confirmed.' }
 $fresh = Get-VerifiedTenant
 if ($fresh.Name -ne $tenant.Name -or $fresh.Domain -ne $tenant.Domain) { throw 'Changed tenant.' }
 Assert-Flow

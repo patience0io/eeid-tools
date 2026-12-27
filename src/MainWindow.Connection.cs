@@ -101,7 +101,7 @@ public partial class MainWindow
             AddTool("App access and testing",
                 new("Review password recovery","Check email and SMS policy targeting before discarding passwords.","Policy.Read.AuthenticationMethod"),
                 new("Find assigned groups","Read enterprise applications and existing group assignments. Membership changes require Group membership.", "Application.Read.All"),
-                new("Test user flows","Find the apps linked to a flow and inspect their sign-in destinations.","Application.Read.All","EventListener.Read.All"));
+                new("Test user sign-in","Find the apps linked to a flow and inspect their sign-in destinations.","Application.Read.All","EventListener.Read.All"));
             AddTool("Reports",Operation(Goal.TenantUsers,"Tenant users","Read basic profiles."));
             UpdatePermissionSummary();
             return;
@@ -115,7 +115,9 @@ public partial class MainWindow
         AddTool("Groups",
             Operation(Goal.AddMembers,"Manage group members","Find users and groups, compare membership and add or remove members."),
             Operation(Goal.CreateGroup,"Create security groups","Check for existing groups and create security groups."),
-            new("Reconcile by extension attribute","Read application definitions to validate a custom membership rule.","Application.Read.All"));
+            new("Reconcile by extension attribute","Read application definitions to validate a custom membership rule.","Application.Read.All"),
+            new("Set up jobs in Azure","Create the app registration that an automated job signs in with. An administrator still approves what the job may do.","Application.Read.All","Application.ReadWrite.All"),
+            new("Smart groups by MFA method","See which MFA methods people have set up. Your account also needs a role such as Authentication Administrator or Global Reader.",Graph.MfaScope));
         AddTool("Reports",
             Operation(Goal.TenantUsers,"Tenant users","Read basic user profiles for the directory report."),
             Operation(Goal.AppSignIns,"Application sign-ins","Read sign-in logs to identify users of an application."),
@@ -126,6 +128,7 @@ public partial class MainWindow
             new("Apply or restore branding","Set up company branding, apply templates, restore assets or create a non-default theme in a lab.","OrganizationalBranding.ReadWrite.All"),
             new("Turn the modernized UX on or off (preview)","Change the tenant-wide sign-in preview. This grants broad organization settings access.","Organization.ReadWrite.All"),
             new("Create, import or assign user flows","Create flows from templates, import supported settings or change which flow an app uses.","EventListener.Read.All","EventListener.ReadWrite.All"),
+            new("Assign themes to apps (preview)","See which apps use a theme and change it.","OrganizationalBranding.Read.All","EventListener.Read.All","EventListener.ReadWrite.All"),
             new("Import email policy","Compare and update email authentication settings.","Policy.Read.AuthenticationMethod","Policy.ReadWrite.AuthenticationMethod"));
         AddTool("Overview, Apps, Sign-in and MFA",
             new("Verify a lab account","Look up the returned user object ID after a customer sign-in. No profile fields are shown.","User.ReadBasic.All"),
@@ -183,7 +186,7 @@ public partial class MainWindow
     }
 
     bool StandardTask(CheckBox box)=>!((PermissionTask)box.Content).Scopes.Any(s=>
-        s is "Policy.Read.All" or "SignInIdentifier.Read.All" or "Application.ReadWrite.All" or "Organization.ReadWrite.All" or "AppRoleAssignment.ReadWrite.All" or "Directory.Read.All" || registerHelpDesk && s=="User.ManageIdentities.All");
+        s is "Policy.Read.All" or "SignInIdentifier.Read.All" or "Application.ReadWrite.All" or "Organization.ReadWrite.All" or "AppRoleAssignment.ReadWrite.All" or "Directory.Read.All" or Graph.MfaScope || registerHelpDesk && s=="User.ManageIdentities.All");
     void ChooseAllTools(object sender,RoutedEventArgs e)=>SetPermissions(
         permissionTasks.Where(box=>sender!=SelectTools || StandardTask(box)),sender==SelectTools);
 

@@ -5,6 +5,12 @@ function Test-Eligible($User) {
     return $User.accountEnabled -eq $true -and $User.userType -eq 'Member' -and $signIns.Count -gt 0
 }
 function Test-SmartRule($User,$Conditions,[bool]$Any) {
+    # Someone who fails on their profile is outside, whatever their MFA. It isn't even read for them.
+    $plain=@($Conditions | Where-Object { $_.Attribute -notlike 'mfa*' })
+    if(!$Any -and $plain.Count -and $plain.Count -lt @($Conditions).Count){
+        $first=Test-SmartRule $User $plain $false
+        if($first -ne 'Match'){return $first}
+    }
     $pass=!$Any
     $missing=$false
     foreach($c in $Conditions){
@@ -36,4 +42,72 @@ function Test-SmartRule($User,$Conditions,[bool]$Any) {
     if($missing -and !($Any -and $pass)){return 'Unknown'}
     if($pass){return 'Match'}
     return 'Outside'
+}
+# MFA isn't part of a profile, so it is read from the sign-in methods and then looks like four more attributes.
+function Test-NeedsMfa($User,$Conditions,[bool]$Any) {
+    $plain=@($Conditions | Where-Object { $_.Attribute -notlike 'mfa*' })
+    if($plain.Count -eq @($Conditions).Count){return $false}
+    if(!$plain.Count){return $true}
+    return ((Test-SmartRule $User $plain $Any) -eq 'Match') -ne $Any
+}
+function ConvertTo-MfaFacts($Methods) {
+    $kinds=@($Methods | ForEach-Object { "$($_.'@odata.type')".Replace('#microsoft.graph.','').Replace('AuthenticationMethod','') })
+    $counted='fido2','softwareOath','microsoftAuthenticator','phone','windowsHelloForBusiness','platformCredential','hardwareOath','external'
+    # Everyone with an email address can get a code, so nobody sets that up. The others are not a second factor.
+    $ignored='password','email','temporaryAccessPass','qrCodePin'
+    $strange=@($kinds | Where-Object { $_ -cnotin $counted -and $_ -cnotin $ignored }).Count -gt 0
+    $facts=@{}
+    foreach($fact in @{mfaSetUp=$counted;mfaPasskey=@('fido2');mfaAuthenticator=@('softwareOath','microsoftAuthenticator');mfaPhone=@('phone')}.GetEnumerator()){
+        # Without an answer when a method is unknown and could be the one that is asked for.
+        if(@($kinds | Where-Object { $_ -cin $fact.Value }).Count){$facts[$fact.Key]=$true}elseif(!$strange){$facts[$fact.Key]=$false}
+    }
+    return $facts
+}
+# Asks for 20 people at a time, the most Graph takes. A person who can't be read has no answer. Any other gap stops the run.
+function Read-MfaMethods([string[]]$Ids) {
+    $found=@{}
+    $read=0
+    $refused=$false
+    for($at=0;$at -lt $Ids.Count;$at+=20){
+        $left=@($Ids[$at..([Math]::Min($at+19,$Ids.Count-1))])
+        $stuck=0
+        while($left.Count){
+            $body=@{requests=@($left | ForEach-Object { @{id=$_;method='GET';url="/users/$_/authentication/methods"} })} | ConvertTo-Json -Depth 5 -Compress
+            $answer=Invoke-MgGraphRequest -Method POST -Uri 'https://graph.microsoft.com/v1.0/$batch' -ContentType 'application/json' -Body $body
+            $again=@()
+            $wait=0
+            foreach($id in $left){
+                $reply=@($answer.responses | Where-Object { $_.id -eq $id })[0]
+                $status=if($reply){[int]$reply.status}else{429}
+                if($status -eq 200){
+                    $read++
+                    $found[$id]=if(!$reply.body.'@odata.nextLink'){ConvertTo-MfaFacts @($reply.body.value)}
+                }
+                elseif($status -in 401,403,404){$found[$id]=$null;if($status -ne 404){$refused=$true}}
+                elseif($status -in 408,429 -or $status -ge 500){
+                    $again+=$id
+                    if($reply.headers.'Retry-After'){$wait=[Math]::Max($wait,[int]$reply.headers.'Retry-After')}
+                }
+                else{throw "MFA methods could not be read (HTTP $status). No changes."}
+            }
+            if($refused -and !$read){throw 'MFA methods can not be read. Check UserAuthenticationMethod.Read.All and the role of the account. No changes.'}
+            if(!$again.Count){break}
+            $stuck=if($again.Count -lt $left.Count){0}else{$stuck+1}
+            if($stuck -eq 6){throw 'MFA methods could not be read for everyone. No changes.'}
+            Start-Sleep -Seconds ([Math]::Min(300,[Math]::Max($wait,[Math]::Pow(2,$stuck))))
+            $left=$again
+        }
+    }
+    return $found
+}
+function Add-MfaFacts($People) {
+    if(!@($People).Count){return}
+    $found=Read-MfaMethods @($People | ForEach-Object { "$($_.id)" })
+    foreach($person in $People){
+        $facts=$found["$($person.id)"]
+        if(!$facts){continue}
+        foreach($name in $facts.Keys){
+            if($person -is [Collections.IDictionary]){$person[$name]=$facts[$name]}else{$person | Add-Member -NotePropertyName $name -NotePropertyValue $facts[$name] -Force}
+        }
+    }
 }

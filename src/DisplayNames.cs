@@ -47,7 +47,7 @@ public sealed partial class Graph
 }
 
 // Everything needed to run the job in Azure, with or without this app.
-internal sealed record NameHandoff(Guid Tenant,string TenantName,bool LastFirst,bool Partial,bool Hourly,Deployment? Azure)
+internal sealed record NameHandoff(Guid Tenant,string TenantName,bool LastFirst,bool Partial,bool Hourly)
 {
     internal const string File="DisplayNames.ps1",Book="EEID-DisplayNames";
     string Often=>Hourly?"every hour":"once a day";
@@ -59,7 +59,7 @@ internal sealed record NameHandoff(Guid Tenant,string TenantName,bool LastFirst,
     internal Dictionary<string,string> Files()=>new()
     {
         [File]=Runbook(),
-        ["Deploy.ps1"]=Deployment.ForFolder(Tenant,Azure,File,Book),
+        ["Deploy.ps1"]=Deployment.ForFolder(Tenant,File,Book),
         ["START-HERE.md"]=$"""
             # Populate unknown display names
 
@@ -74,7 +74,7 @@ internal sealed record NameHandoff(Guid Tenant,string TenantName,bool LastFirst,
 
             ## Set it up
 
-            {SetupFolder.Steps(Azure,File,Often,Tenant,"Add an alert for failed jobs. Run one job at a time.")}
+            {SetupFolder.Steps(File,Often,Tenant,"Add an alert for failed jobs. Run one job at a time.")}
 
             See `ROLLBACK.md` to stop or undo.
             """,
@@ -83,13 +83,13 @@ internal sealed record NameHandoff(Guid Tenant,string TenantName,bool LastFirst,
 
             Create one app registration in the external tenant `{Tenant}`, used only for this job.
 
-            | When | Microsoft Graph application permissions |
+            | For | Microsoft Graph application permissions |
             |---|---|
-            | Preview | `User.Read.All` |
-            | After the test plan passes | Add `User.ReadUpdate.All` |
+            | Reading | `User.Read.All` |
+            | Changing names | `User.ReadUpdate.All` |
 
             - Use a certificate, not a client secret. Upload the public part to the app and the private part to the Automation account.
-            - An administrator must grant consent in the external tenant.
+            - An administrator grants consent for both at once in the external tenant. The job changes nothing while **ApplyTo** is empty.
             - `User.ReadUpdate.All` can change the profile of anyone in the tenant. Limit who can edit the runbook and use the certificate.
             - The job warns when the certificate expires within 14 days.
             """,
@@ -101,7 +101,7 @@ internal sealed record NameHandoff(Guid Tenant,string TenantName,bool LastFirst,
             1. Sign up a test customer through your user flow and enter a first and last name. In Entra, their display name is `unknown`. If it isn't, this tenant doesn't need the job.
             2. Run it. **Named** shows how many people would get a name. Compare it with the check in {Product.Name}.
             3. **WithoutName** counts people without enough of a name. If it keeps growing, ask for first and last name in the user flow.
-            4. Grant the write permission and set ApplyTo to `{Tenant}`. Run it once and open the test customer in Entra.
+            4. Set ApplyTo to `{Tenant}`. Run it once and open the test customer in Entra.
             5. Run it again. **Named** should be 0.
             """,
         ["ROLLBACK.md"]=$"""

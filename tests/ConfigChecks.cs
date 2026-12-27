@@ -133,6 +133,14 @@ sealed class ConfigChecks : HttpMessageHandler
         other["apps"]![0]!["id"]=other["apps"]![1]!["id"]!.ToString();
         try{TenantConfig.Parse(other.ToJsonString());throw new Exception("Duplicate app accepted");}
         catch(InvalidDataException){check(true,"A snapshot with two apps under one ID is refused");}
+        // Files from version 1.0 don't list what they hold, and have no groups or themes.
+        var old=System.Text.Json.Nodes.JsonNode.Parse(before.Json)!;
+        foreach(var app in old["apps"]!.AsArray())app!.AsObject().Remove("holds");
+        var themed=WithApps(Destination,[..Apps.Select(a=>a with{Fields=new(a.Fields){["Theme"]="Winter"}})]);
+        var plan=ConfigPlan.Compare(TenantConfig.Parse(old.ToJsonString()),themed,Areas.Apps);
+        check(plan.Rows.All(r=>r.Comparison=="Same") && plan.Skipped.Contains("Theme"),"Settings that an older snapshot didn't save are named, not shown as changes");
+        var unread=System.Text.Json.Nodes.JsonNode.Parse(WithApps(Destination,[..Apps.Select(a=>a with{Fields=new(a.Fields){["Theme"]="Unavailable"}})]).Json)!;
+        check(unread["apps"]![0]!["unread"]!["Theme"]!=null && ConfigPlan.Compare(themed,TenantConfig.Parse(unread.ToJsonString()),Areas.Apps) is {Skipped:["Theme"]} && AppList.Gaps(TenantConfig.Parse(unread.ToJsonString())).Single()=="Theme","A setting that couldn't be read is never compared as empty");
         try{ConfigPlan.Compare(before,Destination,Areas.Apps);throw new Exception("Missing apps accepted");}
         catch(InvalidDataException){check(true,"A snapshot without apps is never read as a tenant without apps");}
     }

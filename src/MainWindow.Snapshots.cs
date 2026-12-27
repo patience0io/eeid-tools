@@ -29,7 +29,7 @@ public partial class MainWindow
         (Areas.Branding,"\uE790","Company branding","Colors, text, images and custom CSS in every language."),
         (Areas.Flows,"\uE8AB","User flows","Sign-up questions, sign-in methods and linked apps."),
         (Areas.Authentication,"\uE715","Email codes","Whether customers can use a code from their email."),
-        (Areas.Apps,"\uE74C","Apps","Redirects, roles, permissions and access settings. No secrets.")];
+        (Areas.Apps,"\uE74C","Apps","Addresses, assigned groups, theme, roles and permissions. No secrets.")];
 
     void SetupSnapshots()
     {
@@ -64,7 +64,7 @@ public partial class MainWindow
                 {Included=()=>snap.Task==SnapshotTask.Save,Next="Save snapshot…",Needs=AreaNeeds,Leave=SaveSnapshotFile},
             new("Saved","Your snapshot is saved","",DrawSaved){Included=()=>snap.Task==SnapshotTask.Save,Next="Finish"},
             new("Snapshot","Which snapshot?","Choose a file that was saved here or by the snapshot script.",DrawFirst)
-                {Included=Reads,Needs=()=>snap.First==null?"Choose a snapshot":null},
+                {Included=Reads,Needs=()=>snap.First==null?"Choose a snapshot":snap.Task==SnapshotTask.Recover && (snap.First.Included & Areas.All)==0?"Choose a snapshot with other settings":null},
             new("Compare with","What do you want to compare it with?","",DrawSecond)
                 {Included=()=>snap.Task==SnapshotTask.Compare,Needs=()=>snap.Live==null || snap.Live==false && snap.Second==null?"Choose an option":snap.Live==true && graph==null?"Connect a tenant to continue":null},
             new("Settings","Which settings?","",DrawSnapshotAreas){Included=Reads,Needs=AreaNeeds},
@@ -85,8 +85,20 @@ public partial class MainWindow
         if(chosen.HasFlag(Areas.Branding))write.Add("OrganizationalBranding.ReadWrite.All");
         if(chosen.HasFlag(Areas.Flows)){read.Add("EventListener.Read.All");write.Add("EventListener.ReadWrite.All");}
         if(chosen.HasFlag(Areas.Authentication)){read.Add("Policy.Read.AuthenticationMethod");write.Add("Policy.ReadWrite.AuthenticationMethod");}
-        if(chosen.HasFlag(Areas.Apps))read.Add("Application.Read.All");
-        return new(snap.Task==SnapshotTask.Save?"Save a snapshot":snap.Task==SnapshotTask.Compare?"Compare tenants":"Recover settings",[..read],snap.Task==SnapshotTask.Recover?[..write]:[]);
+        if(chosen.HasFlag(Areas.Apps))read.AddRange(["Application.Read.All","EventListener.Read.All","IdentityProvider.Read.All","OrganizationalBranding.Read.All"]);
+        if(AppToRead is {} app)read.AddRange([..app.Mfa?["Policy.Read.All"]:Array.Empty<string>(),..app.Consent?["Directory.Read.All"]:Array.Empty<string>()]);
+        return new(snap.Task==SnapshotTask.Save?"Save a snapshot":snap.Task==SnapshotTask.Compare?"Compare tenants":"Recover settings",[..read.Distinct()],snap.Task==SnapshotTask.Recover?[..write]:[]);
+    }
+
+    // A file with one app is compared with only that app, including the optional parts that it holds.
+    AppChoice? AppToRead
+    {
+        get
+        {
+            if(snap.Task!=SnapshotTask.Compare || snap.First is not {OnlyApp:{Length:>0} name} first || JsonNode.Parse(first.Json)!["apps"]![0] is not {} app)return null;
+            var holds=AppList.Holds(app);
+            return new(app["id"]!.ToString(),name,holds.Contains(AppList.Mfa),holds.Contains(AppList.Delegated));
+        }
     }
 
     // Settings that every chosen file holds. Recovery leaves out apps.
@@ -119,7 +131,7 @@ public partial class MainWindow
         return actions;
     }
 
-    static string Titled(TenantConfig snapshot)=>$"{snapshot.TenantName}, {snapshot.Captured.ToLocalTime():d MMM yyyy, HH:mm}";
+    static string Titled(TenantConfig snapshot)=>$"{(snapshot.OnlyApp is {Length:>0} app?app+" in ":"")}{snapshot.TenantName}, {snapshot.Captured.ToLocalTime():d MMM yyyy, HH:mm}";
 
     void DrawSaved(StackPanel body)
     {
@@ -139,7 +151,9 @@ public partial class MainWindow
             DrawScreen();
         },quiet:snap.First!=null);
         if(snap.Issue!="")Tip(body,snap.Issue,true);
-        if(snap.Task==SnapshotTask.Recover && snap.First is {} source && graph!=null && source.TenantId!=graph.Tenant.Id)
+        if(snap.Task==SnapshotTask.Recover && snap.First is {} apps && (apps.Included & Areas.All)==0)
+            Tip(body,"This snapshot only holds "+(apps.OnlyApp!=null?"an app":"apps")+". You can compare apps here, but not put them back. Change them in Entra.",true);
+        else if(snap.Task==SnapshotTask.Recover && snap.First is {} source && graph!=null && source.TenantId!=graph.Tenant.Id)
             Tip(body,$"This snapshot is from {source.TenantName}. You are connected to {graph.Tenant.Name}, so its settings are copied there. User flows are matched by name, and new ones start without apps.",true);
     }
 
@@ -256,7 +270,7 @@ public partial class MainWindow
         TenantConfig? target=null;
         var plan=snap;
         if(!await ConfigBusy("Reading the current settings…",async ct=>{
-            target=await directory.Capture(Chosen,ct);
+            target=await directory.Capture(Chosen,ct,only:AppToRead);
             Status.Text="Nothing was changed.";
         }))
         {
@@ -284,6 +298,7 @@ public partial class MainWindow
         ResultColumn.Visibility=Visibility.Collapsed;
         ConfigPair.Text=recover?$"{Titled(first)}   →   {target.TenantName}":$"{Titled(first)}   compared with   {(live?target.TenantName+" now":Titled(target))}";
         ConfigSummary.Text=string.Join("   ·   ",plan.Rows.GroupBy(r=>recover?r.Plan:r.Comparison).OrderBy(g=>g.Key is "Same" or "Already the same").Select(g=>$"{g.Count():N0} {ConfigChange.Count(g.Key)}"));
+        if(plan.Skipped.Length>0)ConfigSummary.Text+=(ConfigSummary.Text==""?"":"\n")+"Not compared, because only one side has it: "+string.Join(", ",plan.Skipped);
         ConfigPrompt.Text=plan.Rows.Length==0?"There is nothing to compare in these settings":"No differences";
         ConfigNote.Text=plan.Rows.Length==0?"Neither side has any of the chosen settings.":"Everything you chose is the same on both sides.";
         ListChanges();

@@ -42,6 +42,8 @@ public partial class MainWindow
         waitSlow.Tick+=(_,_)=>{waitSlow.Stop();wait.Slow=true;DrawWait();};
         // Any change around it: the window, the PowerShell panel, or a dialog that opens or closes. A panel that
         // comes back at the height it had before reports no new size, so watching sizes isn't enough.
+        CompactView.SetPlaced(WaitShade,true);
+        CompactView.SetPlaced(WaitCard,true);
         WaitPanel.LayoutUpdated+=(_,_)=>PlaceWait();
         // What a task reports at the bottom of the window also shows on the card.
         System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty,typeof(TextBlock)).AddValueChanged(Status,(_,_)=>{
@@ -278,7 +280,7 @@ public partial class MainWindow
     void PlaceWait()
     {
         if(WaitPanel.Visibility!=Visibility.Visible)return;
-        bool covered=new UIElement[]{SignInDialog,DesignPanel,SnapshotPanel,AboutDialog,AccessDialog,FlowDialog,ModernDialog,Login}.Any(d=>d.Visibility==Visibility.Visible);
+        bool covered=new UIElement[]{SignInDialog,DesignPanel,SnapshotPanel,AboutDialog,AccessDialog,FlowDialog,ThemeDialog,ModernDialog,Login}.Any(d=>d.Visibility==Visibility.Visible);
         double below=covered?0:Foot.ActualHeight+(ShellPanel.Visibility==Visibility.Visible?ShellPanel.ActualHeight:0);
         WaitShade.Margin=new Thickness(0,0,0,below);
         // With a tall PowerShell panel, the card may stand in front of it.

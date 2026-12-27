@@ -312,6 +312,13 @@ function Invoke-SmartFake($Method,$Uri,$Body) {
     $path=$Uri.Substring('https://graph.microsoft.com/v1.0/'.Length)
     $fake=$simulation.smart
     $parts=$path.Split('?')[0].Split('/')
+    if ($path -eq '$batch') {
+        return @{responses=@(($Body | ConvertFrom-Json).requests | ForEach-Object {
+            $fake.asked.Add($_.id)
+            $kind=$fake.methods[[int]"$($_.id[-1])"]
+            if ($kind -eq 'denied') { @{id=$_.id;status=403} } else { @{id=$_.id;status=200;body=@{value=@(@{'@odata.type'="#microsoft.graph.${kind}AuthenticationMethod"})}} }
+        })}
+    }
     if ($Method -ne 'GET') {
         $fake.writes.Add("$Method $path")
         if ($Method -eq 'DELETE' -and $path -match '^groups/[^/]+/members/[^/]+/\$ref$') { $null=$fake.members[$parts[1]].Remove($parts[3]) }
@@ -345,6 +352,18 @@ Assert-Check (($smart.writes -join ' ') -match '^POST \S+ POST \S+ DELETE \S+ DE
     ($smart.members[$smart.second] -join '').EndsWith('3')) 'Exported script updates both groups, additions first'
 $null=& $scan @baseArgs -Apply
 Assert-Check ($smart.writes.Count -eq 4) 'Exported smart group script changes nothing on a second run'
+
+# The same script with a rule about MFA: vendors with an authenticator app.
+$smart.writes.Clear()
+$smart.asked=[Collections.Generic.List[string]]::new()
+$smart.members[$smart.first]=[Collections.Generic.List[string]]@(2,3,4,6 | ForEach-Object { "00000000-0000-0000-0000-00000000000$_" })
+$smart.methods=@{3='softwareOath';6='password'}
+$scan=Join-Path $folder SmartMfaScan.ps1
+$result=@(& $scan @baseArgs)
+Assert-Check ((Get-Actions $result $smart.first) -eq 'Remove2 Keep3 Unknown4 Remove6' -and (($smart.asked | ForEach-Object { $_[-1] } | Sort-Object) -join '') -eq '36' -and !$smart.writes.Count) 'Exported MFA rule reads methods only for people whose profile fits'
+$smart.methods[3]='denied'; $smart.methods[6]='softwareOath'
+$result=@(& $scan @baseArgs)
+Assert-Check ((Get-Actions $result $smart.first) -eq 'Remove2 Unknown3 Unknown4 Keep6') 'Exported MFA rule keeps someone whose methods can not be read'
 $simulation.smart=$null
 
 function Invoke-ConfigurationFake($Method,$Uri,$Body,$Headers,$InputFilePath) {

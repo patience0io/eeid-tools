@@ -19,6 +19,28 @@ sealed class SmartChecks : HttpMessageHandler
     readonly Dictionary<string,object?> edited=[];
     public void Reset(){Writes.Clear();edited.Clear();}
     static readonly Guid Service=Guid.NewGuid();
+    // Sign-in methods for each person. "denied" can't be read, and Busy people are answered on a later try.
+    public readonly Dictionary<Guid,string[]> Methods=new(){[P(1)]=["password"],[P(2)]=["password","fido2"],[P(3)]=["softwareOath","phone"],[P(4)]=["email"],[P(5)]=["denied"],[P(8)]=["somethingNew"]};
+    public readonly HashSet<Guid> Busy=[];
+    public readonly List<Guid[]> Batches=[];
+    public readonly List<TimeSpan> Pauses=[];
+    public bool AlwaysBusy,Denied;
+    HttpResponseMessage Batch(JsonElement body)
+    {
+        var asked=body.GetProperty("requests").EnumerateArray().Select(r=>r.GetProperty("id").GetGuid()).ToArray();
+        if(asked.Length>20 || body.GetProperty("requests").EnumerateArray().Any(r=>r.GetProperty("method").GetString()!="GET" || r.GetProperty("url").GetString()!=$"/users/{r.GetProperty("id").GetString()}/authentication/methods"))
+            throw new Exception("Unexpected batch");
+        lock(Batches)
+        {
+            Batches.Add(asked);
+            return new(){Content=JsonContent.Create(new{responses=asked.Reverse().Select(id=>{
+                if(AlwaysBusy || Busy.Remove(id))return (object)new{id,status=429,headers=new Dictionary<string,string>{["Retry-After"]="7"},body=new{error=new{code="TooManyRequests"}}};
+                var kinds=Methods.GetValueOrDefault(id,["password"]);
+                return Denied || kinds.Contains("denied")?new{id,status=403,body=new{error=new{code="Forbidden"}}}:
+                    new{id,status=200,body=new{value=kinds.Select(k=>new Dictionary<string,string>{["@odata.type"]=$"#microsoft.graph.{k}AuthenticationMethod",["id"]="1"})}};
+            })})};
+        }
+    }
 
     static object User(int n,string? type,string signIn="emailAddress",string issuer="example.org",bool enabled=true,string? end=null)=>new Dictionary<string,object?>{
         ["id"]=P(n),["displayName"]="Person "+n,["accountEnabled"]=enabled,["userType"]="Member",["identities"]=new[]{new{signInType=signIn,issuer,issuerAssignedId="p"+n+"@example.org"}},
@@ -31,6 +53,7 @@ sealed class SmartChecks : HttpMessageHandler
     {
         static HttpResponseMessage Json(object item)=>new(){Content=JsonContent.Create(item)};
         string path=request.RequestUri!.AbsolutePath[6..],query=Uri.UnescapeDataString(request.RequestUri.Query);
+        if(path=="$batch")return Batch(await request.Content!.ReadFromJsonAsync<JsonElement>(ct));
         if(request.Method!=HttpMethod.Get)
         {
             Writes.Add(request.Method+" "+path);
@@ -76,7 +99,7 @@ sealed class SmartChecks : HttpMessageHandler
     public static async Task<(Graph Graph,SmartChecks Fake)> Connect()
     {
         var fake=new SmartChecks();
-        var graph=new Graph(new HttpClient(fake),_=>Task.FromResult("fake"),Tenant);
+        var graph=new Graph(new HttpClient(fake),_=>Task.FromResult("fake"),Tenant){Pause=(wait,_)=>{fake.Pauses.Add(wait);return Task.CompletedTask;}};
         await graph.VerifyTenant(default);
         return(graph,fake);
     }
@@ -155,13 +178,71 @@ sealed class SmartChecks : HttpMessageHandler
         var folder=Path.Combine(AppContext.BaseDirectory,"handoff");
         if(Directory.Exists(folder))Directory.Delete(folder,true);
         Directory.CreateDirectory(folder);
-        var handoff=new SmartHandoff(saved,"Contoso External","Birthright access",false,null);
+        var handoff=new SmartHandoff(saved,"Contoso External","Birthright access",false);
         var first=handoff.Save(folder);
-        var second=(handoff with{Azure=new(Tenant,Guid.NewGuid(),Guid.NewGuid(),"identity-rg","eeid-automation","eastus","EEID-PowerShell74","EEID-SmartGroups")}).Save(folder);
+        var second=handoff.Save(folder);
         check(Path.GetFileName(first)=="EEID-Birthright-access" && Path.GetFileName(second)=="EEID-Birthright-access-2" && Directory.GetFiles(first).Length==8,"Each save makes a new folder with every document");
         var all=string.Concat(Directory.GetFiles(folder,"*",SearchOption.AllDirectories).Select(File.ReadAllText));
         check(!System.Text.RegularExpressions.Regex.IsMatch(all,"__[A-Z]+__|# (SHARED|RULE|SMART)\\r?\\n") && File.ReadAllText(Path.Combine(first,"START-HERE.md")).Contains("CustomerType is Vendor") &&
             File.ReadAllText(Path.Combine(first,"PERMISSIONS.md")).Contains("Application.Read.All"),"The folder explains the rule and leaves no placeholder");
         await Reject(()=>{SmartHandoff.Runbook(saved with{Scoped=true});return Task.CompletedTask;},"CSV rules can't be scheduled");
+        await Mfa(check);
+    }
+
+    // Rules about MFA methods. Someone who can't be read is never treated as someone without MFA.
+    static async Task Mfa(Action<bool,string> check)
+    {
+        var (graph,fake)=await Connect();
+        var service=new Groups(graph);
+        var numbers=Enumerable.Range(1,9).ToDictionary(P);
+        async Task<string> Decide(GroupRequest rule)
+        {
+            fake.Batches.Clear();
+            var plan=await service.Preview(rule,(_,_)=>{},default);
+            return string.Join(" ",plan.Rows.Where(r=>r.Action!="Skip").OrderBy(r=>numbers[r.Id!.Value]).Select(r=>r.Action+numbers[r.Id!.Value]));
+        }
+        string Asked()=>string.Join("",fake.Batches.SelectMany(b=>b).Select(id=>numbers[id]).Order());
+        async Task<string> Refused(GroupRequest rule)
+        {
+            try{await service.Preview(rule,(_,_)=>{},default);return "";}catch(InvalidDataException e){return e.Message;}
+        }
+        GroupRequest Rule(string name,string value)=>new(Goal.Reconcile,Customers,Attribute:new(-1,name,"Boolean"),Expected:value,Prune:true,Limit:10000);
+        var none=Rule(MfaFacts.SetUp,"false");
+        fake.Busy.Add(P(1));
+        check(await Decide(none)=="Add1 Remove2 Remove3 Keep4 Unknown5 Unknown8 Keep9" && fake.Pauses.SequenceEqual([TimeSpan.FromSeconds(7)]) && Asked()=="11234589",
+            "People without MFA are found. An email code doesn't count, and anyone who can't be read is left alone");
+        var plan=await service.Preview(none,(_,_)=>{},default);
+        check(plan.Rows.Single(r=>r.Id==P(2)).Detail=="MFA is set up" && plan.Rows.Single(r=>r.Id==P(5)).Detail=="MFA couldn’t be checked · not added","Every MFA decision says why");
+        check(await Decide(Rule(MfaFacts.Passkey,"true"))=="Keep2 Remove3 Remove4 Unknown5 Unknown8 Remove9","Passkey users are found");
+        check(await Decide(Rule(MfaFacts.Authenticator,"true"))=="Remove2 Keep3 Remove4 Unknown5 Unknown8 Remove9","Authenticator app users are found");
+        var mixed=Rule(MfaFacts.Authenticator,"true") with{More=[new(new(-1,Prefix+"CustomerType"),"Equals","Vendor")]};
+        check(await Decide(mixed)=="Remove2 Keep3 Unknown4 Unknown5 Remove9" && Asked()=="359","Methods are only read for people whose profile fits");
+        check(await Decide(mixed with{Any=true})=="Remove2 Keep3 Unknown4 Add5 Unknown8 Keep9" && Asked()=="1248","Methods aren't read for people who already belong");
+        fake.Methods[P(2)]=[];
+        fake.Methods[P(3)]=["password"];
+        plan=await service.Preview(Rule(MfaFacts.Passkey,"true"),(_,_)=>{},default);
+        check(plan.CanApply && plan.Emptied==null,"A group of passkey users may become empty");
+        fake.Denied=true;
+        check((await Refused(none)).Contains("Authentication Administrator") && fake.Writes.Count==0,"Without access to methods the preview stops and says what is missing");
+        fake.Denied=false;
+        fake.AlwaysBusy=true;
+        check((await Refused(none)).Contains("Nothing was decided"),"Without an answer nothing is decided");
+        fake.AlwaysBusy=false;
+        fake.Batches.Clear();
+        var crowd=Enumerable.Range(100,130).Select(P).ToArray();
+        int last=0;
+        var read=await graph.ReadMfa(crowd,(done,_)=>last=done,default);
+        check(read.Count==130 && last==130 && fake.Batches.Count==7 && read.Values.All(f=>f![MfaFacts.SetUp]==false),"Methods are read for 20 people at a time");
+        var person=await service.Explain(Rule(MfaFacts.Passkey,"true"),"p3@example.org",default);
+        check(person is {Customer:true} && person.Groups[0].Match==false,"One person can be tested against an MFA rule");
+        bool wrong=false;
+        try{(none with{Operator="Not equal"}).Validate();}catch(InvalidDataException){wrong=true;}
+        check(wrong && ScriptExport.Build(Goal.Reconcile,Tenant,group:none).Contains(Graph.MfaScope) && !ScriptExport.Build(Goal.Reconcile,Tenant,group:new(Goal.Reconcile,Customers,Attribute:new(-1,"department"),Expected:"Ops")).Contains("'"+Graph.MfaScope+"'"),
+            "Only rules about MFA ask for access to methods");
+        var saved=SavedRule.From(Tenant,mixed) with{Remove=true,RemoveLimit=10,Groups=[new(Customers,"Customers",null)]};
+        File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"SmartMfa.ps1"),SmartHandoff.Runbook(saved));
+        File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"SmartMfaScan.ps1"),ScriptExport.Build(Goal.Reconcile,Tenant,group:mixed));
+        var files=new SmartHandoff(saved,"Contoso External","Authenticator users",false).Files();
+        check(files["PERMISSIONS.md"].Contains(Graph.MfaScope) && files["START-HERE.md"].Contains("An authenticator app is set up"),"The folder explains the MFA condition and its permission");
     }
 }

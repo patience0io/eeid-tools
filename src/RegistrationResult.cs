@@ -73,7 +73,7 @@ internal sealed record RegistrationResult(Guid Tenant, Guid Client, Registration
 
     // Consent is a browser decision. Only the subsequent MSAL sign-in and Graph
     // directory verification can establish a connection.
-    internal async Task<bool> Prompt(string[] permissions,Action<Uri> openBrowser,CancellationToken cancel)
+    internal async Task<bool> Prompt(string[] permissions,Action<Uri> openBrowser,CancellationToken cancel,string done="Return to the app. Microsoft sign-in will open for your operator account.")
     {
         using var listener=new HttpListener();
         Uri redirect;
@@ -101,11 +101,11 @@ internal sealed record RegistrationResult(Guid Tenant, Guid Client, Registration
             response.Headers["Cache-Control"]="no-store";
             response.Headers["Referrer-Policy"]="no-referrer";
             var message=approved
-                ? "Return to the app. Microsoft sign-in will open for your operator account."u8
-                : "Consent was not confirmed. Return to the app to review access."u8;
+                ? System.Text.Encoding.UTF8.GetBytes(done)
+                : "Consent was not confirmed. Return to the app to review access."u8.ToArray();
             response.KeepAlive=false;
             response.ContentLength64=message.Length;
-            response.Close(message.ToArray(),willBlock:true);
+            response.Close(message,willBlock:true);
             return approved;
         }
     }

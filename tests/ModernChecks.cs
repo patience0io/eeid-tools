@@ -17,7 +17,13 @@ internal sealed class ModernChecks:HttpMessageHandler
     bool? modern=false;
     int refusePatch,failStyling,rejectLinks,lagLanguage,lagFiles;
     bool refuseTheme;
-    bool themeExists,otherLanguage,noThemes=true,full;
+    bool themeExists,otherLanguage,noThemes=true,full,pair;
+    // Theme links: one record per theme. A write can fail, or land without an answer.
+    readonly List<(string id,string theme,List<string> apps)> looks=[];
+    string rejectTheme="";
+    int rejectLooks,rejectCode=400;
+    bool loseAnswer;
+    readonly List<string> bodies=[];
     Guid rejectFlow;
     readonly Dictionary<string,(string type,byte[] data)> uploads=[];
     JsonObject? localization;
@@ -38,6 +44,22 @@ internal sealed class ModernChecks:HttpMessageHandler
             modern=body["isFluentBrandingEnabled"]!.GetValue<bool>();
             return Code(204);
         }
+        const string listeners="/beta/identity/authenticationEventListeners";
+        if(path==listeners && request.Method==HttpMethod.Get)return Json(new{value=looks.Select(l=>new{id=l.id,handler=new{brandingTheme=new{id=l.theme}},conditions=new{applications=new{includeApplications=l.apps.Select(a=>new{appId=a})}}})});
+        if(path.StartsWith(listeners) && request.Method!=HttpMethod.Get)
+        {
+            var body=request.Content==null?null:JsonNode.Parse(await request.Content.ReadAsStringAsync(ct))!;
+            if(body!=null)bodies.Add(body.ToJsonString());
+            var look=looks.FirstOrDefault(l=>path.StartsWith($"{listeners}/{l.id}/conditions/applications/includeApplications"));
+            if(request.Method==HttpMethod.Delete)return look.apps?.Remove(path.Split('/').Last())==true?Code(204):Code(404);
+            string wanted=look.theme??body!["handler"]!["brandingTheme"]!["id"]!.ToString(),added=(body!["appId"]??body["conditions"]!["applications"]!["includeApplications"]![0]!["appId"])!.ToString();
+            if(looks.Any(l=>l.apps.Contains(added)) || wanted==rejectTheme && rejectLooks-->0)return Code(rejectCode);
+            if(look.apps!=null)look.apps.Add(added);
+            else if(looks.Any(l=>l.theme==wanted))return Code(400);
+            else looks.Add((Guid.NewGuid().ToString(),wanted,[added]));
+            if(loseAnswer){loseAnswer=false;return Code(504);}
+            return new(HttpStatusCode.Created){Content=JsonContent.Create(new{appId=added})};
+        }
         string root="/v1.0/identity/authenticationEventsFlows";
         if(path==root)return Json(new{value=new[]{first,second}.Select(f=>new Dictionary<string,object>{["id"]=f.Id,["displayName"]=f.Name,["@odata.type"]=Snapshot.FlowType})});
         foreach(var flow in new[]{first.Id,second.Id})
@@ -54,7 +76,7 @@ internal sealed class ModernChecks:HttpMessageHandler
             if(path.StartsWith(apps+"/") && request.Method==HttpMethod.Delete)return links.Remove((flow,path[(apps.Length+1)..]))?Code(204):Code(404);
         }
         if(path=="/v1.0/applications/"+client)return Json(new{id=client,appId=client,displayName="Portal"});
-        if(path==themes && request.Method==HttpMethod.Get)return noThemes?Code(404):full?Json(new{value=Enumerable.Range(1,5).Select(i=>new{id=Guid.NewGuid(),name="Theme "+i,isDefaultTheme=i==1})}):Json(new{value=themeExists?new object[]{new{id=theme,name=new ThemeTarget("Portal",client,client).ThemeName,isDefaultTheme=false}}:[]});
+        if(path==themes && request.Method==HttpMethod.Get)return noThemes?Code(404):pair?Json(new{value=new[]{new{id=theme,name="Day"},new{id=tenant,name="Night"}}}):full?Json(new{value=Enumerable.Range(1,5).Select(i=>new{id=Guid.NewGuid(),name="Theme "+i,isDefaultTheme=i==1})}):Json(new{value=themeExists?new object[]{new{id=theme,name=new ThemeTarget("Portal",client,client).ThemeName,isDefaultTheme=false}}:[]});
         if(path==themes)
         {
             if(refuseTheme || JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!.AsObject().Count!=1)
@@ -141,6 +163,8 @@ internal sealed class ModernChecks:HttpMessageHandler
         await g.MoveFlow(Move(h.second,null),default);
         check(h.links.Count==0,"Remove an app from its user flow");
         check((await Fails(()=>g.MoveFlow(Move(null,h.first) with{Tenant=Guid.NewGuid()},default))).Contains("Tenant"),"Flow change is bound to the reviewed tenant");
+
+        await CheckThemeLinks(check,h,g,Fails);
 
         var sample=ModernTheme.Sample;
         using var styling=JsonDocument.Parse(sample.Tokens());
@@ -279,6 +303,37 @@ internal sealed class ModernChecks:HttpMessageHandler
         var image=new System.Windows.Media.Imaging.RenderTargetBitmap(600,200,96,96,System.Windows.Media.PixelFormats.Pbgra32);
         image.Render(visual);
         return BrandLogo.Inspect(image);
+    }
+
+    static async Task CheckThemeLinks(Action<bool,string> check,ModernChecks h,Graph g,Func<Func<Task>,Task<string>> fails)
+    {
+        h.noThemes=false;h.pair=true;h.writes.Clear();
+        string app=h.client.ToString();
+        ThemeLink day=new(h.theme.ToString(),"Day"),night=new(h.tenant.ToString(),"Night");
+        ThemeMove Move(ThemeLink? from,ThemeLink? to)=>new(h.tenant,h.client,"Portal",from,to,"Company branding");
+        string Uses()=>string.Join(" ",h.looks.Select(l=>$"{(l.theme==day.Id?"Day":"Night")}:{string.Join(",",l.apps.Select(a=>a==app?"Portal":"Other"))}"));
+        await g.MoveTheme(Move(null,day),default);
+        var first=JsonNode.Parse(h.bodies.Single())!;
+        check(Uses()=="Day:Portal" && h.writes.Single()=="POST /beta/identity/authenticationEventListeners" && first["@odata.type"]!.ToString()=="#microsoft.graph.onPageRenderStartListener" && (int)first["priority"]! ==500 &&
+            !(bool)first["conditions"]!["applications"]!["includeAllApplications"]! && first["handler"]!["@odata.type"]!.ToString().EndsWith("onPageRenderStartBrandingOverrideHandler"),"A theme's first app creates its record, and only for that app");
+        h.looks.Add(("night",night.Id,["99999999-9999-9999-9999-999999999999"]));
+        h.writes.Clear();
+        h.rejectTheme=night.Id;h.rejectLooks=2;
+        await g.MoveTheme(Move(day,night),default);
+        check(Uses()=="Day: Night:Other,Portal" && h.writes[0].StartsWith("DELETE") && h.writes.Count==4 && h.writes[^1].EndsWith("/night/conditions/applications/includeApplications"),"Changing a theme takes the old one off first, waits for the new one and leaves other apps alone");
+        h.writes.Clear();
+        check((await fails(()=>g.MoveTheme(Move(day,null),default))).Contains("changed") && (await fails(()=>g.MoveTheme(Move(night,day with{Name="Old"}),default))).Contains("renamed") && h.writes.Count==0,"A theme changed or renamed by someone else stops the move");
+        h.rejectTheme=day.Id;h.rejectLooks=99;
+        check((await fails(()=>g.MoveTheme(Move(night,day),default))).Contains("Night was restored") && Uses()=="Day: Night:Other,Portal","A failed change puts the old theme back");
+        h.rejectCode=403;h.writes.Clear();
+        check((await fails(()=>g.MoveTheme(Move(night,day),default))).Contains("HTTP 403") && Uses()=="Day: Night:Other,Portal" && h.writes.Count==3,"A refused change is not repeated, and the old theme comes back");
+        h.rejectCode=400;h.rejectLooks=0;h.loseAnswer=true;h.writes.Clear();
+        await g.MoveTheme(Move(night,day),default);
+        check(Uses()=="Day:Portal Night:Other" && h.writes.Count==2,"A change that landed without an answer is not sent twice");
+        await g.MoveTheme(Move(day,null),default);
+        check(Uses()=="Day: Night:Other","Removing a theme leaves the theme and other apps as they are");
+        check((await fails(()=>g.MoveTheme(Move(null,day) with{Tenant=Guid.NewGuid()},default))).Contains("Tenant"),"Theme change is bound to the reviewed tenant");
+        h.noThemes=true;h.pair=false;h.writes.Clear();
     }
 
     static async Task CheckBrand(Action<bool,string> check,Func<byte[],System.Windows.Media.Imaging.BitmapFrame> image)

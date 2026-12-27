@@ -40,6 +40,8 @@ internal sealed class GuidePlan(string area,string title,GuideScreen[] screens)
     internal string Title=>title;
     internal GuideScreen[] Included=>screens.Where(s=>s.Included()).ToArray();
     internal GuideScreen Current=screens[0];
+    // A step can stop applying while it is open, because its question was answered.
+    internal GuideScreen? After(GuideScreen screen)=>screens.SkipWhile(s=>s!=screen).Skip(1).FirstOrDefault(s=>s.Included());
     // Steps are listed beside the page. A step stays locked until every step before it is done.
     internal bool Rail {get;init;}
     internal Func<string> Note {get;init;}=()=>"";
@@ -80,7 +82,8 @@ public partial class MainWindow
         GuideRestart.Visibility=Visibility.Collapsed;
         Home.Visibility=Visibility.Collapsed;
         GuideBar.Visibility=Visibility.Visible;
-        ShowScreen(plan.Current);
+        // A first step that doesn't apply is skipped.
+        ShowScreen(plan.Included.Contains(plan.Current)?plan.Current:plan.Included.First());
     }
 
     void CloseGuide()
@@ -246,21 +249,16 @@ public partial class MainWindow
         for(int i=0;i<steps.Length;i++)
         {
             var step=steps[i];
-            bool done=i<at,now=i==at;
-            var content=new StackPanel{Margin=new Thickness(0,0,i==steps.Length-1?0:8,0)};
-            content.Children.Add(new Border{Height=4,CornerRadius=new CornerRadius(2),Background=done||now?Teal:Track});
-            content.Children.Add(new TextBlock{Margin=new Thickness(0,7,0,0),FontSize=13,TextWrapping=TextWrapping.NoWrap,TextTrimming=TextTrimming.CharacterEllipsis,
-                Text=(done?"✓":(i+1).ToString())+"   "+step.Name,Foreground=now?Ink:done?Teal:Muted,FontWeight=now?FontWeights.SemiBold:FontWeights.Normal});
-            var button=new Button{Style=(Style)FindResource("GuideStepButton"),Content=content,IsEnabled=done,Tag=step};
-            AutomationProperties.SetName(button,$"Step {i+1} of {steps.Length}: {step.Name}"+(now?", current":done?", complete":""));
-            button.Click+=(_,_)=>ShowScreen(step);
-            GuideSteps.Children.Add(button);
+            GuideSteps.Children.Add(StepButton(step,step.Name,i,steps.Length,i<at,i==at,i<at,()=>ShowScreen(step)));
         }
     }
 
     // A hosted page shows results for one tenant, so return to the step before it.
     void TenantChangedInGuide(bool cleared)
     {
+        if(cleared)ForgetMailbox();
+        ForgetJobs();
+        LearnUsernames();
         if(guide is not {} plan)return;
         plan.TenantChanged(cleared);
         if(guide!=plan)return;
@@ -283,9 +281,7 @@ public partial class MainWindow
             return;
         }
         if(guide!=plan || plan.Current!=screen)return;
-        var steps=plan.Included;
-        int next=Array.IndexOf(steps,screen)+1;
-        if(next<steps.Length)ShowScreen(steps[next]);
+        if(plan.After(screen) is {} next)ShowScreen(next);
         else Back(sender,e);
     }
 
@@ -444,10 +440,19 @@ public partial class MainWindow
         catch(Exception){Status.Text="Open "+url+" in your browser.";}
     }
 
+    static readonly Style NoteStyle=new(typeof(Border)){Triggers={new Trigger{Property=CompactView.TightProperty,Value=true,Setters={new Setter(VisibilityProperty,Visibility.Collapsed)}}}};
+
     static void Tip(Panel body,string text,bool warn=false)
     {
-        body.Children.Add(new Border{Background=warn?AmberFill:Pale,CornerRadius=new CornerRadius(8),Padding=new Thickness(14,10,14,10),Margin=new Thickness(0,14,0,0),
-            Child=new TextBlock{Text=text,Foreground=warn?Amber:Frozen("#164F55"),LineHeight=20}});
+        var note=new Border{Background=warn?AmberFill:Pale,CornerRadius=new CornerRadius(8),Padding=new Thickness(14,10,14,10),Margin=new Thickness(0,14,0,0),
+            Child=new TextBlock{Text=text,Foreground=warn?Amber:Frozen("#164F55"),LineHeight=20}};
+        if(!warn)
+        {
+            // Warnings always stay on the page.
+            note.SetValue(CompactView.NoteProperty,text);
+            note.Style=NoteStyle;
+        }
+        body.Children.Add(note);
     }
 
     Button Action(Panel body,string text,Action run,bool quiet=true)

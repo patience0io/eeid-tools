@@ -31,8 +31,8 @@ function Invoke-MgGraphRequest($Method,$Uri,$ContentType,$Body) {
         if($sim.stop -eq $plain){throw 'Simulated outage'}
         switch($plain){
             'applications' {
-                $row=@{id='app-object';appId=$sim.app;displayName=$data.displayName;signInAudience=$data.signInAudience;publicClient=@{redirectUris=@($data.publicClient.redirectUris)}
-                    web=@{redirectUris=@()};spa=@{redirectUris=@()};requiredResourceAccess=@($data.requiredResourceAccess)}
+                $row=@{id='app-object';appId=$sim.app;displayName=$data.displayName;signInAudience=$data.signInAudience;publicClient=@{redirectUris=@($data.publicClient.redirectUris|Where-Object {$_})}
+                    web=@{redirectUris=@($data.web.redirectUris|Where-Object {$_})};spa=@{redirectUris=@()};requiredResourceAccess=@($data.requiredResourceAccess)}
                 $sim.apps+=$row
             }
             'servicePrincipals' {
@@ -85,7 +85,7 @@ Assert-App (!$sim.writes.Count -and !($sim.scopes -match 'Write') -and !$sim.ses
 $order=($sim.writes.path -join ' > ')
 Assert-App ($order -eq "applications > servicePrincipals > oauth2PermissionGrants > identity/authenticationEventsFlows/$($sim.flow)/conditions/applications/includeApplications") 'Creates the app, turns it on, approves it and links it'
 $app=$sim.writes[0].body
-Assert-App ($app.displayName -ceq "EEID Tools - Customer Sign-in Lab - $($sim.flowName)" -and $app.signInAudience -eq 'AzureADMyOrg' -and "$($app.publicClient.redirectUris)" -eq 'http://localhost' -and
+Assert-App ($app.displayName -ceq "EEID Tools - User Sign-In (Wizard) - $($sim.flowName)" -and $app.signInAudience -eq 'AzureADMyOrg' -and "$($app.publicClient.redirectUris)" -eq 'http://localhost' -and
     !$app.passwordCredentials -and !$app.web) 'The app is a local test app for one tenant without a secret'
 $ids=@($app.requiredResourceAccess[0].resourceAccess.id)
 Assert-App ($ids.Count -eq 3 -and !@($sim.openid,$sim.profile,$sim.offline|Where-Object {$_ -notin $ids}).Count) 'It asks for sign-in, profile and offline access only'
@@ -149,3 +149,22 @@ Restore-App;$sim.otherLinks=@(@{appId=$sim.app})
 Assert-Refused 'The test app is linked to another user flow*' 'An app linked to another flow is refused'
 Restore-App;$sim.grants[0].scope='openid User.Read.All'
 Assert-Refused 'The test app has a different consent*' 'A different consent is refused'
+
+# The same script makes the app that only shows the sign-in pages.
+$file=Join-Path $PSScriptRoot 'bin/Release/net10.0-windows/PreviewApp.ps1'
+$source=Get-Content -Raw $file
+$sim.tenant=[regex]::Match($source,"tenant=\[guid\]'([^']+)'").Groups[1].Value
+$sim.flow=[regex]::Match($source,"flow=\[guid\]'([^']+)'").Groups[1].Value
+$sim.flowName=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([regex]::Match($source,"FromBase64String\('([^']+)'\)").Groups[1].Value))
+Reset-Tenant
+& $file -Apply *>$null
+$app=$sim.writes[0].body
+Assert-App ($app.displayName -ceq "EEID Tools - User Sign-In (Preview) - $($sim.flowName)" -and "$($app.web.redirectUris)" -eq 'https://localhost' -and !$app.publicClient -and !$app.spa -and !$app.passwordCredentials) 'The preview app has one web address and no secret'
+Assert-App ($sim.writes[2].body.scope -ceq 'openid profile' -and @($app.requiredResourceAccess[0].resourceAccess).Count -eq 2 -and $sim.links.Count -eq 1) 'It asks for sign-in and profile only, and joins the user flow'
+$count=$sim.writes.Count
+& $file -Apply *>$null
+Assert-App ($sim.writes.Count -eq $count) 'Running the preview setup again changes nothing'
+$sim.apps[0].web.redirectUris=@('https://localhost','https://example.org')
+Assert-Refused 'An app with this name has different settings*' 'A preview app with another address is never changed'
+$sim.apps[0].web.redirectUris=@('https://localhost');$sim.apps[0].spa.redirectUris=@('https://example.org')
+Assert-Refused 'An app with this name has different settings*' 'A preview app with a second platform is never changed'

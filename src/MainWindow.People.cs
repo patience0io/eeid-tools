@@ -43,6 +43,7 @@ public partial class MainWindow
 
     void StartFind(PersonMatch? person=null)
     {
+        LearnUsernames();
         find=new(){One=person==null?null:true,Chosen=person,Found=person==null?null:[person]};
         var plan=new GuidePlan("Users","Find users",[
             new("Start","What do you want to do?","",body=>{
@@ -361,6 +362,11 @@ public partial class MainWindow
         foreach(var identity in person.Identities.Where(i=>!i.Type.Equals("userName",StringComparison.OrdinalIgnoreCase) && (person.Kind=="Work account" || !i.Type.Equals("userPrincipalName",StringComparison.OrdinalIgnoreCase))))
             Row(body,PersonProfile.Method(identity.Type,identity.Issuer),identity.Type=="federated" && identity.Issuer!="mail"?identity.Issuer:"",Selectable(identity.Id));
         if(person.UsernameIssue is {} reason)Row(body,"Username",reason,new TextBlock{Text="Not available",Foreground=Muted});
+        else if(Usernames==false && person.Alias==null && !find.Edits.ContainsKey(PersonProfile.Username))
+        {
+            Row(body,"Username","Turned off in this tenant",new TextBlock{Text="Not available",Foreground=Muted});
+            if(!locked)UsernameNote(body);
+        }
         else
         {
             var box=Input("Username",find.Edits.GetValueOrDefault(PersonProfile.Username)??person.Alias??"",text=>{
@@ -369,7 +375,7 @@ public partial class MainWindow
                 CheckScreen();
             });
             box.IsReadOnly=locked;
-            Row(body,"Username",person.Alias==null?"A second way to sign in, such as alex123":"The customer signs in with this or their email",box);
+            Row(body,"Username",person.Alias==null?"A second way to sign in, such as alex123":Usernames==false?"Turned off in this tenant, so it doesn’t work for sign-in":"The customer signs in with this or their email",box);
         }
         if(find.Facts is {} facts)
         {

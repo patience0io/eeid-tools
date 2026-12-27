@@ -17,7 +17,7 @@ function Get-NewName($user) {
     if ($name -and $name -ne 'unknown' -and $name.Length -le 256) { $name }
 }
 try {
-    Open-Directory $TenantId $ClientId $CertificateName
+    Open-Directory $TenantId $ClientId $CertificateName 'User.ReadUpdate.All','User.ReadWrite.All','Directory.ReadWrite.All'
     $fields = 'id,displayName,givenName,surname'
     $people = @(Read-Graph "users?`$filter=displayName%20eq%20'unknown'&`$select=$fields&`$top=500")
     $ready = @($people | Where-Object { Get-NewName $_ })
@@ -38,8 +38,10 @@ try {
             continue
         }
         $named++
-        Write-Information "Named $id" -InformationAction Continue
+        "Named $id"
     }
     [pscustomobject]@{Tenant=$TenantId; Apply=$write; Unknown=$people.Count; Named=$named; Waiting=[Math]::Max(0,$ready.Count-$limit); WithoutName=$people.Count-$ready.Count; Refused=$refused}
+    # The app reads this line after a test.
+    'RESULT ' + (ConvertTo-Json -InputObject @([ordered]@{Id="$TenantId";Name='Display names';Add=$named}) -Compress)
     if ($refused -and !$named) { throw 'Entra refused every change. Check that the app has User.ReadUpdate.All.' }
 } finally { Disconnect-MgGraph -ErrorAction SilentlyContinue | Out-Null }

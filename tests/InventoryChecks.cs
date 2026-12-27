@@ -95,6 +95,11 @@ sealed class InventoryChecks:HttpMessageHandler
                 {"@odata.type","#microsoft.graph.oidcIdentityProvider"},{"issuer","https://login.microsoftonline.com/contoso.onmicrosoft.com/v2.0"}});
         if(path=="identity/identityProviders")return List(new{id="provider",displayName="Customer ID",clientSecret="OMIT"});
         if(path.EndsWith("/identityProviders"))return deny ? Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden)) : List(new{id="provider"});
+        if(path=="identity/authenticationEventListeners" && url.AbsolutePath.StartsWith("/beta/"))
+        {
+            if(!Uri.UnescapeDataString(url.Query).Contains("isOf('microsoft.graph.onPageRenderStartListener')"))throw new Exception("Only theme listeners are read from the preview address");
+            return List(new{id="look",handler=new{brandingTheme=new{id="fresh"}},conditions},new{id="empty",handler=new{brandingTheme=new{id="stream"}},conditions=new{applications=new{includeApplications=Array.Empty<object>()}}});
+        }
         if(path=="identity/authenticationEventListeners")return List(new{id="listener",displayName="Claims",handler=new{customExtension=new{id="ext"}},conditions});
         if(path=="identity/customAuthenticationExtensions")return List(new{id="ext",displayName="Rewards",endpointConfiguration=new{targetUrl="https://example.org/OMIT?code=OMIT"}});
         if(path.EndsWith("/branding"))return Response(new{backgroundColor="#123456",bannerLogoRelativeUrl="logo"});
@@ -172,6 +177,10 @@ sealed class InventoryChecks:HttpMessageHandler
             "Microsoft owner and published IDs recognized without trusting display names");
         check(apps.Length==3 && apps.Single(i=>i.Kind=="OIDC").Fields["User flows"]=="Customer sign-up" &&
             apps.Any(i=>i.Kind=="SAML") && apps.Any(i=>i.Kind==AppKind.Unreported),"Inventory merge, pagination and unspecified protocol");
+        var themed=apps.Single(i=>i.Kind=="OIDC");
+        check(themed.Fields["Theme"]=="Winter" && themed.Related.Single(r=>r.Area==Graph.Themes).Name=="Winter" && apps.Single(i=>i.Kind=="SAML").Fields["Theme"]=="None listed" &&
+            data.In(Graph.Themes).Single(t=>t.Name=="Winter").Related.Single()==themed && data.In(Graph.Themes).Select(t=>t.Hint).SequenceEqual(["Default for apps without their own","1 app","Not used by an app"]),
+            "Apps name their theme, and themes name their apps");
         CheckDetails(check);
         check(data.In(Graph.Flows).Single().Related.Count==3 && data.In(Graph.Flows).Single().Fields["Flow extensions"].Contains("Rewards") && data.In(Graph.Providers).Single().Detail.Contains("Customer sign-up"),
             "Inventory follows flow, provider and app listener links");
@@ -179,6 +188,24 @@ sealed class InventoryChecks:HttpMessageHandler
         check(!json.Contains("OMIT") && json.Contains("expired"),"Inventory excludes credential values, keys, URL queries and extension endpoints");
         var kept=await graph.Capture(Areas.Apps,default);
         check(kept.Included==Areas.Apps && kept.Inventory=="3 apps" && !kept.Json.Contains("OMIT") && !kept.Json.Contains("expired") && handler.writes==0,"A snapshot of only apps reads them and leaves out credentials: "+kept.Inventory);
+        var saved=System.Text.Json.Nodes.JsonNode.Parse(kept.Json)!["apps"]!.AsArray().Single(a=>a!["name"]!.ToString()=="Customer portal")!;
+        string Part(System.Text.Json.Nodes.JsonNode from,string name)=>from["settings"]![name]?.ToString()??"";
+        check(Part(saved,AppList.Groups)=="Portal support · Default access\nPortal support · Support" && Part(saved,AppList.People)=="1" && Part(saved,"Theme")=="Winter" && Part(saved,AppList.Asked).Contains("Microsoft Graph · User.Read.All · Application") &&
+            Part(saved,AppList.Granted).Contains("Group.ReadWrite.All") && Part(saved,AppList.Methods)=="Customer ID" && Part(saved,AppList.Extensions)=="Rewards" && Part(saved,"App roles")=="" && !kept.Json.Contains("Direct user") && kept.OnlyApp==null,
+            "Every app in a snapshot has its groups, theme and permission names, and never a person's name");
+        check(!AppList.Holds(saved).Contains(AppList.Mfa) && !AppList.Holds(saved).Contains(AppList.Credentials) && saved["shortened"]!.AsArray().Single()!.ToString()=="Web redirects","A snapshot says what it didn't read and where an address was shortened");
+        var alone=await graph.Capture(Areas.Apps,default,only:new(handler.app.ToString(),"Customer portal",true,true));
+        var single=System.Text.Json.Nodes.JsonNode.Parse(alone.Json)!["apps"]!.AsArray().Single()!;
+        check(alone.OnlyApp=="Customer portal" && Part(single,AppList.Delegated)=="Microsoft Graph · User.Read · Everyone\nMicrosoft Graph · openid · Everyone" && Part(single,AppList.Credentials).Contains("Client secret · expired 2020-01-01") && !alone.Json.Contains("OMIT") &&
+            single["unread"]![AppList.Mfa]!.ToString().Contains("Policy.Read.All") && single["about"]!["App registration"]!.ToString()==handler.tenant.ToString() && handler.writes==0,"One app can be saved with its consent, secret end dates and IDs. MFA says why it's missing");
+        check(ConfigPlan.Compare(alone,kept,Areas.Apps) is {Rows:[{Comparison:"Same",Setting:"Customer portal"}]} near && near.Skipped.Contains(AppList.Mfa) && near.Skipped.Contains(AppList.Credentials) && !near.Skipped.Contains("Theme"),"A one-app snapshot is compared with only that app, and only on what both sides know");
+        var byName=await graph.Capture(Areas.Apps,default,only:new(Guid.NewGuid().ToString(),"legacy sso",false,false));
+        check(byName.OnlyApp=="Legacy SSO" && ConfigPlan.Compare(alone,byName,Areas.Apps).Rows.Any(r=>r.Setting=="Customer portal / Name" && r.Before=="Legacy SSO"),"An app in another tenant is found by its name, and two one-app files are compared directly");
+        var gone=await graph.Capture(Areas.Apps,default,only:new(Guid.NewGuid().ToString(),"No such app",false,false));
+        check(gone.OnlyApp=="" && ConfigPlan.Compare(alone,gone,Areas.Apps).Rows.Single() is {Setting:"Customer portal",Comparison:"Removed"},"An app that no longer exists is shown as removed");
+        var html=OneAppReport.Html(TenantConfig.Parse(alone.Json.Replace("Portal support","<img src=x onerror=alert(1)>")));
+        check(!html.Contains("<img") && html.Contains("&lt;img") && html.Contains("Winter") && html.Contains("Couldn’t be read.") && html.Contains("was left out") && !html.Contains("OMIT") && !html.Contains("<script") && html.Contains("default-src 'none'") && !html.Contains("Direct user"),"The report escapes names, runs nothing and says what is missing");
+        if(Environment.GetEnvironmentVariable("EEID_REPORT") is {Length:>0} sample)System.IO.File.WriteAllText(sample,OneAppReport.Html(alone));
         var portal=apps.Single(a=>a.Kind=="OIDC");
         var viewer=portal.SignIns.First();
         var launch=new Uri(viewer.CreateUrl());
@@ -200,7 +227,7 @@ sealed class InventoryChecks:HttpMessageHandler
         var validation=portal with{Name="EEID Tools - User Flow Validation - Customer sign-up",Fields=new(portal.Fields)};
         SignInRoute[] Tester(InventoryItem app)=>SignInRoute.Discover(app,data.Tenant,["contoso.onmicrosoft.com"],"","",[],["http://localhost:3000/"]);
         validation.Fields.Remove("Registration name");
-        check(validation.ToolApp && Tester(validation).Single() is {Redirect:null} start && start.CreateUrl()=="http://localhost:3000/" && start.Label.Contains("SSO Test App") &&
+        check(validation.ToolApp && Tester(validation).Single() is {Redirect:null} start && start.CreateUrl()=="http://localhost:3000/" && start.Way==SignInWay.Tester &&
             Tester(portal).Single().Redirect!=null && Tester(validation with{Fields=new(validation.Fields){["Enabled"]="false"}}).Length==0,
             "A test registration starts at SSO Test App, and only while it is enabled");
         check(SignInRoute.Discover(portal,data.Tenant,graph.Domains,"javascript:x","file:///x",[],
@@ -249,6 +276,7 @@ sealed class InventoryChecks:HttpMessageHandler
             "Inventory denied registrations never appear as missing. Theme reads stay read only");
         try{await graph.Capture(Areas.Apps,default);throw new Exception("Partial apps accepted");}
         catch(System.IO.InvalidDataException ex){check(ex.Message.Contains("Could not read every app"),"A snapshot never holds only part of the apps");}
+        handler.deny=false;
         return (graph,data);
     }
 }

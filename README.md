@@ -43,13 +43,14 @@ We last checked these in December 2026. Microsoft adds features often, so check 
 
 - **Set up a new tenant.** The [New tenant wizard](docs/new-tenant-wizard.md) goes from the first decisions to a test customer signing in.
 - **Create or update many customers.** Start from a CSV or let the app prepare one, with usernames and custom attributes. See [Users](docs/users.md).
+- **Welcome them with a good email.** Start from a template in your colors, then copy it or send it [from your own mailbox](docs/customer-emails.md).
 - **Look at one person.** Details, custom attributes, sign-in and groups on one page. Change what you need to.
 - **Keep groups up to date.** External tenants have no dynamic groups. [Smart groups](docs/groups.md#build-a-smart-group) follow attributes, once or on a schedule in Azure.
-- **Understand your apps.** Who can sign in, which user flow, whether MFA applies and which permissions, on [one page](docs/apps.md). Filter to what needs attention.
+- **Understand your apps.** Who can sign in, which user flow and theme, whether MFA applies and which permissions, on [one page](docs/apps.md). Filter to what needs attention, turn an app off, or [export it](docs/apps.md#export-one-app) as a report.
 - **Require MFA without locking customers out.** The [MFA setup](docs/sign-in.md#set-up-mfa) checks that customers of every app can pass it, and starts in report-only mode.
 - **Keep a copy of your settings.** Microsoft's backup doesn't cover external tenants. [Snapshots](docs/configuration.md) show what changed, compare tenants and put settings back.
 - **Work in dev, test and production side by side.** [PowerShell tabs](docs/powershell.md#in-the-app) at the bottom of the window are already signed in, one for each tenant. Long scripts go on while you use the app, and even after you close it.
-- **Give an app a modern sign-in page.** Seven ready-made [styles](docs/branding.md) in light and dark, or your own brand.
+- **Give an app a modern sign-in page.** Seven ready-made [styles](docs/branding.md) in light and dark, or your own brand. [Look at it](docs/apps.md#only-the-sign-in-pages) in your browser before customers do.
 
 ## Screenshots
 
@@ -81,10 +82,10 @@ The tenants and people in these pictures are made up.
 ## How it keeps you in control
 
 - **It uses your own access.** You sign in with Microsoft in your browser. The app can only do what your admin role and the permissions you granted allow.
-- **You see every change first.** Changes to many people or to the whole tenant ask you to type the tenant's domain.
+- **You see every change first.** Changes to many people or to the whole tenant ask you to type the tenant's domain. For `contoso.onmicrosoft.com`, `contoso` is enough.
 - **It reads again before it writes,** and stops if something changed since the preview. Each result says what was changed, what wasn't, and what it couldn't confirm.
 - **You can take the script instead.** Most tasks save as PowerShell that you can read, sign and run yourself. See [PowerShell](docs/powershell.md).
-- **Nothing is sent to Patience0.** There is no server, no telemetry and no saved password or token. See the [threat model](docs/threat-model.md).
+- **Nothing is sent to Patience0.** There is no server, no telemetry and no saved password or token. Emails go out only through a mailbox you choose. See the [threat model](docs/threat-model.md).
 
 ## Get started
 
@@ -106,7 +107,7 @@ You need Windows 10 or 11 (x64) and an external tenant or permission to create o
 2. Choose **Connect a tenant** if you have one, or **Set up a new one**. The app needs its own registration in the tenant. **Guided setup** creates it, with only the permissions you pick. See [Connect a tenant](docs/connect.md).
 3. Try something that only reads, such as **Users → Find users**.
 
-Users, Groups and Configuration also open without a tenant, to prepare files and scripts. The [samples](samples) are made up and safe to load.
+Users, Groups and Configuration also open without a tenant, to prepare files and scripts. On a small screen, choose **Minimal view** at the bottom of the window to fit more on a page. The [samples](samples) are made up and safe to load.
 
 ## Guides
 
@@ -115,6 +116,7 @@ Users, Groups and Configuration also open without a tenant, to prepare files and
 | [Connect a tenant](docs/connect.md) | Registration, access types and saved connections |
 | [New tenant wizard](docs/new-tenant-wizard.md) | From decisions to a test sign-in |
 | [Users](docs/users.md) | Create, update, inspect, turn off, and reports |
+| [Customer emails](docs/customer-emails.md) | Templates, and sending from your mailbox |
 | [Convert users](docs/convert-users.md) | Move people between passwords and email codes |
 | [Groups](docs/groups.md) | Create groups, change members, and smart groups |
 | [Apps](docs/apps.md) | Access, permissions, filters and test apps |
@@ -132,7 +134,7 @@ For contributors: [architecture](docs/architecture.md), [development](docs/devel
 
 ## What is and isn't tested
 
-More than 2,500 automated checks cover the app, its pages and its scripts. They use simulated answers from Microsoft Graph, so they can't prove that Entra behaves the same way. Creating customers with email codes from a CSV has been confirmed on a real tenant. Most other changes have not yet had a full test on one.
+More than 2,500 automated checks cover the app, its pages and its scripts. They use simulated answers from Microsoft Graph, so they can't prove that Entra behaves the same way. These have also been confirmed on a real tenant: creating customers with email codes from a CSV, creating a modern theme and assigning it to an app, turning an app off, testing a user sign-in, and emailing a group. Other changes have not yet had a full test on one.
 
 These depend on Microsoft previews or on methods Microsoft doesn't document, and can change:
 
@@ -140,8 +142,10 @@ These depend on Microsoft previews or on methods Microsoft doesn't document, and
 | --- | --- |
 | Email code accounts from a CSV, and [converting users](docs/convert-users.md) | Microsoft doesn't document how to create or convert these accounts |
 | [Modern themes](docs/branding.md) and the modernized sign-in switch | Microsoft preview |
-| Username policy check | Graph beta |
+| Checking and turning on usernames | Graph beta |
 | Provider details for work accounts | Graph beta, only if you turn it on |
+
+[Setting up jobs in Azure](docs/tenant-automation.md#set-it-up-from-the-app) has been confirmed on a real subscription with a smart group, including a run on its schedule, pausing it, changing its rule and renewing its certificate. Try yours with an empty test group first.
 
 If Microsoft changes a preview address, that part says it's unavailable and the rest keeps working.
 

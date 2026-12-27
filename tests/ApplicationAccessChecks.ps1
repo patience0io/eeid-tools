@@ -29,7 +29,7 @@ function Invoke-MgGraphRequest($Method,$Uri,$Body,$ContentType,$OutputType,[swit
     if ($path -eq 'organization') {
         $data=@{value=@(@{id=$tenantGuid;displayName='Example';tenantType='CIAM';verifiedDomains=@(@{isDefault=$true;name='example.org'})})}
     } elseif ($path -eq "servicePrincipals/$objectGuid") {
-        $data=@{id=$objectGuid;appId=$appGuid;accountEnabled=$true;displayName='App';appRoleAssignmentRequired=$fake.required
+        $data=@{id=$objectGuid;appId=$appGuid;accountEnabled=!$fake.off;displayName='App';appRoleAssignmentRequired=$fake.required
             servicePrincipalType='Application';appRoles=@(@{id=$roleGuid;displayName='Reader';allowedMemberTypes=@('User');isEnabled=$true})}
     } elseif ($path -eq "servicePrincipals/$objectGuid/appRoleAssignedTo") {
         $data=@{value=@(@{id='A_a';principalType='Group';principalId=$appGuid;resourceId=$objectGuid;appRoleId=$roleGuid})}
@@ -56,10 +56,11 @@ try { & (Join-Path $folder 'AccessAssign.ps1') -TenantId $tenantGuid -ClientId $
 catch { if ($_.Exception.Message -notlike 'Graph operation stopped*') { throw } }
 Assert-Access (!$fake.writes.Count -and "$said" -like "*AADSTS50011*ms-appx-web://Microsoft.AAD.BrokerPlugin/$operator") 'A failed sign-in names the address the app registration needs'
 $fake.signInFails=$false
-foreach($kind in 'Assign','Unassign','Require','Open'){
+foreach($kind in 'Assign','Unassign','Require','Open','TurnOff','TurnOn'){
     $file=Join-Path $folder "Access$kind.ps1"
     $fake.writes=@()
     $fake.required=$kind -eq 'Open'
+    $fake.off=$kind -eq 'TurnOn'
     & $file -TenantId $tenantGuid -ClientId $operator
     Assert-Access (!$fake.writes.Count -and !($fake.scopes -match 'Write')) "$kind access preview is read-only"
     $fake.changed=$true
@@ -73,9 +74,18 @@ foreach($kind in 'Assign','Unassign','Require','Open'){
     $valid=switch ($kind) {
         Assign { $write.method -eq 'POST' -and $write.uri -eq "$path/appRoleAssignedTo" -and $write.body.principalId -eq $teamGuid -and $write.body.appRoleId -eq $roleGuid }
         Unassign { $write.method -eq 'DELETE' -and $write.uri -ceq "$path/appRoleAssignedTo/A_a" }
+        TurnOff { $write.method -eq 'PATCH' -and $write.uri -eq $path -and $write.body.accountEnabled -eq $false -and @($write.body.PSObject.Properties).Count -eq 1 }
+        TurnOn { $write.method -eq 'PATCH' -and $write.uri -eq $path -and $write.body.accountEnabled -eq $true }
         default { $write.method -eq 'PATCH' -and $write.uri -eq $path -and $write.body.appRoleAssignmentRequired -eq !$fake.required }
     }
     Assert-Access ($valid -and $fake.writes.Count -eq 1) "$kind applies one reviewed change"
+    if ($kind -like 'Turn*') {
+        $fake.off=!$fake.off
+        try { & $file -TenantId $tenantGuid -ClientId $operator -Apply; throw 'Accepted an app that already changed' }
+        catch { if ($_.Exception.Message -notlike 'Graph operation stopped*') { throw } }
+        Assert-Access ($fake.writes.Count -eq 1) "$kind stops when someone else already did it"
+        $fake.off=$false
+    }
 }
 $fake.required=$false
 $fake.writes=@()

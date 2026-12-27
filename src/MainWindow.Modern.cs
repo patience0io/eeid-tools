@@ -8,7 +8,7 @@ namespace Eeid;
 
 public partial class MainWindow
 {
-    bool modernReview;
+    bool modernReview,assignNext;
     Guid? modernTenant;
     const string OfflineName="Contoso";
 
@@ -157,7 +157,7 @@ public partial class MainWindow
         modernReview=true;
         BrandPage(BrandReviewPage,"MODERN THEME    /    4 OF 4","Review your modern theme");
         BrandImpact.Text=app.Label;
-        BrandExplanation.Text=$"Theme  ·  {app.ThemeName}\nMicrosoft Graph beta creates a non-default theme for all browser languages, then adds the images and styling. You assign it in Entra. No application changes yet."+
+        BrandExplanation.Text=$"Theme  ·  {app.ThemeName}\nMicrosoft Graph beta creates a non-default theme for all browser languages, then adds the images and styling. No app uses it until you assign it."+
             (ModernState==false?"\nThe modernized UX is off, so modern settings won't show yet.":"");
         BrandHeadings.Visibility=Visibility.Visible;
         BrandDifferences.ItemsSource=Design().Preview(Details());
@@ -179,7 +179,12 @@ public partial class MainWindow
     async Task CreateModern()
     {
         if(graph is not {} directory || ModernApp.SelectedItem is not ThemeTarget app)return;
-        if(brandComplete){CloseDesigner(DesignGo,new());return;}
+        if(brandComplete)
+        {
+            if(assignNext)await AssignNewTheme(app);
+            else CloseDesigner(DesignGo,new());
+            return;
+        }
         if(!Confirm(directory.Tenant,"Create an unassigned modern theme?","Create theme",
             $"{app.Label}\nTheme   {app.ThemeName}\n\nUses Microsoft Graph beta. The theme is not the tenant default and no app is assigned."))return;
         await BrandTask("Creating the theme and uploading its files. This can take a minute or two…",async ct=>{
@@ -191,20 +196,21 @@ public partial class MainWindow
     internal void ShowModernResult(ThemeTarget app,string[] missing)
     {
         modernReview=brandComplete=true;
-        DesignTitle.Text=missing.Length==0?"Theme created  ·  Assignment pending":"Theme created  ·  Some files not added";
-        BrandExplanation.Text=$"{app.ThemeName}\n"+(missing.Length==0?"Finish in Entra. No app was assigned yet.":
+        assignNext=missing.Length==0;
+        DesignTitle.Text=missing.Length==0?"Theme created":"Theme created  ·  Some files not added";
+        BrandExplanation.Text=$"{app.ThemeName}\n"+(missing.Length==0?"No app uses it yet. Assign it now, or later from the app or from Branding.":
             $"Graph did not accept: {string.Join(", ",missing)}. Save the template files and add them in Entra.");
         BrandHeadings.Visibility=Visibility.Collapsed;
         BrandDifferences.ItemsSource=Array.Empty<ThemeField>();
         var steps=ThemeInstructions(app).ToList();
-        if(missing.Length>0)steps.Insert(1,new("","Add the missing files","Upload the images under Assets, including the dark mode ones. For styling.json choose Styling → Advanced → Upload → Save → Apply.","Segoe UI Semibold"));
+        if(missing.Length>0)steps.Insert(0,new("","Add the missing files","In Entra ID → Custom branding → Branding themes, open the theme. Upload the images under Assets, including the dark mode ones. For styling.json choose Styling → Advanced → Upload → Save → Apply.","Segoe UI Semibold"));
         steps.Insert(steps.Count-1,new("","Optional: add the full page","With a custom domain, upload sign-in-page.html under Custom HTML and choose Apply. Test through that domain. The custom domain guide has the steps.","Segoe UI Semibold"));
         PortalSteps.ItemsSource=steps.Select((s,i)=>s with{Icon=(i+1).ToString()}).ToArray();
         PortalSteps.Visibility=Visibility.Visible;
         DesignSave.Visibility=Visibility.Visible;
         DesignSave.Content="Save template files…";
         DesignBack.Content="Close";
-        DesignGo.Content="Done";
+        DesignGo.Content=assignNext?"Assign to "+(app.Name.Length>28?"the app":app.Name)+"   →":"Done";
         DesignMessage.Text=Status.Text="Closing refreshes the inventory.";
         DesignScroll.ScrollToTop();
     }
