@@ -7,9 +7,9 @@ From here you can [create a user flow](#create-a-user-flow), [test one](#test-a-
 ## Choose how customers sign in
 
 - **Anyone can sign up, or not?** A shop often needs sign-up and sign-in. If you create the accounts yourself, a [flow with sign-in only](https://learn.microsoft.com/en-us/entra/external-id/customers/how-to-disable-sign-up-user-flow) fits better. It doesn't decide who may use an app. Use [app access](apps.md#manage-access) for that.
-- **Password or email code?** Email codes have nothing to forget, but the choice is hard to take back:
+- **Password or email code?** Email codes have nothing to forget, but the choice matters later:
   - Customers who sign in with a code [can't use passkeys](#passkeys) yet.
-  - Changing them to a password later means a [new account with a new ID](convert-users.md#know-the-risks) for most people.
+  - Customers who register themselves with a code may need a [new account with a new ID](convert-users.md#know-the-risks) to change to a password later. Accounts that you create can [keep that possible](users.md#email-codes-that-can-switch-later).
   - A code can't also be the second factor, so they need SMS or an authenticator app for MFA.
 
   If you may want passkeys one day, choose **Email and password**.
@@ -29,6 +29,8 @@ Existing flows, accounts and apps don't change. The new flow has no app until yo
 
 ## Test a sign-in
 
+On the help desk? Your test is one page: choose an app and open it in a private window. It starts at the address that Entra has for the app. If there is none, the app writes a request for your administrator.
+
 Choose **Test user sign-in** on a user flow or an app. It asks one thing per page: which app, if the flow has several, what you want to see, and where the sign-in should end. A question with only one answer is skipped. The last page shows the theme and the addresses, and opens your browser or a private window. **Copy link** lets you use another browser.
 
 Use a made-up customer. Signing up creates a real account in the tenant. The app only opens the link and never sees the sign-in.
@@ -37,7 +39,7 @@ Use a made-up customer. Signing up creates a real account in the tenant. The app
 | --- | --- |
 | **Start at the app** | The whole journey, as a customer has it. The best final check |
 | **Only the sign-in pages** | The user flow and theme, through a small [preview app](apps.md#only-the-sign-in-pages). Your own app doesn't change |
-| **SSO Test App** | Every claim that an app gets, through a [test app](apps.md#every-claim) with the same user flow |
+| **Every claim** | Everything that an app gets, with OIDC or SAML, through [SSO Test App](apps.md#every-claim) and the same user flow |
 | **Start from My Apps** | Opens a SAML app from Microsoft's app list. Can use your work account, so prefer the app itself |
 
 If your choice needs a test app, the last page offers to set it up with the same user flow.

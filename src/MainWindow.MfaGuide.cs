@@ -10,15 +10,23 @@ public partial class MainWindow
 {
     // ---- Set up MFA for the whole tenant ----
 
-    sealed class MfaPlan
+    // Accounts that a policy leaves out, on any page that asks for them.
+    class AccountList
+    {
+        internal readonly List<PersonMatch> Accounts=[];
+        internal bool NoAccounts;
+        internal string Find="",Note="";
+        internal PersonMatch[]? Found;
+        internal string? AccountIssue=>Accounts.Count>0 || NoAccounts?null:"Add an emergency account";
+    }
+
+    sealed class MfaPlan:AccountList
     {
         internal MfaApproach? Pick;
         // Apps left out of "unless excluded", and apps picked for "if included".
         internal readonly HashSet<Guid> LeftOut=[],Chosen=[];
-        internal readonly List<PersonMatch> Accounts=[];
-        internal bool NoAccounts,AdminReady;
-        internal string Find="",Note="",Problem="";
-        internal PersonMatch[]? Found;
+        internal bool AdminReady;
+        internal string Problem="";
         internal MfaResult? Result;
         internal Guid[] Apps=>[..Pick==MfaApproach.IfIncluded?Chosen:LeftOut];
     }
@@ -42,7 +50,7 @@ public partial class MainWindow
                 {Needs=()=>MfaNow==null?"The policies couldn’t be read":mfa.Pick==null?"Choose an option":null,Next="Continue   →"},
             new("Apps","","",DrawMfaApps){Included=()=>MfaPolicyPick && !MfaCurrent,Title=()=>mfa.Pick==MfaApproach.IfIncluded?"Which apps need MFA?":"Can customers of every app pass MFA?",Needs=MfaAppsNeed},
             new("Accounts","Which emergency accounts are left out?","They let you back in if MFA stops working for your admins. Microsoft recommends two.",DrawMfaAccounts)
-                {Included=()=>MfaPolicyPick && !MfaCurrent,Needs=()=>mfa.Accounts.Count>0 || mfa.NoAccounts?null:"Add an emergency account"},
+                {Included=()=>MfaPolicyPick && !MfaCurrent,Needs=()=>mfa.AccountIssue},
             new("Review","","",DrawMfaReview){Included=()=>MfaPolicyPick && !MfaCurrent,Title=()=>MfaSaved()?"The policy is ready":"Create the policy in report-only mode?",
                 Move=()=>MfaSaved()?new("Continue   →"):new(MfaNow?.Policy(MfaSetup.Names(mfa.Pick!.Value).Last())==null?"Create in report-only mode":"Update the policy",()=>_=SaveMfaPlan())},
             new("Switch over","","",DrawMfaSwitch){Title=MfaSwitchTitle,Needs=MfaSwitchNeed,Move=MfaSwitchMove}
@@ -182,45 +190,48 @@ public partial class MainWindow
             Option(body,"",$"Leave out {app.Name}","It was left out before. Its customers sign in without MFA.",true,on=>{if(!on)mfa.LeftOut.Remove(Guid.Parse(app.Id));});
     }
 
-    void DrawMfaAccounts(StackPanel body)
+    void DrawMfaAccounts(StackPanel body)=>DrawAccounts(body,mfa);
+
+    void DrawAccounts(StackPanel body,AccountList list)
     {
-        foreach(var account in mfa.Accounts.ToArray())
+        foreach(var account in list.Accounts.ToArray())
         {
             var remove=new Button{Content="Remove",Style=(Style)FindResource("Quiet"),Padding=new Thickness(12,6,12,6),HorizontalAlignment=HorizontalAlignment.Right};
             AutomationProperties.SetName(remove,"Remove "+account.Name);
-            remove.Click+=(_,_)=>{mfa.Accounts.Remove(account);DrawScreen();};
+            remove.Click+=(_,_)=>{list.Accounts.Remove(account);DrawScreen();};
             Row(body,account.Name,account.SignIn==""?"Already left out by the policy":account.SignIn,remove,true);
         }
         var line=new DockPanel{Margin=new Thickness(0,6,0,10)};
         var search=new Button{Content="Search",Margin=new Thickness(10,0,0,0)};
-        search.Click+=(_,_)=>_=SearchAccounts();
+        search.Click+=(_,_)=>_=SearchAccounts(list);
         DockPanel.SetDock(search,Dock.Right);
         line.Children.Add(search);
-        var box=Input("Name or sign-in name of an admin account",mfa.Find,text=>mfa.Find=text);
-        box.KeyDown+=(_,e)=>{if(e.Key==Key.Enter){e.Handled=true;_=SearchAccounts();}};
+        var box=Input("Name or sign-in name of an admin account",list.Find,text=>list.Find=text);
+        box.KeyDown+=(_,e)=>{if(e.Key==Key.Enter){e.Handled=true;_=SearchAccounts(list);}};
         line.Children.Add(box);
-        Words(body,"Name or sign-in name of an admin account",muted:false,top:mfa.Accounts.Count==0?0:14).FontWeight=FontWeights.SemiBold;
+        Words(body,"Name or sign-in name of an admin account",muted:false,top:list.Accounts.Count==0?0:14).FontWeight=FontWeights.SemiBold;
         body.Children.Add(line);
-        if(mfa.Note!="")Words(body,mfa.Note,top:10);
-        foreach(var person in (mfa.Found??[]).Where(p=>mfa.Accounts.All(a=>a.Id!=p.Id)))
+        if(list.Note!="")Words(body,list.Note,top:10);
+        foreach(var person in (list.Found??[]).Where(p=>list.Accounts.All(a=>a.Id!=p.Id)))
         {
             // A customer account can't recover the tenant.
             bool admin=person.Kind=="Work account";
             var add=new Button{Content="Leave out",Style=(Style)FindResource("Quiet"),Padding=new Thickness(12,6,12,6),HorizontalAlignment=HorizontalAlignment.Right,IsEnabled=admin && person.Enabled};
             AutomationProperties.SetName(add,"Leave out "+person.Name);
-            add.Click+=(_,_)=>{mfa.Accounts.Add(person);mfa.NoAccounts=false;DrawScreen();};
+            add.Click+=(_,_)=>{list.Accounts.Add(person);list.NoAccounts=false;DrawScreen();};
             Row(body,person.Name,!admin?"A customer account, so it can’t manage the tenant":!person.Enabled?"Sign-in is off":person.SignIn,add);
         }
         body.Children.Add(new Border{Height=16});
-        if(mfa.Accounts.Count==0)Option(body,"","I don’t have emergency accounts yet","You can continue and add them later from this page.",mfa.NoAccounts,on=>mfa.NoAccounts=on,
+        if(list.Accounts.Count==0)Option(body,"","I don’t have emergency accounts yet",list==snap?"You can continue and add them in Entra before you turn a policy on.":"You can continue and add them later from this page.",list.NoAccounts,on=>list.NoAccounts=on,
             "If MFA stops working for every admin, nobody can turn the policy off",true);
-        else Tip(body,(mfa.Accounts.Count==1?"Add a second account if you can. ":"")+"This policy won’t ask these accounts for MFA, but Microsoft still does when they open the admin center. Give each one its own passkey.");
+        else Tip(body,(list.Accounts.Count==1?"Add a second account if you can. ":"")+"This policy won’t ask these accounts for MFA, but Microsoft still does when they open the admin center. Give each one its own passkey.");
     }
 
-    internal async Task SearchAccounts()
+    internal Task SearchAccounts()=>SearchAccounts(mfa);
+    async Task SearchAccounts(AccountList list)
     {
         if(graph is not {} directory || running!=null)return;
-        var plan=mfa;
+        var plan=list;
         plan.Found=null;
         plan.Note="";
         if(plan.Find.Trim().Length<2){plan.Note="Enter at least two characters.";DrawScreen();return;}
@@ -231,7 +242,7 @@ public partial class MainWindow
             Status.Text="";
         });
         if(plan.Found==null && plan.Note=="")plan.Note=Status.Text;
-        if(mfa==plan && guide!=null)DrawScreen();
+        if((mfa==plan || snap==plan) && guide!=null)DrawScreen();
     }
 
     // True when Entra already holds exactly these policies in report-only mode.

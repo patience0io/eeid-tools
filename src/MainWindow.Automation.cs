@@ -12,7 +12,7 @@ public partial class MainWindow
     {
         internal UnknownPerson[]? Found;
         internal bool LastFirst,Partial;
-        // Null until a schedule is chosen. Once means a CSV for Update profiles and nothing in Azure.
+        // Null until a schedule is chosen. Once means a CSV for Update users and nothing in Azure.
         internal bool? Once;
         internal string SavedList="";
     }
@@ -129,8 +129,8 @@ public partial class MainWindow
         int now=names.Found?.Count(p=>p.Name(names.LastFirst,names.Partial)!=null)??0;
         Choice(body,"\uE823","Every hour","Customers get their name soon after they sign up. Runs in Azure Automation.",names.Once==false && names.Hourly,()=>{names.Once=false;names.Hourly=true;names.Folder=null;},"Recommended");
         Choice(body,"\uE787","Every day","Enough when few people sign up. Runs in Azure Automation.",names.Once==false && !names.Hourly,()=>{names.Once=false;names.Hourly=false;names.Folder=null;});
-        Choice(body,"\uE9D5","Just once",now>0?$"Save the {now:N0} name{(now==1?"":"s")} found now as a CSV and apply them with Update profiles. Nothing is set up in Azure.":
-            "Save the names found now and apply them with Update profiles. The check found nobody to name.",names.Once==true,()=>names.Once=true,offered:now>0);
+        Choice(body,"\uE9D5","Just once",now>0?$"Save the {now:N0} name{(now==1?"":"s")} found now as a CSV and apply them with Update users. Nothing is set up in Azure.":
+            "Save the names found now and apply them with Update users. The check found nobody to name.",names.Once==true,()=>names.Once=true,offered:now>0);
     }
 
     void DrawNameList(StackPanel body)
@@ -149,8 +149,8 @@ public partial class MainWindow
         }
         body.Children.Add(FileSummary(Path.GetFileName(names.SavedList),names.SavedList));
         Heading(body,"Apply them");
-        Words(body,"Update profiles shows every change before you approve it.");
-        Action(Actions(body,4),"Open Update profiles   →",()=>{
+        Words(body,"Update users shows every change before you approve it.");
+        Action(Actions(body,4),"Open Update users   →",()=>{
             string list=names.SavedList;
             CloseGuide();
             ShowPage(NavUsers);

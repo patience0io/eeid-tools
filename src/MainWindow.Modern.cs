@@ -37,19 +37,24 @@ public partial class MainWindow
         CloseModern.Focus();
     }
 
+    // Graph keeps the setting to itself until it has the broad permission. Then the button asks for that first.
+    bool ModernAsk=>graph is {} directory && inventory!=null && !refreshNeeded && ModernState==null && !directory.Known(Graph.AsUser);
+
     void DrawModern()
     {
         ModernStatus.Text=graph==null?"Connect a tenant to check or change this preview.":ModernState switch{
             true=>"On for the whole tenant",false=>"Off. Customers see the current experience.",
-            _=>refreshNeeded || inventory==null?"Refresh inventory to check the current setting.":"Graph did not return this setting. Check it in Entra."};
+            _=>refreshNeeded || inventory==null?"Refresh inventory to check the current setting.":ModernAsk?"Graph doesn’t show this setting yet":"Graph did not return this setting. Check it in Entra."};
         ModernTenant.Text=graph==null?"No tenant connected":$"{graph.Tenant.Name}   ·   {graph.Tenant.Id}";
         ModernFlows.Text=FluentSummary(inventory);
-        ModernSwitch.Visibility=graph!=null && ModernState!=null && !refreshNeeded?Visibility.Visible:Visibility.Collapsed;
-        ModernSwitch.Content=ModernState==true?"Turn off preview…":"Turn on preview…";
+        ModernWhy.Visibility=ModernAsk?Visibility.Visible:Visibility.Collapsed;
+        ModernSwitch.Visibility=graph!=null && (ModernState!=null || ModernAsk) && !refreshNeeded?Visibility.Visible:Visibility.Collapsed;
+        ModernSwitch.Content=ModernAsk?"Allow and check…":ModernState==true?"Turn off preview…":"Turn on preview…";
     }
 
     async void SwitchModern(object sender,RoutedEventArgs e)
     {
+        if(running==null && ModernAsk){await AllowModern();return;}
         if(running!=null || graph is not {} directory || ModernState is not bool now)return;
         bool on=!now;
         if(!Confirm(directory.Tenant,on?"Turn on the modernized UX?":"Turn off the modernized UX?",on?"Turn on preview":"Turn off preview",
@@ -66,12 +71,28 @@ public partial class MainWindow
             }
             catch(InvalidDataException ex){outcome=ex.Message;}
             catch(NotSentException){outcome="Stopped before anything was sent.";}
-            catch(GraphError ex){outcome=ex.Status is 401 or 403?"Graph refused the change. Check Organization.ReadWrite.All and your admin role, or use Entra.":
+            catch(GraphError ex){outcome=ex.Status is 401 or 403?"Graph refused the change. Check your admin role, or use Entra.":
                 $"Graph returned HTTP {ex.Status}. Use Entra to change the preview.";}
-            catch(Microsoft.Identity.Client.MsalException){outcome="Organization.ReadWrite.All was not granted. Ask an administrator, or use Entra.";}
+            catch(Microsoft.Identity.Client.MsalException){outcome="The permissions were not granted. Ask an administrator, or use Entra.";}
             await ReadInventory(ct);
         });
         DrawModern();
+        if(outcome!="")ModernFeedback.Text=Status.Text=outcome;
+    }
+
+    internal async Task AllowModern()
+    {
+        if(graph is not {} directory)return;
+        string outcome="";
+        await Busy("Checking the preview…",async ct=>{
+            try{await directory.AllowModernUx(ct);}
+            catch(Microsoft.Identity.Client.MsalException){outcome="The permission was not granted. Ask an administrator, or use Entra.";return;}
+            refreshNeeded=true;
+            await ReadInventory(ct);
+            outcome=ModernState switch{true=>"The preview is on. You can turn it off here.",false=>"The preview is off. You can turn it on here.",_=>"Graph still doesn’t show this setting. Use Entra."};
+        });
+        DrawModern();
+        UpdateAccess();
         if(outcome!="")ModernFeedback.Text=Status.Text=outcome;
     }
 

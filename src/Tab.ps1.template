@@ -2,6 +2,7 @@
 # EEID Tools | Starts a PowerShell tab in the app
 # The app runs this file. The tab uses the app's sign-in: it asks for access when it needs it, and gets a token that
 # ends by itself. The sign-in itself stays in the app. Nothing here is written to disk.
+# A setup tab gets no access from the app. Its scripts sign in by themselves.
 param([Parameter(Mandatory)][string]$Link)
 
 $global:EeidTab = & {
@@ -14,7 +15,7 @@ $global:EeidTab = & {
     $work = $reader.ReadLine() | ConvertFrom-Json -AsHashtable
     [pscustomobject]@{
         Name=$work.name; Tenant=$work.tenantName; TenantId=[guid]$work.tenant; Domain=$work.domain; ClientId=[guid]$work.client; User=$work.user
-        Run=[bool]$work.run; Work=$null; Module=$null; Reader=$reader; Writer=$writer; Connected=$false; Scopes=@(); Renew=[DateTimeOffset]::MinValue; Expires=[DateTimeOffset]::MinValue; Warned=''
+        Run=[bool]$work.run; Own=[bool]$work.own; Work=$null; Module=$null; Reader=$reader; Writer=$writer; Connected=$false; Scopes=@(); Renew=[DateTimeOffset]::MinValue; Expires=[DateTimeOffset]::MinValue; Warned=''
     }
 }
 
@@ -63,7 +64,7 @@ function global:Connect-MgGraph {
     }
     $PSBoundParameters.TenantId = "$($tab.TenantId)"
     $special = @($args | Where-Object { $_ -is [string] -and $_ -match '^-(AccessToken|Cert|Identity|ManagedIdentity|ClientSecret|EnvironmentVariable|UseDevice|Device)' }).Count
-    if (!$special -and (!$ClientId -or $ClientId -eq "$($tab.ClientId)")) {
+    if (!$special -and !$tab.Own -and (!$ClientId -or $ClientId -eq "$($tab.ClientId)")) {
         if (!$Scopes) { $Scopes = 'Organization.Read.All' }
         $reason = Connect-EeidTab $Scopes -Browser:([bool]$ClientId)
         if (!$reason) { return }
@@ -151,13 +152,23 @@ function global:Initialize-EeidTab {
     }
 }
 
+# Finds programs that were installed after the app was opened, such as Git or Node.js.
+function global:Update-EeidPath {
+    foreach ($place in 'Machine','User') {
+        foreach ($entry in "$([Environment]::GetEnvironmentVariable('Path',$place))" -split ';') {
+            if ($entry -and $entry -notin ($env:Path -split ';')) { $env:Path += ";$entry" }
+        }
+    }
+}
+
 function global:prompt {
     $tab = $global:EeidTab
+    Update-EeidPath
     # A script that was stopped before it began must not start later.
     $tab.Work = $null
     if ($null -eq $tab.Module) { Initialize-EeidTab }
     # A script signs out when it ends. The tab stays signed in until it is closed.
-    if ($tab.Module -and ([DateTimeOffset]::UtcNow -ge $tab.Renew -or ($tab.Connected -and !(Microsoft.Graph.Authentication\Get-MgContext)))) {
+    if ($tab.Module -and !$tab.Own -and ([DateTimeOffset]::UtcNow -ge $tab.Renew -or ($tab.Connected -and !(Microsoft.Graph.Authentication\Get-MgContext)))) {
         $tab.Scopes = @('Organization.Read.All')
         Update-EeidTab
     }
@@ -191,7 +202,8 @@ if ($EeidTab.Run) {
     Write-Host "$($EeidTab.Tenant)" -ForegroundColor Cyan -NoNewline
     Write-Host "  $($EeidTab.Domain)"
     Initialize-EeidTab
-    if ($EeidTab.Module) {
+    if ($EeidTab.Own) { Write-Host 'Nobody is signed in here. Each script asks you to sign in.' }
+    elseif ($EeidTab.Module) {
         $reason = Connect-EeidTab $EeidTab.Scopes
         if ($reason) { Write-Warning "Not signed in. $(if ($reason -eq 'closed') { 'Open the app and connect to this tenant.' } else { $reason })" }
         else { Write-Host "Signed in as $($EeidTab.User). Commands here can change this tenant." }

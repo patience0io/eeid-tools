@@ -86,7 +86,7 @@ sealed class MfaChecks:HttpMessageHandler
     internal static async Task<(Graph Graph,MfaChecks Fake)> Connect()
     {
         var fake=new MfaChecks();
-        var graph=new Graph(new HttpClient(fake),_=>Task.FromResult("fake"),Tenant){Pause=(_,_)=>Task.CompletedTask};
+        var graph=new Graph(new HttpClient(new Graph.Watch(fake)),_=>Task.FromResult("fake"),Tenant){Pause=(_,_)=>Task.CompletedTask};
         await graph.VerifyTenant(default);
         return(graph,fake);
     }

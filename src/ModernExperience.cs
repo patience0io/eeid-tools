@@ -125,18 +125,30 @@ public sealed partial class Graph
     static string LinksOf(Guid flow)=>$"{FlowRoot}/{flow}/conditions/applications/includeApplications";
     internal TimeSpan LinkWait {get;set;}=TimeSpan.FromSeconds(2);
 
+    // Graph hides the setting for the modernized UX, and refuses to change it, without the second one. Entra's own pages have it.
+    // It lets the app do whatever the signed-in person can do, so it is only asked for by the switch and the tick in a reset.
+    internal const string AsUser="Directory.AccessAsUser.All";
+    internal static readonly string[] ModernWrites=["Organization.ReadWrite.All",AsUser];
+    internal async Task AllowModernUx(CancellationToken ct)
+    {
+        if(authorize!=null)await authorize(["Organization.Read.All",..ModernWrites],ct);
+        await VerifyTenant(ct);
+    }
+
     // The same setting the Entra admin center uses. It is missing from the public Graph schema, so a null answer is expected some day.
     internal async Task<bool?> ReadModernUx(CancellationToken ct)
     {
-        var data=await GroupRead($"organization/{expected}?$select=isFluentBrandingEnabled",ct,true);
+        JsonElement data;
+        try{data=await GroupRead($"organization/{expected}?$select=isFluentBrandingEnabled",ct,true);}
+        // Without the broad permission Graph answers 404, even when the preview is on. The tenant itself was already checked.
+        catch(GraphError e) when(e.Status==404){return null;}
         return data.ValueKind==JsonValueKind.Object && data.TryGetProperty("isFluentBrandingEnabled",out var state)?
             state.ValueKind switch{JsonValueKind.True=>true,JsonValueKind.False=>false,_=>null}:null;
     }
 
     internal async Task SetModernUx(bool on,CancellationToken ct)
     {
-        if(authorize!=null)await authorize(["Organization.Read.All","Organization.ReadWrite.All"],ct);
-        await VerifyTenant(ct);
+        await AllowModernUx(ct);
         if(await ReadModernUx(ct) is not bool current)
             throw new InvalidDataException("Graph did not return the preview setting. Change it in Entra instead. No changes made.");
         if(current==on)return;

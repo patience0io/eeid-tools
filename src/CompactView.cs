@@ -192,10 +192,12 @@ public partial class MainWindow
     // The two notices on Branding take a lot of room. In the Minimal view they are in the ? and the More menu.
     void PlaceNotices()
     {
-        bool brand=currentPage==NavBranding,overview=currentPage==NavOverview;
+        bool brand=currentPage==NavBranding,overview=currentPage==NavOverview,apps=currentPage==NavApplications && !helpDesk;
         ModernBanner.Visibility=CompanyStrip.Visibility=brand && !Minimal?Visibility.Visible:Visibility.Collapsed;
-        MoreActions.Visibility=overview || brand && Minimal?Visibility.Visible:Visibility.Collapsed;
-        foreach(var item in new FrameworkElement[]{MoreSnapshots,MoreLine,MoreCoverage,MoreTenant,MoreScript})item.Visibility=overview?Visibility.Visible:Visibility.Collapsed;
+        MoreActions.Visibility=overview && !helpDesk || apps || brand && Minimal?Visibility.Visible:Visibility.Collapsed;
+        foreach(var item in new FrameworkElement[]{MoreLine,MoreCoverage,MoreTenant,MoreScript})item.Visibility=overview?Visibility.Visible:Visibility.Collapsed;
+        MoreSnapshots.Visibility=overview || apps?Visibility.Visible:Visibility.Collapsed;
+        MoreDeleted.Visibility=apps?Visibility.Visible:Visibility.Collapsed;
         foreach(var item in new[]{MoreModern,MoreCompany,MoreCompanyHelp})item.Visibility=brand?Visibility.Visible:Visibility.Collapsed;
         MoreModern.Header=ModernState==true?"Modernized sign-in is on…":"Try the modernized sign-in…";
         if(!brand)return;

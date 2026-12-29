@@ -88,6 +88,7 @@ public partial class MainWindow
     void ResetChanges()
     {
         updates = [];
+        (earlier,ran) = (0,default);
         reviewedMap = null;
         DiffTable.ItemsSource = null;
         PreviewUpdates.Visibility = Visibility.Visible;
@@ -96,6 +97,7 @@ public partial class MainWindow
         DiffTable.Visibility = guide==null?Visibility.Collapsed:Visibility.Visible;
         UpdateExport.IsEnabled = false;
         DrawCommit();
+        DrawUpdateLeftover();
         UpdateScript.IsEnabled = PreviewUpdates.IsEnabled = updateFile != null;
         PreviewUpdates.Content = graph == null ? "Validate file" : "Preview changes";
         UpdateSummary.Text = "";
@@ -264,6 +266,7 @@ public partial class MainWindow
             updates = reviewedMap.Prepare(updateFile!);
         }
         catch (InvalidDataException ex) { Status.Text = ex.Message; return; }
+        SkipUpdated();
         if (graph != null) await RunUpdates(false);
         else
         {
@@ -277,15 +280,26 @@ public partial class MainWindow
         CommitUpdates.IsEnabled = false;
         await Busy(apply?"Updating people…":"Comparing people…", async ct =>
         {
+            var map=reviewedMap!;
+            using var record=apply && updates.Length>=Bulk.From?new RunFile(Scripts.Runs,"update",updateFile!.Digest,UpdateKey(map),graph!.Tenant.Id):null;
+            Outcome outcome;
+            Awake.Keep(true);
             try
             {
-                await new Updates(graph!, reviewedMap!).Run(updates, apply, (done,total) =>
-                    Count(apply ? "Updating people" : "Comparing people",done,total), ct);
+                outcome=await new Updates(graph!, map){Reading=Paced("Reading everyone in the tenant"),
+                    Saved=apply?r=>{if(r.Status=="Updated")record?.Add(r.Record,r.Status,r.Id);}:null}.Run(updates, apply, Paced(apply ? "Updating people" : "Comparing people"), ct, apply?UpdateTurn:int.MaxValue);
             }
             catch (InvalidDataException ex) { Status.Text = ex.Message; return; }
             catch (GraphError ex) { Status.Text = $"Check tenant, application ID and delegated permissions (HTTP {ex.Status})."; return; }
-            bool ready = ShowChanges(apply, ct.IsCancellationRequested);
-            Status.Text = ct.IsCancellationRequested ? "Stopped. Verify unknown writes before retrying."
+            finally { Awake.Keep(false); }
+            if(apply && updates.All(r=>r.Status!="Ready"))record?.Finish();
+            ran=apply?ran+outcome.Time:default;
+            LogResult(updates.Select(r=>r.Status));
+            bool ready = ShowChanges(apply, !apply && (ct.IsCancellationRequested || outcome.Halted));
+            string lost=record?.Broken==true?" The app couldn’t keep a record of this run, so export the results.":"";
+            Status.Text = outcome.Halted ? outcome.Why
+                : ct.IsCancellationRequested ? apply ? "Stopped. Continue here, or later with the same file."+lost : "Stopped. Check the file again to continue."
+                : apply && ready ? "The first ones are updated. Look at them in Entra, then update the others."+lost
                 : apply ? "Export results. Review conflicts and verify unknown writes before a new preview."
                 : ready ? "Only Ready changes will be applied. Hover over a cell for its full value."
                 : "No eligible run. Check skipped records and resolve directory errors before retrying.";
@@ -298,9 +312,10 @@ public partial class MainWindow
         MapPane.Visibility = PreviewUpdates.Visibility = Visibility.Collapsed;
         EditUpdates.Visibility = DiffTable.Visibility = Visibility.Visible;
         UpdateExport.IsEnabled = true;
-        bool ready = graph != null && !applied && !stopped && updates.Any(r => r.Status == "Ready")
-            && !updates.Any(r => r.Status.StartsWith("Failed") || r.Status is "Unknown" or "Deferred" or "Unchecked" or "Stopped");
+        // One person who can't be read doesn't hold up the others.
+        bool ready = graph != null && !stopped && updates.Any(r => r.Status == "Ready");
         DrawCommit(ready);
+        DrawUpdateLeftover(applied);
         UpdateSummary.Text = graph == null ? "Local validation only" :
             $"Records   {updates.Length:N0}   •   {(applied ? "Updated" : "Ready")}   {updates.Count(r => r.Status == (applied ? "Updated" : "Ready")):N0}";
         DiffTable.ItemsSource = updates.SelectMany(r =>
@@ -316,17 +331,20 @@ public partial class MainWindow
     void DrawCommit(bool ready=false)
     {
         CommitUpdates.IsEnabled=ready;
-        CommitUpdates.Content=ready?Counted("Update",updates.Count(r=>r.Status=="Ready"),"person","people")+"   →":"Update people   →";
+        int waiting=updates.Count(r=>r.Status=="Ready"),turn=UpdateTurn;
+        CommitUpdates.Content=!ready?"Update people   →":turn<waiting?$"Update the first {turn}   →":Counted(updates.Any(r=>r.Status=="Updated")?"Update the other":"Update",waiting,"person","people")+"   →";
         CommitUpdates.ToolTip=ready?null:graph==null?ConnectFirst:"Nobody on this list is ready to be updated.";
     }
 
     async void ApplyUpdates(object sender, RoutedEventArgs e)
     {
         if (graph == null || !CommitUpdates.IsEnabled || reviewedMap == null) return;
-        var ready = updates.Where(r => r.Status == "Ready").ToArray();
+        int all = updates.Count(r => r.Status == "Ready");
+        var ready = updates.Where(r => r.Status == "Ready").Take(UpdateTurn).ToArray();
+        string first = ready.Length < all ? "the first " : "";
         if (Overlaps(graph, ready.SelectMany(r => new[] { r.Key, r.Id?.ToString() }))) return;
-        if (!Confirm(graph.Tenant, $"Update {ready.Length:N0} users?", $"Update {ready.Length:N0} users",
-            $"{ready.Sum(r => r.Changes!.Length):N0} field changes. {updates.Length-ready.Length:N0} records skipped. Changed identities or values will be flagged for review.")) return;
+        if (!Confirm(graph.Tenant, $"Update {first}{ready.Length:N0} users?", $"Update {first}{ready.Length:N0} users",
+            (first == "" ? "" : OthersWait + "\n\n") + $"{ready.Sum(r => r.Changes!.Length):N0} field changes. {updates.Length-all:N0} records skipped. Changed identities or values will be flagged for review." + (first == "" ? HowLong(ready.Length) : ""))) return;
         await RunUpdates(true);
     }
 

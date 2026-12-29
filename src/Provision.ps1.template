@@ -5,6 +5,20 @@ function Get-AccountKind($Fields) {
 function Get-WorkforceIssuer($Fields) {
     "https://login.microsoftonline.com/$($Fields[$domainIndex].Trim().ToLowerInvariant())/v2.0$TenantId"
 }
+function Get-MailPath($Fields) {
+    'users?$select=id&$filter=' + [uri]::EscapeDataString("mail eq '$($Fields[$columns[0]].Trim().Replace("'","''"))'")
+}
+# Everything Find-Account asks about these people.
+function Read-People($Rows) {
+    Read-Ahead @(foreach($row in $Rows){
+        $email=$row.Fields[$columns[0]].Trim()
+        Get-IdentityPath $email
+        Get-IdentityPath $email 'mail'
+        Get-MailPath $row.Fields
+        if($usernameIndex -ge 0 -and $row.Fields[$usernameIndex].Trim()){Get-IdentityPath $row.Fields[$usernameIndex].Trim()}
+        if((Get-AccountKind $row.Fields) -eq 'Federated'){Get-IdentityPath ([guid]$row.Fields[$subjectIndex]).ToString() (Get-WorkforceIssuer $row.Fields)}
+    })
+}
 function Find-Account($Fields) {
     $email=$Fields[$columns[0]].Trim()
     $id=Find-EmailIdentity $email
@@ -17,8 +31,7 @@ function Find-Account($Fields) {
         $id=Find-Identity ([guid]$Fields[$subjectIndex]).ToString() (Get-WorkforceIssuer $Fields)
         if ($id) { return $id }
     }
-    $mail=$email.Replace("'","''")
-    $data=Read-Directory ('users?$select=id&$filter=' + [uri]::EscapeDataString("mail eq '$mail'"))
+    $data=Read-Directory (Get-MailPath $Fields)
     if ($data.value -isnot [array] -or $data.value.Count -gt 1 -or $data.'@odata.nextLink') { throw 'Ambiguous mail.' }
     if ($data.value.Count) {
         if (!$data.value[0].id) { throw 'Missing ID.' }
@@ -30,12 +43,12 @@ function New-RandomPassword {
     until ($v -cmatch '[a-z]' -and $v -cmatch '[A-Z]' -and $v -match '[0-9]' -and $v -match '[!_%]')
     $v
 }
-function New-Account($record) {
-    $Fields=$record.Fields
+function New-Account($Fields) {
     $kind=Get-AccountKind $Fields
     $payload = @{
         accountEnabled = $true
         displayName = $Fields[$columns[1]].Trim()
+        mail = $Fields[$columns[0]].Trim()
         identities = @(@{ signInType='emailAddress'; issuer=$tenant.Domain; issuerAssignedId=$Fields[$columns[0]].Trim() })
         passwordPolicies = 'DisablePasswordExpiration'
         passwordProfile = @{
@@ -46,10 +59,9 @@ function New-Account($record) {
     if($kind -eq 'Password' -and $usernameIndex -ge 0 -and $Fields[$usernameIndex].Trim()){
         $payload.identities+=@{signInType='userName';issuer=$tenant.Domain;issuerAssignedId=$Fields[$usernameIndex].Trim()}
     }
-    if ($kind -ne 'Password') {
+    if ($kind -ne 'Password' -and !($later -and $kind -eq 'EmailOTP')) {
         $payload.Remove('passwordPolicies')
         $payload.Remove('passwordProfile')
-        $payload.mail=$Fields[$columns[0]].Trim()
         if ($kind -eq 'EmailOTP') {
             $payload.identities=@(@{ signInType='federated'; issuer='mail'; issuerAssignedId=$payload.mail })
         } elseif ($kind -eq 'Federated') {
@@ -62,34 +74,58 @@ function New-Account($record) {
         $text = $Fields[$field.Column].Trim()
         if ($text) { $payload[$field.Name] = ConvertTo-FieldValue $text $field.Type }
     }
-    $response = Invoke-MgGraphRequest -Method POST -Uri 'https://graph.microsoft.com/v1.0/users' -Body ($payload | ConvertTo-Json -Depth 5 -Compress) -ContentType 'application/json' -OutputType HttpResponseMessage -SkipHttpErrorCheck
-    try {
-        if (!$response.IsSuccessStatusCode) { throw 'Check tenant before rerun.' }
-        $created = $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
-        if (!$created.id -or [guid]$created.id -eq [guid]::Empty) { throw 'Missing object ID.' }
-        $record.UserId=[guid]$created.id
-        if ($payload.identities.Count -gt 1) {
-            # The account exists. A slow read must not turn a confirmed creation into an uncertain one.
-            $alias=$payload.identities[1]
+    $payload
+}
+# After an account is there: its username, and the change to an email code.
+function Complete-Account($Rows) {
+    $named=@($Rows | Where-Object { $usernameIndex -ge 0 -and (Get-AccountKind $_.Fields) -eq 'Password' -and $_.Fields[$usernameIndex].Trim() })
+    $codes=@($Rows | Where-Object { $later -and (Get-AccountKind $_.Fields) -eq 'EmailOTP' })
+    if (!$named.Count -and !$codes.Count) { return }
+    $select='?$select=id,identities'
+    Read-Ahead @(@($named)+@($codes) | ForEach-Object { "users/$($_.UserId)$select" })
+    foreach ($row in $named) {
+        # The account exists. A slow read must not turn a confirmed creation into an uncertain one.
+        try {
+            $null=Read-Settled {
+                $seen=Read-Directory "users/$($row.UserId)$select"
+                if ($seen.id -eq "$($row.UserId)" -and @($seen.identities | Where-Object { $_.signInType -eq 'userName' -and
+                    $_.issuer -eq $tenant.Domain -and $_.issuerAssignedId -eq $row.Fields[$usernameIndex].Trim() }).Count -eq 1) { $seen }
+            } 'Username unconfirmed.'
+        } catch { Write-Warning "Record $($row.Record) was created as $($row.UserId). Its username is not confirmed yet. Check it in Entra." }
+    }
+    # The same change twice gives the same result, so an unclear answer is simply sent again.
+    foreach ($pause in 0,2,4,8,16) {
+        if (!$codes.Count) { break }
+        if ($pause) { Start-Sleep -Seconds $pause }
+        $changes=@(foreach ($row in $codes) {
             try {
-                $null=Read-Settled {
-                    $seen=Read-Directory ('users/'+$record.UserId+'?$select=id,identities')
-                    if ($seen.id -eq "$($record.UserId)" -and @($seen.identities | Where-Object { $_.signInType -eq 'userName' -and
-                        $_.issuer -eq $alias.issuer -and $_.issuerAssignedId -eq $alias.issuerAssignedId }).Count -eq 1) { $seen }
-                } 'Username unconfirmed.'
-            } catch { Write-Warning "Record $($record.Record) was created as $($record.UserId). Its username is not confirmed yet. Check it in Entra." }
+                $seen=Read-Directory "users/$($row.UserId)$select"
+                $keep=@($seen.identities | Where-Object signInType -eq 'userPrincipalName')
+                if ($keep.Count -ne 1) { continue }
+                @{ Row=$row; Method='PATCH'; Path="users/$($row.UserId)"
+                    Body=@{identities=@($keep[0],@{signInType='federated';issuer='mail';issuerAssignedId=$row.Fields[$columns[0]].Trim()})} }
+            } catch { }
+        })
+        if ($changes.Count) {
+            $answers=Send-Changes $changes
+            for ($i=0; $i -lt $changes.Count; $i++) { if ($answers[$i].Status -eq 204) { $changes[$i].Row.Status='Created' } }
         }
-    } finally { $response.Dispose() }
+        $codes=@($codes | Where-Object Status -ne 'Created')
+    }
+    foreach ($row in $codes) { Write-Warning "Record $($row.Record) was created as $($row.UserId), but still signs in with a password. Convert this person to an email code." }
 }
 
     Test-ExtensionSchema
     if ($mapping) { Write-Host "Also stores | $($mapping.Name -join ', ')" }
-    foreach ($row in $records) {
-        if ($row.Status -eq 'Excluded') { continue }
-        try {
-            $row.UserId = Find-Account $row.Fields
-            $row.Status = if ($row.UserId) { 'Existing' } else { 'Ready' }
-        } catch { $row.Status = 'Check failed' }
+    Invoke-InTwenties @($records | Where-Object Status -ne 'Excluded') 'Checking people' {
+        param($some)
+        Read-People $some
+        foreach ($row in $some) {
+            try {
+                $row.UserId = Find-Account $row.Fields
+                $row.Status = if ($row.UserId) { 'Existing' } else { 'Ready' }
+            } catch { $row.Status = 'Check failed' }
+        }
     }
     $ready = @($records | Where-Object Status -eq 'Ready')
     $passwords=@($ready | ForEach-Object { Get-AccountKind $_.Fields }) -contains 'Password'
@@ -109,7 +145,8 @@ function New-Account($record) {
     if ($Apply -and $records.Status -contains 'Check failed') {
         Write-Warning 'Directory checks failed. No accounts were created.'
     } elseif ($Apply -and $ready.Count) {
-        Write-Host "Ready record numbers: $($ready.Record -join ', ')"
+        if ($ready.Count -le 200) { Write-Host "Ready record numbers: $($ready.Record -join ', ')" }
+        if ($ready.Count -gt 2000) { Write-Warning 'EEID Tools itself is several times faster for a file this large, and can go on after a break.' }
         $kinds=@($ready | ForEach-Object { Get-AccountKind $_.Fields })
         $kinds | Group-Object | Format-Table Count,Name | Out-Host
         Write-Host "Create $($ready.Count) accounts. Verify recovery and workforce federation settings first."
@@ -118,18 +155,43 @@ function New-Account($record) {
             $fresh = Get-VerifiedTenant
             if ($fresh.Domain -ne $tenant.Domain -or $fresh.Name -ne $tenant.Name) { throw 'Tenant changed.' }
             Test-ExtensionSchema
-            foreach ($row in $ready) {
-                try { $row.UserId = Find-Account $row.Fields }
-                catch { $row.Status = 'Check failed'; break }
-                if ($row.UserId) { $row.Status = 'Existing'; continue }
-                try {
-                    New-Account $row
-                    $row.Status = 'Created'
-                } catch {
-                    $row.Status = 'Unknown'
-                    Write-Warning 'Stopped. Check this record in the tenant before rerunning.'
-                    break
+            Invoke-InTwenties $ready 'Creating people' {
+                param($some)
+                Read-People $some
+                foreach ($row in $some) {
+                    try {
+                        $row.UserId = Find-Account $row.Fields
+                        if ($row.UserId) { $row.Status = 'Existing' }
+                    } catch { $row.Status = 'Check failed' }
                 }
+                if ($some.Status -contains 'Check failed') { Write-Warning 'Stopped. Someone could not be checked. Run the preview again.'; return 'Stop' }
+                $new=@($some | Where-Object Status -eq 'Ready')
+                if (!$new.Count) { return }
+                $answers=Send-Changes @($new | ForEach-Object { @{ Method='POST'; Path='users'; Body=(New-Account $_.Fields) } })
+                for ($i=0; $i -lt $new.Count; $i++) {
+                    $row=$new[$i]
+                    $answer=$answers[$i]
+                    if ($answer.Status -in 200,201 -and $answer.Body.id) {
+                        $row.UserId=[guid]$answer.Body.id
+                        $row.Status='Created'
+                    } elseif ($answer -and $answer.Status -notin 200,201) {
+                        # Entra refused it, so there is no account.
+                        $row.Status=if ($answer.Status -in 401,429) { 'Ready' } else { "Failed $($answer.Status)" }
+                    } else {
+                        # No clear answer. Look for the account, and never create it twice.
+                        try {
+                            $row.UserId=Read-Settled { Find-Account $row.Fields } 'Not visible.'
+                            $row.Status='Created'
+                        } catch { $row.Status='Unknown' }
+                    }
+                }
+                $made=@($new | Where-Object Status -eq 'Created')
+                if ($later) { foreach ($row in $made) { if ((Get-AccountKind $row.Fields) -eq 'EmailOTP') { $row.Status='Finish' } } }
+                Complete-Account $made
+                if ($new.Status -contains 'Unknown') { Write-Warning 'Stopped. Check the unknown records in the tenant before rerunning.'; return 'Stop' }
+                if ($new.Status -contains 'Finish') { Write-Warning 'Stopped. Some people still sign in with a password.'; return 'Stop' }
+                if ($new.Status -contains 'Ready') { Write-Warning 'Stopped. The sign-in ended or Entra is too busy. Run the script again to go on.'; return 'Stop' }
+                if (!$made.Count) { Write-Warning 'Stopped. Entra refused everyone in this group. Check your role and the room in this tenant.'; return 'Stop' }
             }
         } else { Write-Warning 'Confirmation did not match. No accounts were created.' }
     }

@@ -6,7 +6,7 @@ using Microsoft.Identity.Client;
 
 namespace Eeid;
 
-internal sealed record PersonMatch(Guid Id,string Name,string SignIn,string Kind,bool Enabled);
+internal sealed record PersonMatch(Guid Id,string Name,string SignIn,string Kind,bool Enabled,bool Replaced=false);
 // Fixed says why the membership can't be changed here.
 internal sealed record PersonGroup(Guid Id,string Name,bool Role,string? Fixed);
 // Null After clears the value.
@@ -39,6 +39,9 @@ internal sealed record PersonProfile(Guid Id,Dictionary<string,JsonElement> Valu
     internal static string Shown(object? value)=>value switch{null=>"",bool flag=>flag?"true":"false",_=>Convert.ToString(value,CultureInfo.InvariantCulture)??""};
     internal string Text(string name)=>Shown(Value(name));
 
+    // A conversion gave this person another account. Contact is the real address, if this one still holds it. Conversions now move it.
+    internal bool Replaced=>Graph.IsReplaced(Id,Identities.Select(i=>(i.Type,i.Id)));
+    internal string Contact=>Text("mail") is {Length:>0} mail && !mail.Equals(Graph.SetAsideAddress(Id),StringComparison.OrdinalIgnoreCase)?mail:"";
     internal string Name=>Text("displayName") is {Length:>0} name?name:Id.ToString();
     internal bool Enabled=>Value("accountEnabled") is true;
     internal (string Type,string Issuer,string Id)[] Identities=>Raw("identities").ValueKind!=JsonValueKind.Array?[]:Raw("identities").EnumerateArray().Select(i=>{
@@ -53,7 +56,8 @@ internal sealed record PersonProfile(Guid Id,Dictionary<string,JsonElement> Valu
         "emailaddress"=>"Email and password","username"=>"Username and password","userprincipalname"=>"Work account name",
         "federated"=>issuer switch{"mail"=>"Email code","google.com"=>"Google","facebook.com"=>"Facebook","apple.com" or "www.apple.com" or "appleid.apple.com"=>"Apple","ExternalAzureAD"=>"Another Microsoft Entra tenant",
             "MicrosoftAccount"=>"Microsoft account",_=>"Federated"},_=>type};
-    internal string Kind=>Identities.Where(i=>!i.Type.Equals("userPrincipalName",StringComparison.OrdinalIgnoreCase) && !i.Type.Equals("userName",StringComparison.OrdinalIgnoreCase))
+    // Someone with both an email code and a password sign-in is asked for the password.
+    internal string Kind=>Identities.OrderBy(i=>i.Type.Equals("emailAddress",StringComparison.OrdinalIgnoreCase)?0:1).Where(i=>!i.Type.Equals("userPrincipalName",StringComparison.OrdinalIgnoreCase) && !i.Type.Equals("userName",StringComparison.OrdinalIgnoreCase))
         .Select(i=>Method(i.Type,i.Issuer)).FirstOrDefault()??(Alias!=null?"Username and password":"Work account");
 
     internal bool Administrator=>Groups.Any(g=>g.Role);
@@ -88,16 +92,21 @@ public sealed partial class Graph
     {
         var values=user.EnumerateObject().ToDictionary(p=>p.Name,p=>p.Value);
         var person=new PersonProfile(user.GetProperty("id").GetGuid(),values,[],[],null,domain);
-        return new(person.Id,person.Name,person.SignIn,person.Kind,person.Enabled);
+        return new(person.Id,person.Name,person.Replaced && person.Contact!=""?person.Contact:person.SignIn,person.Kind,person.Enabled,person.Replaced);
     }
 
     // An object ID, an email address, a username or the start of a name. Password customers are found by their full sign-in email.
     internal async Task<(PersonMatch[] Found,bool More)> SearchPeople(string text,CancellationToken ct)
     {
-        const string select="$select=id,displayName,mail,userPrincipalName,accountEnabled,identities";
-        const int most=24;
         if(authorize!=null)await authorize(["Organization.Read.All","User.Read.All"],ct);
         await VerifyTenant(ct);
+        return await LookForPeople(text,ct);
+    }
+
+    async Task<(PersonMatch[] Found,bool More)> LookForPeople(string text,CancellationToken ct)
+    {
+        const string select="$select=id,displayName,mail,userPrincipalName,accountEnabled,identities";
+        const int most=24;
         if(Guid.TryParse(text,out var id))
         {
             try{return id==Guid.Empty?([],false):([Summary(await Send($"users/{id}?{select}",ct),Tenant.Issuer)],false);}

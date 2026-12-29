@@ -35,8 +35,12 @@ internal record SignInRoute(Guid TenantId,Guid ClientId,string Label,string Endp
         if(start!=null)
             options.Add(new(tenant.Id,client,"Start at the app",start,
                 "Check the website above before you open it. Then sign in there, the way a customer does."+(saml?" The app gets the SAML answer.":"")));
+        string name=app.Fields.GetValueOrDefault("Registration name")??app.Name;
         if(saml)
         {
+            if(name.StartsWith(Companion.OwnSaml,StringComparison.Ordinal))
+                foreach(var reply in targets.Distinct(StringComparer.Ordinal))
+                    if(reply.EndsWith("/api/sso",StringComparison.Ordinal) && Tester(reply[..^"api/sso".Length],"Sign in with SAML 2.0") is {} test)options.Add(test);
             options.Add(new(tenant.Id,client,"Start from My Apps",
                 $"https://myapps.microsoft.com/signin/{client}?tenantId={tenant.Id}",
                 "My Apps can use an employee session you already have. For what a customer sees, start at the app if you can. The app gets the SAML answer.",Way:SignInWay.MyApps));
@@ -46,18 +50,23 @@ internal record SignInRoute(Guid TenantId,Guid ClientId,string Label,string Endp
             !Guid.TryParse(app.Fields.GetValueOrDefault("Application object"),out _))return options.ToArray();
         if(CustomerAuthority(tenant,domains) is not {} host)return options.ToArray();
         string authority=host+"/oauth2/v2.0/authorize";
-        bool tester=Companion.IsTester(app.Fields.GetValueOrDefault("Registration name")??app.Name);
+        bool tester=Companion.IsTester(name);
         foreach(var redirect in redirects.Distinct(StringComparer.Ordinal))
         {
             if(!Usable(redirect,true))continue;
-            if(tester && Companion.TestAddress(redirect)==redirect)
-                options.Insert(0,new(tenant.Id,client,"Sign in with SSO Test App",redirect,
-                    "Start SSO Test App first. In the window that opens, import the profile that the setup saved, then sign in with a test customer. It shows every claim.",Way:SignInWay.Tester));
+            if(tester && Tester(redirect,"Sign in with OIDC") is {} test)options.Insert(0,test);
             else options.Add(new(tenant.Id,client,redirect,authority,
                 redirect==Companion.PagesEnd?PagesNote:
                 "Shows the user flow and theme as a customer sees them. The app then gets a code that can’t be used, so it may show an error. Start at the app for a complete sign-in.",redirect,SignInWay.Pages));
         }
         return options.ToArray();
+
+        // SSO Test App only runs over https. An older test app with an http address still shows the sign-in pages.
+        SignInRoute? Tester(string address,string button)=>!address.StartsWith("https://",StringComparison.Ordinal) || Companion.TestAddress(address)!=address?null:
+            new(tenant.Id,client,"SSO Test App   ·   "+address.TrimEnd('/'),address,
+                (address.StartsWith(Companion.LocalAddress,StringComparison.Ordinal)?"Start SSO Test App first. ":"")+"In the window that opens, "+
+                (Companion.IsOwn(name)?$"choose {button} and use a test customer.":"open Tools, then Custom Sign-in Builder, and import the profile that the setup saved. Then sign in with a test customer.")+
+                " It shows every claim.",Way:SignInWay.Tester);
     }
 
     internal const string PagesNote="When the sign-in is done, the browser says it can’t open localhost. That is expected: it means everything before it worked.";

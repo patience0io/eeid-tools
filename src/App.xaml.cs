@@ -12,12 +12,16 @@ public partial class App:Application
 
     public App()
     {
-        DispatcherUnhandledException+=(_,e)=>{e.Handled=true;Report(e.Exception);};
+        DispatcherUnhandledException+=(_,e)=>{e.Handled=true;Log.Failed("Problem",e.Exception);Report(e.Exception);};
+        Exit+=(_,_)=>{Log.Info("App","Closed");Log.End();};
         SessionEnding+=(_,_)=>Eeid.MainWindow.Leaving=true;
         // Windows closes the app after this one, so a plain message is all there is time for.
-        AppDomain.CurrentDomain.UnhandledException+=(_,e)=>MessageBox.Show(
-            $"{Problem.Impact(Graph.LastChange,DateTimeOffset.Now)}\n\n{(e.ExceptionObject as Exception)?.Message}",
-            Product.Name+" has to close",MessageBoxButton.OK,MessageBoxImage.Error);
+        AppDomain.CurrentDomain.UnhandledException+=(_,e)=>{
+            if(e.ExceptionObject is Exception error)Log.Failed("Problem",error);
+            MessageBox.Show($"{Problem.Impact(Graph.LastChange,DateTimeOffset.Now)}\n\n{(e.ExceptionObject as Exception)?.Message}",
+                Product.Name+" has to close",MessageBoxButton.OK,MessageBoxImage.Error);
+        };
+        TaskScheduler.UnobservedTaskException+=(_,e)=>Log.Failed("Background",e.Exception);
     }
 
     void Report(Exception error)
@@ -88,6 +92,12 @@ internal static class Problem
             button.Click+=(_,_)=>run();
             buttons.Children.Add(button);
             return button;
+        }
+        if(Log.Current!="")
+        {
+            Button? log=null;
+            log=Add("Open log file",Dock.Left,"Quiet",()=>{if(!Files.Open(Log.Current))log!.Content="Can’t open the log";});
+            log.Margin=new(0,0,8,0);
         }
         Button? copy=null;
         copy=Add("Copy details",Dock.Left,"Quiet",()=>{

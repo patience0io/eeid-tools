@@ -8,7 +8,7 @@ namespace Eeid;
 // Delegated permissions a task uses. Read covers previews and results, Write covers changes made in this app.
 internal sealed record AccessNeed(string Task,string[] Read,string[] Write)
 {
-    static readonly HashSet<string> Privileged=["Application.ReadWrite.All","AppRoleAssignment.ReadWrite.All","Organization.ReadWrite.All"];
+    static readonly HashSet<string> Privileged=["Application.ReadWrite.All","AppRoleAssignment.ReadWrite.All","Organization.ReadWrite.All",Graph.AsUser];
     // The page's own button asks for the access, so the line above it only shows after a refusal.
     internal bool Inline {get;init;}
     internal bool Elevated=>Write.Any(Privileged.Contains);
@@ -83,6 +83,7 @@ public sealed class AccessPrompt:Border
         Summary.Text=read.Length>0 && write.Length>0?$"Missing access: {List(read)}. Applying changes also needs {List(write)}.":
             read.Length>0?$"Missing access: {List(read)}.":$"You can preview. Applying changes needs {List(write)}.";
         Detail.Text=refused?"Access was not granted. Copy the request and send it to an administrator who can approve permissions.":
+            Missing.Contains(Graph.AsUser)?$"With {Graph.AsUser}, this app can do anything you can do in the directory, also in later sessions. Approve it only if you need it.":
             need.Elevated?"Highly privileged. Approve it only for a restricted operator registration.":
             "Grant access opens Microsoft sign-in. An administrator may need to approve it.";
         Copy.Visibility=refused?Visibility.Visible:Visibility.Collapsed;

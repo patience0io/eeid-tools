@@ -20,7 +20,7 @@ public static class ScriptExport
     public static IReadOnlyList<Tool> Tools { get; } =
     [
         new(Goal.Provision, "Create new accounts", ScriptInput.Users, "Provision", ["User.Read.All"], "User.Create"),
-        new(Goal.Update, "Update profiles", ScriptInput.Updates, "Update", ["User.Read.All"], "User.ReadUpdate.All"),
+        new(Goal.Update, "Update users", ScriptInput.Updates, "Update", ["User.Read.All"], "User.ReadUpdate.All"),
         new(Goal.CreateGroup, "Create security groups", ScriptInput.Group, "CreateGroup", ["GroupMember.Read.All"], "Group.ReadWrite.All"),
         new(Goal.AddMembers, "Add members", ScriptInput.Group, "Membership", ["GroupMember.Read.All","User.Read.All"], "GroupMember.ReadWrite.All"),
         new(Goal.RemoveMembers, "Remove members", ScriptInput.Group, "Membership", ["GroupMember.Read.All","User.Read.All"], "GroupMember.ReadWrite.All"),
@@ -44,7 +44,7 @@ public static class ScriptExport
         return reader.ReadToEnd().TrimEnd();
     }
 
-    public static string Build(Goal id, Guid? tenant, Import? file = null, int[]? columns = null, Guid flow = default, UpdateMap? updates = null, GroupRequest? group = null, Areas areas = Areas.All, Guid? reportId=null,int days=7, UpdateField[]? more=null)
+    public static string Build(Goal id, Guid? tenant, Import? file = null, int[]? columns = null, Guid flow = default, UpdateMap? updates = null, GroupRequest? group = null, Areas areas = Areas.All, Guid? reportId=null,int days=7, UpdateField[]? more=null, bool later=false)
     {
         var tool = For(id);
         bool migrate=tool.Input==ScriptInput.FlowUsers && file?.Column("ObjectId")>=0;
@@ -73,18 +73,14 @@ public static class ScriptExport
                 var export = id == Goal.ExportConfig;
                 usage = (export ? @"-ExportPath .\source.json" : @"-Template .\source.json") + " -TenantId <GUID> -ClientId <GUID>";
                 parameters.Add(export ? "    [Parameter(Mandatory)][string]$ExportPath," :
-                    "    [Parameter(Mandatory)][string]$Template, [string]$CompareWith, [string]$BackupPath,");
+                    "    [Parameter(Mandatory)][string]$Template, [string]$CompareWith, [string]$BackupPath, [string]$AnswersPath,\n" +
+                    "    # Also takes away links that the backup doesn't have.\n    [switch]$RemoveExtras,");
                 if (areas==Areas.None) throw new InvalidDataException("Select one or more configuration sections.");
-                var enabled = string.Join(",", new[]{Areas.Branding,Areas.Flows,Areas.Authentication}
-                    .Where(a=>areas.HasFlag(a)).Select(a=>$"'{a.ToString().ToLowerInvariant()}'"));
+                var enabled = string.Join(",", Graph.SectionNames(areas).Select(a=>$"'{a}'"));
                 parameters.Add($"    [ValidateSet({enabled})][string[]]$Areas = @({enabled}),");
-                var core=Template("Snapshot",".cs");
-                if (!export)
-                {
-                    const string ns="namespace Eeid.Archive;";
-                    core=core.Replace(ns,"using static Eeid.Archive.Snapshot;\n"+ns)
-                        +"\n"+Template("Restore",".cs").Split(ns)[1];
-                }
+                const string ns="namespace Eeid.Archive;";
+                var core=Template("Snapshot",".cs").Replace(ns,"using static Eeid.Archive.Snapshot;\n"+ns);
+                foreach (var file2 in export ? new[]{"Setup"} : ["Setup","Restore","SetupPlan"]) core+="\n"+Template(file2,".cs").Split(ns)[1];
                 input = Template("ConfigInput").Replace("@CORE@",core) + "\n" + (export
                     ? "if ($ValidateOnly) { $Areas; return }"
                     : Template("ConfigCompare"));
@@ -119,7 +115,7 @@ public static class ScriptExport
                     .Replace("@REMOVE@",group.Removes ? Template("RemoveMember") : "");
                 break;
             case ScriptInput.Updates:
-                operation=Template("GroupRead")+"\n"+Template("Attributes")+"\n"+operation;
+                operation=Template("GroupRead")+"\n"+Template("Attributes")+"\n"+Template("Batch")+"\n"+operation;
                 if (file == null || updates == null) throw new InvalidDataException("Load a CSV and choose update fields.");
                 var rows = updates.Prepare(file);
                 if (!rows.Any(r => r.Status == "Unchecked")) throw new InvalidDataException("No valid records to update.");
@@ -145,7 +141,8 @@ public static class ScriptExport
                     parameters.Add("    [switch]$ReviewRecovery,");
                     var extra=(more??[]).Where(f=>f.Name!="Username").ToArray();
                     input+="\n"+Mapping(extra);
-                    operation=Template("Attributes")+"\n"+operation;
+                    operation=Template("Attributes")+"\n"+Template("Batch")+"\n"+operation;
+                    input+=later?"\n# Email code customers get an account that can switch to a password later.\n$later=$true":"\n$later=$false";
                     if(extra.Any(f=>f.Extension))
                     {
                         scopes.Add("Application.Read.All");
@@ -161,7 +158,7 @@ public static class ScriptExport
                     if (id==Goal.ToPassword)
                     {
                         scopes.AddRange(["Directory.Read.All","Policy.Read.AuthenticationMethod"]);
-                        parameters.Add("    [switch]$Finish, [switch]$Undo, [string[]]$Only=@(),");
+                        parameters.Add("    [switch]$Finish, [switch]$Undo, [string[]]$Only=@(), [string[]]$NewAccount=@(),");
                         input+="\nif ($Finish -and $Undo) { throw 'Choose -Finish or -Undo.' }\nif (($Finish -or $Undo) -and !$Journal) { throw 'Add -Journal with the file from the conversion.' }";
                     }
                 }
@@ -180,11 +177,12 @@ public static class ScriptExport
         }
         if(id==Goal.Update && updates!.Fields.Any(f=>f.Name=="Username"))writeScope="if($Apply){$scopes+='User.ManageIdentities.All'}";
         if(id==Goal.TenantUsers)writeScope="if($IncludeUsername){$scopes+='User.Read.All'}";
+        if(id==Goal.Provision && later)writeScope+="\nif ($Apply) { $scopes += 'User.ManageIdentities.All' }";
         if(id==Goal.Provision)writeScope+="\nif ($ReviewRecovery) { $scopes += 'Policy.Read.AuthenticationMethod' }";
         if (tool.Input == ScriptInput.Configuration)
             writeScope = Template("ConfigScopes") + (id == Goal.ImportConfig ? "\n" + Template("ConfigWriteScopes") : "");
         if (migrate)
-            writeScope = id==Goal.ToOtp ? "if ($Apply) { $scopes += 'User.ManageIdentities.All' }" :
+            writeScope = id==Goal.ToOtp ? "if ($Apply) { $scopes += @('User.ManageIdentities.All','User.ReadUpdate.All') }" :
                 "if ($Finish) { $scopes += 'UserAuthenticationMethod.Read.All'; if ($Apply) { $scopes += 'GroupMember.ReadWrite.All' } }\n" +
                 "elseif ($Apply) { $scopes += @('User.ReadWrite.All','User.ManageIdentities.All','User.EnableDisableAccount.All','User.RevokeSessions.All','UserAuthenticationMethod.ReadWrite.All') }";
         var script = Template("Session")

@@ -13,6 +13,7 @@ public partial class MainWindow
     {
         internal readonly Dictionary<Guid,ApiNames?> Apis=[],Objects=[];
         internal readonly Dictionary<string,AccessCount?> Access=[];
+        internal readonly Dictionary<string,AppClaims?> Claims=[];
         internal readonly Dictionary<string,RoleGrant[]> Grants=[];
         internal readonly Dictionary<string,DelegatedGrant[]> Delegated=[];
         internal readonly Dictionary<string,string> Problems=[];
@@ -49,9 +50,10 @@ public partial class MainWindow
         UpdateFlowStrip(row);
         UpdateThemeStrip(row);
         UpdateMfaStrip(row);
-        TestSignIn.Visibility=row is {SystemApp:false,DesktopClient:false}?Visibility.Visible:Visibility.Collapsed;
-        TestSignIn.IsEnabled=LiveApp(row) && CanTest(row!);
-        TestSignIn.ToolTip=TestSignIn.IsEnabled?"Choose what to test and open it in your browser.":
+        UpdateIdentityStrip(row);
+        TestSignIn.Visibility=row is {SystemApp:false,DesktopClient:false} && (!helpDesk || !row.ToolApp)?Visibility.Visible:Visibility.Collapsed;
+        TestSignIn.IsEnabled=LiveApp(row) && (helpDesk?TryChoices.Contains(row):CanTest(row!));
+        TestSignIn.ToolTip=TestSignIn.IsEnabled?helpDesk?"Open the app the way a customer does.":"Choose what to test and open it in your browser.":
             refreshNeeded?"Refresh the inventory before testing.":row?.Fields.GetValueOrDefault("Enabled")=="false"?
             "Sign-in to this app is off.":"Link a user flow or add a web address first.";
         AppReport.Visibility=row!=null && !helpDesk && !row.ExtensionStore?Visibility.Visible:Visibility.Collapsed;
@@ -109,7 +111,7 @@ public partial class MainWindow
     // Lines between the visible rows, without one above the first.
     void FrameSummary()
     {
-        var rows=new[]{PowerStrip,AccessStrip,FlowStrip,ThemeStrip,MfaStrip,ExpireStrip}.Where(r=>r.Visibility==Visibility.Visible).ToArray();
+        var rows=new[]{PowerStrip,AccessStrip,FlowStrip,ThemeStrip,MfaStrip,IdentityStrip,ExpireStrip}.Where(r=>r.Visibility==Visibility.Visible).ToArray();
         for(int i=0;i<rows.Length;i++)rows[i].BorderThickness=new Thickness(0,i==0?0:1,0,0);
         AppSummary.Visibility=rows.Length==0?Visibility.Collapsed:Visibility.Visible;
     }
@@ -273,10 +275,12 @@ public partial class MainWindow
         body.Children.Add(row);
     }
 
-    void CopyText(string text,string done)
+    // Says the result in the status line, or in the pop-up that asked for it.
+    void CopyText(string text,string done,TextBlock? said=null)
     {
-        try{Clipboard.SetText(text);Status.Text=done;}
-        catch(System.Runtime.InteropServices.ExternalException){Status.Text="Clipboard unavailable. Try copying again.";}
+        said??=Status;
+        try{Clipboard.SetText(text.ReplaceLineEndings());said.Text=done;}
+        catch(System.Runtime.InteropServices.ExternalException){said.Text="Clipboard unavailable. Try copying again.";}
     }
 
     // ---- Who can sign in ----

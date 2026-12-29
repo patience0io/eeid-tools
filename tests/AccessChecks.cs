@@ -41,7 +41,7 @@ internal sealed class AccessChecks:HttpMessageHandler
     internal static async Task Run(Action<bool,string> check)
     {
         var handler=new AccessChecks();
-        var graph=new Graph(new HttpClient(handler),_=>Task.FromResult("fake"),tenant){ConnectedClient=desktop};
+        var graph=new Graph(new HttpClient(new Graph.Watch(handler)),_=>Task.FromResult("fake"),tenant){ConnectedClient=desktop};
         var state=await graph.ReadAccess(sp,client,default);
         check(!state.Required && state.Roles.Single().Id==role,"Only enabled user roles offered");
         var grant=await graph.ResolveGroup(state.Plan(AccessAction.Assign,group,role),default);

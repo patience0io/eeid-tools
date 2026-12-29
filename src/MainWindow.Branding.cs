@@ -83,6 +83,6 @@ public partial class MainWindow
         CompanyState.Foreground=new System.Windows.Media.SolidColorBrush(set?System.Windows.Media.Color.FromRgb(0x12,0x6C,0x69):System.Windows.Media.Color.FromRgb(0x80,0x50,0x1D));
         CompanyChip.Background=new System.Windows.Media.SolidColorBrush(set?System.Windows.Media.Color.FromRgb(0xE3,0xF3,0xF0):System.Windows.Media.Color.FromRgb(0xFD,0xF1,0xDE));
         CompanyBrandNote.Text="Customers see it wherever modern themes don’t apply, like federated sign-in. "+
-            (set?"Change it in Entra. Snapshots keep a copy.":"Set it up in Entra, even if you use modern themes.");
+            (set?"Change it in Entra. Backup & restore keeps a copy.":"Set it up in Entra, even if you use modern themes.");
     }
 }

@@ -80,6 +80,18 @@ internal sealed class EmailStore
     }
     internal bool RemoveSetup(string name)=>saved.Setups.RemoveAll(s=>s.Name.Equals(name,StringComparison.OrdinalIgnoreCase))>0 && Write();
 
+    internal IReadOnlyDictionary<Guid,EmailLook> Looks=>saved.Looks;
+
+    // Without the file, everything stays as it was.
+    internal bool Clear(bool templates=false,bool setups=false,bool looks=false)
+    {
+        var before=saved;
+        saved=new(){Templates=templates?[]:before.Templates,Looks=looks?[]:before.Looks,Mail=setups?new():before.Mail,Setups=setups?[]:before.Setups};
+        if(Write())return true;
+        saved=before;
+        return false;
+    }
+
     bool Write()
     {
         if(Issue!=null)return false;

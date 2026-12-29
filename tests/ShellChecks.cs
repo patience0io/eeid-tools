@@ -410,6 +410,33 @@ static class ShellChecks
             check(shell.Screen.Text().Contains("have the access this needs"),"Missing access is named");
             refuse=null;
 
+            // A command is put at the prompt, instead of what was half typed there.
+            Pump(()=>shell.Free,10,"prompt");
+            shell.Type("half a comm");
+            Shows(shell,"> half a comm");
+            check(Wait(shell.Command("\"x$(40+2)\"",false),5,"a command"),"A command can be put at the prompt");
+            Shows(shell,"> \"x$(40+2)\"");
+            check(!shell.Screen.Text().Contains("\nx42") && !shell.Screen.LastLine().Contains("half"),"It replaces what was typed and waits for Enter");
+            shell.Type("\r");
+            Shows(shell,"\nx42");
+            shell.Type("$env:Path='C:\\nowhere';\"path $(1+1)\"\r");
+            Shows(shell,"\npath 2");
+            Pump(()=>shell.Free,10,"prompt");
+            check(Wait(shell.Command("\"missing $(@([Environment]::GetEnvironmentVariable('Path','Machine') -split ';'|?{$_ -and $_ -notin ($env:Path -split ';')}).Count)\"",true),5,"a command"),"A command can run right away");
+            Shows(shell,"\nmissing 0");
+            check(true,"Programs that were installed after the app was opened are found");
+
+            // A setup signs in by itself, and never with what the app has.
+            var own=Open(Spec($"Connect-MgGraph -TenantId {Dev} -Scopes X -NoWelcome; \"now $((Get-MgContext).ClientId)\"; Read-Host 'Go on'") with{Own=true,Name="Setup",Client=Guid.Empty,Account="",User=""});
+            Pump(()=>own.State==ShellState.Waiting && own.Screen.Text().Contains("Go on"),25,"its question");
+            Shows(own,"\nnow microsoft");
+            own.Type("yes\r");
+            check(Wait(own.Over,15,"the end")==ShellState.Finished && own.Process!=0,"A setup signs in by itself");
+            Pump(()=>own.Free,15,"its prompt");
+            check(asked.All(a=>a.Tab!=own) && !own.Screen.Text().Contains("Not signed in"),"It never asks the app for access, not even at its prompt");
+            HandBack(check,own);
+            Wait(own.End(),5,"closing");
+
             // Renewal: a token that is about to end is replaced before the next request.
             minutes=5.02;
             var renew=Open(Spec("Import-Module Microsoft.Graph.Authentication\nConnect-MgGraph -ClientId $EeidTab.ClientId -Scopes A.Read\nSet-MgRequestContext -MaxRetry 0|Out-Null\n1..3|%{Invoke-MgGraphRequest -Method GET -Uri https://x/echo;Start-Sleep 2}"));
@@ -499,6 +526,54 @@ static class ShellChecks
         }
     }
 
+    // The setup sends the new IDs back over a connection of its own. Only the PowerShell in that tab may answer.
+    static void HandBack(Action<bool,string> check,ShellTab tab)
+    {
+        var template=ScriptExport.Template("Register").Replace("\r","");
+        int from=template.IndexOf("function Send-SetupResult",StringComparison.Ordinal),to=template.IndexOf("\nfunction Initialize-Graph",StringComparison.Ordinal);
+        Guid tenant=Guid.NewGuid(),client=Guid.NewGuid();
+        RegistrationResult? Ask(string script,Func<int> process)=>Wait(RegistrationResult.Run(tenant,pipe=>Task.FromResult(new SetupRun(process,
+            tab.Run(new("App registration"){Script="param([guid]$TenantId,[string]$ResultPipe)\n$consent='Granted'\n"+template[from..to]+"\n"+script,Parameters=new(){["TenantId"]=tenant.ToString(),["ResultPipe"]=pipe}}))),default),20,"the IDs");
+        check(Ask($"Send-SetupResult '{client}'",()=>tab.Process)==new RegistrationResult(tenant,client,RegistrationConsent.Granted),"A setup sends the new IDs back to the app");
+        Pump(()=>tab.Free,10,"prompt");
+        check(Ask("'Nothing to do'",()=>tab.Process)==null,"A setup that ends without an app says so");
+        Pump(()=>tab.Free,10,"prompt");
+        try{Ask($"Send-SetupResult '{client}'",()=>4);throw new Exception("Another process was believed.");}
+        catch(InvalidDataException){check(true,"IDs from another program are refused");}
+        Pump(()=>tab.Free,10,"prompt");
+    }
+
+    // The whole setup script in a tab, with a made-up tenant. The desktop checks write the scripts it uses.
+    internal static void Handoff(Action<bool,string> check)
+    {
+        var folder=Directory.CreateTempSubdirectory("eeid-handoff-").FullName;
+        string records=Path.Combine(folder,"tabs"),probe=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../RegistrationChecks.ps1"));
+        Prepare(folder);
+        try
+        {
+            Guid tenant=Guid.NewGuid(),client=Guid.NewGuid();
+            var tab=Wait(ShellTab.Open(new("Setup",tenant,"Setup","",Guid.Empty,"","",folder){Own=true},records),25,"opening a tab");
+            foreach(string mode in new[]{"New","Partial","Granted","Missing","Unknown","AdditionalGrants"})
+            {
+                Pump(()=>tab.Free,25,"prompt");
+                var result=Wait(RegistrationResult.Run(tenant,pipe=>Task.FromResult(new SetupRun(()=>tab.Process,tab.Run(new(mode){File=probe,
+                    Parameters=new(){["ProbePipe"]=pipe,["ProbeTenant"]=tenant.ToString(),["ProbeClient"]=client.ToString(),["Mode"]=mode}}))),default),30,mode);
+                check(mode=="Partial"?result==null:result==new RegistrationResult(tenant,client,Enum.Parse<RegistrationConsent>(mode)),"PowerShell handoff for "+mode);
+            }
+            // Both teams in one answer, and the first one when the second fails.
+            foreach(string mode in new[]{"Both","BothPartial"})
+            {
+                Pump(()=>tab.Free,25,"prompt");
+                var result=Wait(RegistrationResult.Run(tenant,pipe=>Task.FromResult(new SetupRun(()=>tab.Process,tab.Run(new(mode){File=probe,
+                    Parameters=new(){["ProbePipe"]=pipe,["ProbeTenant"]=tenant.ToString(),["ProbeClient"]=client.ToString(),["Mode"]=mode}}))),default,2),30,mode);
+                check(result?.Client==client && (mode=="Both"?result.Help is {} help && help.Tenant==tenant && help.Client!=client:result.Help==null),"PowerShell handoff for "+mode);
+            }
+            Pump(()=>tab.Free,15,"prompt");
+            Wait(tab.End(),5,"closing");
+        }
+        finally{CleanUp(folder,records);}
+    }
+
     static string Read(string path)
     {
         // Never in the way of the script that writes it.
@@ -544,7 +619,15 @@ sealed class FakeShell:IDisposable
     internal bool Has(ShellKind kind,string? text=null){lock(Heard)return Heard.Any(h=>h.Kind==kind && (text==null || h.Text==text));}
     // Never on the window's thread, because checks wait there for the message to be sent.
     internal Task Show(string text)=>Task.Run(()=>pipe.Send(ShellKind.Output,text));
-    internal Task Say(ShellState state,ShellState? result=null)=>Task.Run(()=>pipe.Send(ShellKind.News,new ShellNews(state,"",result,true)));
+    internal string Typed{get{lock(Heard)return string.Concat(Heard.Where(h=>h.Kind==ShellKind.Input).Select(h=>h.Text));}}
+    // These checks answer for the script, so this process is its PowerShell.
+    internal Task Say(ShellState state,ShellState? result=null)=>Task.Run(()=>pipe.Send(ShellKind.News,new ShellNews(state,"",result,true,Environment.ProcessId)));
+    internal static Task Answer(string name,byte[] said)=>Task.Run(()=>
+    {
+        using var back=new System.IO.Pipes.NamedPipeClientStream(".",name,System.IO.Pipes.PipeDirection.Out);
+        back.Connect(5000);
+        back.Write(said);
+    });
     internal Task Ask(int id,bool browser,params string[] scopes)=>Task.Run(()=>pipe.Send(ShellKind.Ask,new ShellAsk(id,scopes,browser)));
     internal ShellAnswer? Answered(int id){lock(Heard)return Heard.Where(h=>h.Kind==ShellKind.Answer).Select(h=>System.Text.Json.JsonSerializer.Deserialize<ShellAnswer>(h.Text)).FirstOrDefault(a=>a!.Id==id);}
     public void Dispose()=>pipe.Dispose();

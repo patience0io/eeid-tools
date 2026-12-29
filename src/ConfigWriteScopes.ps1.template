@@ -1,5 +1,15 @@
 if ($Apply) {
-    if ($Areas -contains 'branding') { $scopes += 'OrganizationalBranding.ReadWrite.All' }
-    if ($Areas -contains 'flows') { $scopes += 'EventListener.ReadWrite.All' }
-    if ($Areas -contains 'authentication') { $scopes += 'Policy.ReadWrite.AuthenticationMethod' }
+    $writeScopes=@{
+        branding='OrganizationalBranding.ReadWrite.All'
+        flows='EventListener.ReadWrite.All'
+        authentication='Policy.ReadWrite.AuthenticationMethod'
+        apps='Application.ReadWrite.All','AppRoleAssignment.ReadWrite.All'
+        attributes='IdentityUserFlow.ReadWrite.All'
+        providers='IdentityProvider.ReadWrite.All'
+        groups='Group.ReadWrite.All'
+        extensions='CustomAuthenticationExtension.ReadWrite.All','EventListener.ReadWrite.All'
+        themes='OrganizationalBranding.ReadWrite.All','EventListener.ReadWrite.All'
+        mfa='Policy.ReadWrite.ConditionalAccess','Policy.ReadWrite.AuthenticationMethod','SignInIdentifier.ReadWrite.All'
+    }
+    foreach ($area in $Areas) { $scopes += @($writeScopes[$area] | Where-Object { $_ -and $_ -notin $scopes }) }
 }

@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Eeid;
@@ -20,17 +21,25 @@ static class Checks
     {
         if(args.Contains("--check-pwsh"))
         {
-            CheckInstalledShell();
-            CheckConsentRedirect().GetAwaiter().GetResult();
+            ShellChecks.Handoff(Check);
+            Task.Run(CheckConsentRedirect).GetAwaiter().GetResult();
             return;
         }
         // Needs a process of its own, because it runs and closes a whole app.
         if(args.Contains("--problem")){ProblemChecks.Run(Check);return;}
         // Starts real PowerShell tabs, so it also runs on its own.
         if(args.Contains("--tabs")){ShellChecks.Run(Check);Task.Run(()=>AzureChecks.Session(Check)).GetAwaiter().GetResult();return;}
+        if(args.Contains("--proof")){Task.Run(()=>BulkChecks.Proof(Check)).GetAwaiter().GetResult();return;}
+        if(args.Contains("--bulk")){Task.Run(()=>BulkChecks.Run(Check)).GetAwaiter().GetResult();return;}
+        if(args.Contains("--reset")){Task.Run(()=>ResetChecks.Run(Check)).GetAwaiter().GetResult();if(args.Length==1)return;}
+        if(args.Contains("--setup")){Task.Run(async()=>{await SetupChecks.Run(Check);await BackupChecks.Run(Check);await ResetChecks.Run(Check);}).GetAwaiter().GetResult();return;}
         if(args.Contains("--reopen")){ShellChecks.Reopen(Check);return;}
         // --fits visits the same screens as --render and checks that nothing is cut off.
         bool drawing=args.Contains("--render") || args.Contains("--fits");
+        Task.Run(()=>LogChecks.Run(Check)).GetAwaiter().GetResult();
+        Task.Run(()=>VersionChecks.Run(Check)).GetAwaiter().GetResult();
+        // Everything below is written into a log. At the end, nothing private may be in it.
+        LogChecks.Begin();
         CheckShellDiscovery();
         ShellChecks.Screens(Check);
         ShellChecks.Keys(Check);
@@ -52,6 +61,7 @@ static class Checks
         var identity=JsonSerializer.SerializeToElement(new{identities=new[]{new{signInType="emailAddress",issuer="demo",issuerAssignedId="alex@example.org"},new{signInType="userPrincipalName",issuer="demo",issuerAssignedId="alex@demo"}}});
         Check(Username.Prepare(identity,"demo","alex_1").Identities.Length==3,"Username preserves UPN and email");
         Task.Run(()=>LearningChecks.Run(Check)).GetAwaiter().GetResult();
+        Task.Run(()=>AppIdentityChecks.Run(Check)).GetAwaiter().GetResult();
         Task.Run(()=>EmailChecks.Run(Check)).GetAwaiter().GetResult();
         File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"MailApp.ps1"),MainWindow.MailAppScript());
         CheckDisplay();
@@ -73,6 +83,10 @@ static class Checks
         window.UpdateLayout();
         // --panel checks or draws only the PowerShell panel.
         if(args.Contains("--panel")){OnWindow(CheckShells);OnWindow(CheckWaiting);window.Close();return;}
+        if(args.Contains("--identity")){OnWindow(CheckIdentity);window.Close();return;}
+        if(args.Contains("--large")){OnWindow(CheckLargeFiles);window.Close();return;}
+        if(args.Contains("--backup")){OnWindow(CheckBackup);window.Close();return;}
+        if(args.Contains("--helpdesk")){OnWindow(CheckHelpDesk);window.Close();return;}
         Check(!((Button)window.FindName("Apply")).IsEnabled, "Offline writes disabled");
         window.PageSize.SelectedIndex=0;
         Check(((FrameworkElement)window.Content).LayoutTransform is ScaleTransform {ScaleX:.8},"Choosing a page size draws the whole page smaller");
@@ -140,7 +154,7 @@ static class Checks
             return path;
         }
         if (drawing) Render("home.png");
-        Check(Shown("StartConnect") && Shown("StartFresh") && !Shown("GuideShelf") && window.ExistingRoles.Children.Cast<Panel>().Single().Children.Count==2,"Before connecting there are only two choices");
+        Check(Shown("StartConnect") && Shown("StartFresh") && !Shown("GuideShelf") && window.ExistingRoles.Children.Cast<Panel>().Single().Children.Cast<Button>().Count(b=>b.Visibility==Visibility.Visible)==2,"Before connecting there are only two choices");
         Check(Shown("ExistingRoles") && Path.GetFileName(ScriptStore.LocalRoot)=="eeid-tools","Start page offers a connection first and store uses repository name");
         Click("NavGuides");
         Check(Shown("GuideShelf") && !Shown("ExistingRoles") && window.NavGuides.Foreground==Brushes.White,"Guides have their own page");
@@ -162,11 +176,11 @@ static class Checks
         Check(Shown("GuidePage") && Shown("GuideRail") && !Shown("GuideSteps") && !Shown("Home") && Equals(window.GuideExit.Content,"Save and exit") && window.SetupTitle.Text=="New tenant wizard",
             "Set up a new one opens the wizard");
         Check(string.Join("|",window.RailSteps.Children.OfType<Button>().Select(b=>((GuideScreen)b.Tag).Name))==
-            "User experience|Secure access|Create the tenant|Protect admin access|Connect this app|Sign-in flow|Test app|Try it|Results" &&
-            window.RailSteps.Children.OfType<TextBlock>().Select(t=>t.Text).SequenceEqual(["Decide","Prepare the tenant","Build and test"]),"Nine steps in three groups");
-        Check(Rail()=="[O]LLLLLLLL" && !Shown("GuideBack") && !Shown("GuideRestart") && !window.GuideNext.IsEnabled,"Only the first step is open");
+            "User experience|Customer ID|Secure access|Create the tenant|Protect admin access|Connect this app|Sign-in flow|Test app|Try it|Results" &&
+            window.RailSteps.Children.OfType<TextBlock>().Select(t=>t.Text).SequenceEqual(["Decide","Prepare the tenant","Build and test"]),"Ten steps in three groups");
+        Check(Rail()=="[O]LLLLLLLLL" && !Shown("GuideBack") && !Shown("GuideRestart") && !window.GuideNext.IsEnabled,"Only the first step is open");
         if(drawing)Render("wizard-1.png");
-        for(int step=2;step<=9;step++)
+        for(int step=2;step<=10;step++)
         {
             Go(step);
             Check(Words().Contains("Locked") && Words().Contains("Finish step 1, User experience") && Main()=="Go to User experience" && window.GuideNext.IsEnabled && Other()=="" &&
@@ -174,22 +188,46 @@ static class Checks
         }
         if(drawing)Render("wizard-locked.png");
         Click("GuideNext");
-        Check(Rail()=="[O]LLLLLLLL","The button on a locked step goes to the step it waits for");
+        Check(Rail()=="[O]LLLLLLLLL","The button on a locked step goes to the step it waits for");
         Pick("Customers themselves");Pick("Email and password");
         Check(!Says(FlowTemplate.CodeRisk),"A password comes without the email code warning");
         Pick("Email code");
         Check(Says(FlowTemplate.CodeRisk) && FlowTemplate.CodeRisk.Contains("passkeys") && FlowTemplate.CodeRisk.Contains("new account"),"Choosing email codes says what that rules out");
         Check(!window.GuideNext.IsEnabled && Rail()[1]=='O' && Shown("GuideRestart"),"Every question needs an answer");
         Pick("An administrator");
-        Check(window.GuideNext.IsEnabled && !Offered("Email only") && Rail()=="[D]OLLLLLLL","No sign-up form when administrators create the accounts");
+        Check(window.GuideNext.IsEnabled && !Offered("Email only") && Rail()=="[D]OLLLLLLLL","No sign-up form when administrators create the accounts");
         Pick("Customers themselves");
-        Check(!window.GuideNext.IsEnabled && Rail()=="[O]LLLLLLLL","Going back to sign-up asks about the form");
+        Check(!window.GuideNext.IsEnabled && Rail()=="[O]LLLLLLLLL","Going back to sign-up asks about the form");
         Pick("Email only");
         if(drawing)Render("wizard-1-done.png");
         Click("GuideNext");
+        // What apps recognize a customer by.
+        Check(Rail()=="D[O]LLLLLLLL" && window.GuideQuestion.Text=="How will your apps know who someone is?" && Words().Contains("New profile") && window.GuideNext.IsEnabled &&
+            Inside<RadioButton>(window.GuideBody).Single(b=>b.IsChecked==true) is {} start && Named(start)=="Email address" && Help(start).Contains("Default") && session.For(Guid.Empty).Key==null,"Customer ID compares the choices and starts with the email address");
+        if(drawing)Render("wizard-2.png");
+        Click("GuideNext");
+        Check(Rail()=="DD[O]LLLLLLL" && session.For(Guid.Empty).Key==PersonKey.Email,"Continue accepts the default");
+        Go(2);
+        Pick("Object ID from Entra");
+        Check(Rail()=="D[D]OLLLLLLL" && Words().Contains("switch to a password later") && Words().Contains("Use oid, not sub"),"The object ID comes with what to avoid, also for email codes");
+        if(drawing)Render("wizard-2-object.png",null,1100,1500);
+        Pick("Email address");
+        Check(Rail()=="D[D]OLLLLLLL" && Words().Contains("Think about old addresses"),"An email address comes with its own risks");
+        if(drawing)Render("wizard-2-email.png",null,1100,1240);
+        Pick("Not decided yet");
+        Check(Rail()=="D[D]OLLLLLLL" && !Words().Contains("Before you rely on it"),"The decision can wait");
+        Pick("An ID of your own");
+        var idName=Inside<TextBox>(window.GuideBody).Single(b=>Named(b)=="Name of the custom attribute");
+        Check(idName.Text=="PersonId" && Rail()=="D[D]OLLLLLLL" && Words().Contains("Fill it in before the first sign-in") && Words().Contains("Don’t let customers type it"),"An ID of your own starts with a name and says what it takes");
+        idName.Text="Person ID";
+        Check(!window.GuideNext.IsEnabled && window.GuideNeeds.Text.Contains("letters and numbers"),"The name of the attribute is checked");
+        idName.Text="PersonId";
+        Check(window.GuideNext.IsEnabled && session.For(Guid.Empty) is {Key:PersonKey.OwnId,KeyName:"PersonId"} && !Inside<Button>(window.GuideBody).Any(),"The decision is kept, and nothing can be created without a tenant");
+        if(drawing)Render("wizard-2-own.png",null,1100,1700);
+        Click("GuideNext");
         CheckBox Factor(string title)=>Inside<CheckBox>(window.GuideBody).Single(b=>Named(b)==title);
         const string Texts="Text message (SMS)",Codes="Authenticator app";
-        Check(Rail()=="D[O]LLLLLLL" && Main()=="Start checklist" && !window.GuideNext.IsEnabled && Factor(Texts).IsEnabled && Factor(Codes).IsEnabled &&
+        Check(Rail()=="DD[O]LLLLLLL" && Main()=="Start checklist" && !window.GuideNext.IsEnabled && Factor(Texts).IsEnabled && Factor(Codes).IsEnabled &&
             !Factor("Email code").IsEnabled && !Factor("Passkey").IsEnabled && Help(Factor("Passkey")).Contains("sign in with a code"),
             "An email code can’t be both factors, and passkeys stay visible but greyed out");
         var whyNot=Inside<HelpTip>(window.GuideBody).Single();
@@ -209,53 +247,53 @@ static class Checks
         Check(session.For(Guid.Empty).Factor==SecondFactor.Authenticator && Factor("No second factor yet").IsChecked==false,"Choosing a method replaces no second factor");
         Pick(Codes);
         Check(session.For(Guid.Empty).Factor==null,"Clearing the last method leaves the question open");
-        if(drawing)Render("wizard-2-code.png");
-        Click("GuideBack");
+        if(drawing)Render("wizard-3-code.png");
+        Go(1);
         Pick("Email and password");
-        Click("GuideNext");
+        Go(3);
         Check(Factor("Email code").IsEnabled && !Factor("Passkey").IsEnabled && !Inside<HelpTip>(window.GuideBody).Any() && Help(Factor("Passkey")).Contains("need a page to add one"),
             "A password allows an email code as second factor");
         Pick("Real customers");Pick("No second factor yet");
         Check(Words().Contains("For real customers, Results keeps this open."),"No second factor is flagged for real customers");
         Pick("Email code");Pick("Not decided yet");
-        Check(Rail()=="D[D]OLLLLLL" && window.GuideNext.IsEnabled,"Secure access is done when its questions are answered");
-        if(drawing)Render("wizard-2.png");
-        Click("GuideBack");
+        Check(Rail()=="DD[D]OLLLLLL" && window.GuideNext.IsEnabled,"Secure access is done when its questions are answered");
+        if(drawing)Render("wizard-3.png");
+        Go(1);
         Check(Words().Contains("Changing this reopens Secure access."),"The page says what an answer reopens before it changes");
         Pick("Email code");
-        Check(Rail()=="[D]OLLLLLLL" && session.For(Guid.Empty) is {Factor:null,Real:true,TwoHolders:false},"Changing to email codes clears only the second factor");
+        Check(Rail()=="[D]DOLLLLLLL" && session.For(Guid.Empty) is {Factor:null,Real:true,TwoHolders:false},"Changing to email codes clears only the second factor");
         Pick("Email and password");
-        Go(2);Pick("Email code");Pick(Codes);
-        if(drawing)Render("wizard-2-many.png");
+        Go(3);Pick("Email code");Pick(Codes);
+        if(drawing)Render("wizard-3-many.png");
         Go(1);
         Check(Words().Contains("It removes the email code as a second factor."),"The page says when a changed answer removes a second factor");
         Pick("Email code");
-        Check(Rail()=="[D]DOLLLLLL" && session.For(Guid.Empty).Factor==SecondFactor.Authenticator,"The other second factors stay");
+        Check(Rail()=="[D]DDOLLLLLL" && session.For(Guid.Empty).Factor==SecondFactor.Authenticator,"The other second factors stay");
         Pick("Email and password");
-        Go(2);Pick(Texts);
+        Go(3);Pick(Texts);
         Click("GuideNext");
-        Check(Rail()=="DD[O]LLLLLL" && Main()=="I’ve created it" && Other()=="" && Words().Contains("Azure subscription, a resource group"),"Creating the tenant comes next, with advice for real customers");
-        if(drawing)Render("wizard-3.png");
+        Check(Rail()=="DDD[O]LLLLLL" && Main()=="I’ve created it" && Other()=="" && Words().Contains("Azure subscription, a resource group"),"Creating the tenant comes next, with advice for real customers");
+        if(drawing)Render("wizard-4.png");
         Follow("next");
-        Check(Rail()=="DDD[O]LLLLL" && session.For(Guid.Empty).Created,"An existing tenant skips the instructions");
+        Check(Rail()=="DDDD[O]LLLLL" && session.For(Guid.Empty).Created,"An existing tenant skips the instructions");
         Pick("Everyday administrators are set up");Pick("Two emergency accounts exist");
         Check(!window.GuideNext.IsEnabled && !Offered("Test recovery later") && Words().Contains("Confirmed by you") && Words().Contains("You haven’t decided who holds"),
             "Real customers need a recovery test");
         Follow("security");
         Pick("A lab");Pick("Two different people");
-        Go(4);
+        Go(5);
         Pick("Test recovery later");
-        Check(Rail()=="DDD[D]OLLLL" && !Words().Contains("You haven’t decided"),"A lab can put the recovery test off");
-        if(drawing)Render("wizard-4.png");
-        Go(2);
+        Check(Rail()=="DDDD[D]OLLLL" && !Words().Contains("You haven’t decided"),"A lab can put the recovery test off");
+        if(drawing)Render("wizard-5.png");
+        Go(3);
         Check(Words().Contains("Choosing real customers reopens Protect admin access."),"The purpose of the tenant says what it reopens");
         Pick("Real customers");
-        Check(Rail()=="D[D]DOLLLLL","Real customers reopen the recovery test");
+        Check(Rail()=="DD[D]DOLLLLL","Real customers reopen the recovery test");
         Pick("A lab");
-        Go(5);
+        Go(6);
         Check(Main()=="Register and connect" && Other()=="I have a client ID" && Offered("Let this app create the sign-in flow"),"Connecting offers one main and one other action");
-        if(drawing)Render("wizard-5.png");
-        for(int step=1;step<=5;step++)
+        if(drawing)Render("wizard-6.png");
+        for(int step=1;step<=6;step++)
         {
             Go(step);
             Check(!Inside<Button>(window.GuideBody).Any() && Main()!="","One main button on step "+step);
@@ -270,30 +308,30 @@ static class Checks
             "Without creating flows, setup grants no writes or audit-log access");
         Click("ClearTools");
         Click("CloseLogin");
-        Check(Shown("GuidePage") && Rail()=="DDDD[O]LLLL","Closing the connection window returns to the same step");
+        Check(Shown("GuidePage") && Rail()=="DDDDD[O]LLLL","Closing the connection window returns to the same step");
         Pick("Let this app create the sign-in flow");
         Click("GuideExit");
-        Check(Shown("StartPage") && Shown("ExistingRoles") && Help(window.StartFresh).Contains("Continue at step 5 of 9: Connect this app"),"Leaving saves the place and returns to the start page");
+        Check(Shown("StartPage") && Shown("ExistingRoles") && Help(window.StartFresh).Contains("Continue at step 6 of 10: Connect this app"),"Leaving saves the place and returns to the start page");
         Click("NavGuides");
-        Check(Shown("StartOver") && Help(window.TenantWizard).Contains("step 5 of 9") && Shown("NavGuides") && !Shown("ResumeLearning"),"The wizard can be continued or started over from Guides");
+        Check(Shown("StartOver") && Help(window.TenantWizard).Contains("step 6 of 10") && Shown("NavGuides") && !Shown("ResumeLearning"),"The wizard can be continued or started over from Guides");
         if(drawing)Render("guides-started.png");
         var otherTenant=Guid.NewGuid();
         session.For(otherTenant).Real=true;
         var offlinePlan=session.For(Guid.Empty);
         Click("TenantWizard");
-        Check(Rail()=="DDDD[O]LLLL","Continuing opens the step that was left");
+        Check(Rail()=="DDDDD[O]LLLL","Continuing opens the step that was left");
         window.RestartGuides();
-        Check(Rail()=="[O]LLLLLLLL" && !Shown("GuideRestart") && !session.For(Guid.Empty).Begun && session.For(otherTenant).Real==true,"Starting over clears this plan and leaves other tenants alone");
+        Check(Rail()=="[O]LLLLLLLLL" && !Shown("GuideRestart") && !session.For(Guid.Empty).Begun && session.For(otherTenant).Real==true,"Starting over clears this plan and leaves other tenants alone");
         Click("GuideExit");
         Check(Shown("GuideShelf") && !Shown("StartOver") && !Help(window.TenantWizard).Contains("Continue"),"Guides look new after starting over");
         // The same tenant is remembered without a connection, until its test is finished.
         session.Last=otherTenant;
         Click("TenantWizard");
-        Check(Rail()=="[O]LDLDLLLL","A known tenant keeps its finished steps while disconnected");
-        Go(5);
+        Check(Rail()=="[O]LLDLDLLLL","A known tenant keeps its finished steps while disconnected");
+        Go(6);
         Check(Main()=="Reconnect" && Other()=="Set up a different tenant" && window.GuideQuestion.Text=="Reconnect to your tenant","A known tenant asks to reconnect");
         Click("GuideOther");
-        Check(session.Last==Guid.Empty && Rail()=="[O]LLLLLLLL","A different tenant starts from the first question");
+        Check(session.Last==Guid.Empty && Rail()=="[O]LLLLLLLLL","A different tenant starts from the first question");
         Click("GuideExit");
         session.For(otherTenant).TestedAt=DateTimeOffset.UtcNow;
         session.Last=otherTenant;
@@ -301,7 +339,7 @@ static class Checks
         Click("NavGuides");
         Check(!Help(window.TenantWizard).Contains("Continue") && !Shown("StartOver"),"A finished tenant isn’t offered to continue without a connection");
         Click("TenantWizard");
-        Check(Rail()=="[O]LLLLLLLL" && session.For(otherTenant).TestedAt!=null,"The wizard starts a new tenant and keeps the finished one");
+        Check(Rail()=="[O]LLLLLLLLL" && session.For(otherTenant).TestedAt!=null,"The wizard starts a new tenant and keeps the finished one");
         Click("GuideExit");
         session.Plans[Guid.Empty]=offlinePlan;
         Click("NavOverview");
@@ -315,6 +353,8 @@ static class Checks
         Click("AboutBack");
         Click("AboutDone");
         Check(!Shown("AboutDialog") && window.Shell.IsEnabled,"About closes and returns to the page");
+        CheckVersions();
+        CheckPreferences();
         Button[] menu=[window.NavOverview,window.NavUsers,window.NavGroups,window.NavApplications,window.NavAuthentication,window.NavBranding,window.NavConfig];
         Check(Shown("WorkspaceBar") && Shown("Connection") && window.WorkbenchNav.Children.Cast<Button>().SequenceEqual(menu) &&
             menu.Select(b=>(string)b.Content).SequenceEqual(["Overview","Users","Groups","Apps","Sign-in","Branding","Configuration"]) &&
@@ -412,7 +452,7 @@ static class Checks
             header.IsChecked=header.IsChecked!=true;
             header.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
         }
-        Check(tools.Length==9 && tools.All(t=>!t.IsExpanded) && window.Requested.SequenceEqual(["Organization.Read.All"]),
+        Check(tools.Length==10 && tools.All(t=>!t.IsExpanded) && window.Requested.SequenceEqual(["Organization.Read.All"]),
             "Permission groups start collapsed with tenant verification only");
         Click("SelectTools");
         string[] expectedScopes=["Organization.Read.All","User.Read.All","User.Create","User.ReadUpdate.All",
@@ -420,14 +460,14 @@ static class Checks
             "GroupMember.Read.All","GroupMember.ReadWrite.All","Group.ReadWrite.All","User.ReadBasic.All",
             "AuditLog.Read.All","Group.ReadBasic.All","Policy.Read.AuthenticationMethod",
             "OrganizationalBranding.ReadWrite.All","EventListener.ReadWrite.All","Policy.ReadWrite.AuthenticationMethod",
-            "IdentityProvider.Read.All","CustomAuthenticationExtension.Read.All","OrganizationalBranding.Read.All"];
+            "IdentityProvider.Read.All","CustomAuthenticationExtension.Read.All","OrganizationalBranding.Read.All","Group.Read.All"];
         Check(((CheckBox)ToolGroup("App access").Header).IsChecked==null && expectedScopes.ToHashSet().SetEquals(window.Requested) &&
             window.Requested.Distinct().Count()==window.Requested.Length && Shown("AllToolsNotice"),"Select all deduplicates delegated permissions");
         Click("ClearTools");
         ToggleTool("Reports");
         Check(window.Requested.Contains("AuditLog.Read.All") && window.Requested.Contains("Application.Read.All") &&
             !window.Requested.Contains("User.Create"),"Reporting includes lookup permissions without writes");
-        ToggleTool("Update profiles");
+        ToggleTool("Update users");
         ToggleTool("Reports");
         Check(window.Requested.Contains("Application.Read.All") && !window.Requested.Contains("AuditLog.Read.All"),"Shared permission retained by other tool");
         Click("ClearTools");
@@ -469,7 +509,7 @@ static class Checks
         Check(window.OperatorGroup.IsChecked==true && Shown("ScriptSave"),"Setup back retains group choice");
         GuidePage("Prepare the setup script");
         Check(Shown("ScriptRun") && !Shown("SavedSetup") && window.SetupLocation.Text==window.Scripts.Folder(null),"Setup path disclosed before saving");
-        Check(window.LaunchSetup.Content is "Run in PowerShell   ↗","Registration button names the PowerShell launch");
+        Check(window.LaunchSetup.Content is "Run in PowerShell","Registration button names the PowerShell launch");
         window.SetupTenant.Text="invalid";
         Click("LaunchSetup");
         Check(window.LoginError.Text.Contains("tenant ID") && !Shown("SavedSetup"),"Launch rejects an invalid tenant before starting PowerShell");
@@ -519,7 +559,7 @@ static class Checks
             Render("iam-small.png",null,930,700);
             Render("iam.png");
         }
-        Check(Shown("ConfigCard") && Shown("OpenReports") && Shown("AutomationCard"),"Configuration tasks");
+        Check(Shown("ConfigCard") && Shown("OpenReports") && Shown("AutomationCard") && Shown("HelpDeskCard") && Shown("ResetCard"),"Configuration tasks");
         var toolsView=(FrameworkElement)window.Content;
         foreach(int width in new[]{930,1100,1320})
         {
@@ -527,7 +567,7 @@ static class Checks
             toolsView.Arrange(new Rect(0,0,width,800));
             toolsView.UpdateLayout();
             Point Position(Button action)=>action.TranslatePoint(new Point(),window.ConfigCatalog);
-            Check(Position(window.OpenConfig).Y==Position(window.OpenReports).Y && Position(window.OpenConfig).X==Position(window.OpenAutomation).X,"Aligned Configuration actions at "+width);
+            Check(Position(window.OpenConfig).Y==Position(window.OpenReports).Y && Position(window.OpenConfig).X==Position(window.OpenAutomation).X && Position(window.OpenAutomation).Y==Position(window.OpenHelpSetup).Y && Position(window.OpenAutomation).X==Position(window.OpenReset).X,"Aligned Configuration actions at "+width);
         }
         ((Button)window.FindName("OpenAutomation")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(Shown("AutomationPage") && window.NamesSetup.IsEnabled,"Tenant automation opens on one ready-made job");
@@ -722,29 +762,511 @@ static class Checks
             window.Confirming=null;
         }
         OnWindow(CheckAzureGuide);
-        void CheckRecovery()
+        void CheckLargeFiles()
         {
-            window.UseDirectory(ConfigChecks.Directory());
+            var tenant=new BigTenant{Room=5000};
+            for(int i=0;i<3;i++)tenant.Add($"big{i}@example.com",true);
+            Graph Connected(){var graph=tenant.Connect();Task.Run(()=>graph.VerifyTenant(default)).GetAwaiter().GetResult();return graph;}
+            string Left(string name)=>string.Join(" ",Inside<TextBlock>((StackPanel)window.FindName(name)).Select(t=>string.Concat(t.Inlines.Select(i=>i is System.Windows.Documents.Hyperlink link?"["+((System.Windows.Documents.Run)link.Inlines.FirstInline).Text+"]":((System.Windows.Documents.Run)i).Text))));
+            void Follow(string name,string target)=>Inside<TextBlock>((StackPanel)window.FindName(name)).SelectMany(t=>t.Inlines.OfType<System.Windows.Documents.Hyperlink>()).Single(l=>Equals(l.Tag,target)).RaiseEvent(new RoutedEventArgs(System.Windows.Documents.Hyperlink.ClickEvent));
+            string Table()=>string.Join(", ",window.Table.Items.Cast<Result>().GroupBy(r=>r.Status).Select(g=>$"{g.Count()} {g.Key}"));
+            string Button()=>$"{window.Apply.Content}".Replace("   →","");
+            string asked="";
+            window.Confirming=dialog=>{asked=string.Join("\n",Inside<TextBlock>((DependencyObject)dialog.Content).Select(t=>t.Text));if(drawing)Render("large-confirm.png",(FrameworkElement)dialog.Content,560,560);dialog.Close();return true;};
+            var store=window.Scripts;
+            string folder=Directory.CreateTempSubdirectory("eeid-large-").FullName;
+            window.Scripts=new ScriptStore(folder);
+            window.UseDirectory(Connected());
+            string list=Csv("large.csv",[..Enumerable.Range(0,1500).Select(i=>i==7?"not an address,Seven":$"big{i}@example.com,Big {i}").Prepend("Email,DisplayName")]);
+            void Open()
+            {
+                Click("CreateUsers");
+                Pick("I already have a CSV");
+                Click("GuideNext");
+                window.LoadUsers(list);
+                Settle(()=>window.GuideNext.IsEnabled);
+                while(!Shown("Workflow"))Click("GuideNext");
+                Settle(()=>!window.Working);
+            }
+            Open();
+            Check(window.Apply.IsEnabled && Table()=="3 Existing, 1496 Ready, 1 Invalid" && Button()=="Create the first 20",$"With many people, a few go first: {Table()}, {Button()}");
+            Check(Left("CreateLeftover")=="1 person can’t go ahead and is left out. Everyone else can. [Save these rows as a CSV]","A row that can’t be used is left out and can be saved: "+Left("CreateLeftover"));
+            if(drawing)Render("large-1-check.png");
+            string saved=Path.Combine(folder,"to-fix.csv");
+            window.SavingAs=_=>saved;
+            Follow("CreateLeftover","save");
+            Check(Import.Read(saved) is {Records:[["not an address","Seven"]],Headers:["Email","DisplayName"]},"The saved rows have the same columns as the file");
+            Click("Apply");
+            Settle(()=>!window.Working && tenant.Count==23);
+            Check(asked.Contains("Create the first 20 accounts?") && asked.Contains("The others wait until you continue"),"The question names the first 20");
+            Check(!Left("CreateLeftover").Contains("Took") && File.ReadAllText(LogChecks.Copy()).Contains("20 of 20 people in "),"The first 20 are too quick for a line about the time, but it is in the log");
+            Check(window.Apply.IsEnabled && Button()=="Create the other 1,476 accounts" && !Shown("TellCustomers") && window.Status.Text.StartsWith("The first ones are created"),$"Then the others can follow: {Button()}");
+            if(drawing)Render("large-2-first.png");
+
+            // Stopped in the middle, and opened again.
+            Click("Apply");
+            Check(asked.Contains("This takes about 2 minutes"),"The question says how long it takes: "+asked);
+            Settle(()=>tenant.Count>500);
+            if(drawing){tenant.Frozen=true;Render("large-3-run.png");}
+            window.Stop.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
+            tenant.Frozen=false;
+            Settle(()=>!window.Working);
+            int so=tenant.Count-3;
+            Check(System.Text.RegularExpressions.Regex.IsMatch(Left("CreateLeftover"),@"^Took .+ for [\d,]+ people(, about \d+ a second)?\..*\[Open log file\]"),"The result says how long it took: "+Left("CreateLeftover"));
+            Check(so<1496 && window.Table.Items.Cast<Result>().Count(r=>r.Status=="Created")==so && window.Status.Text.StartsWith("Stopped. Continue here"),$"Stop keeps count ({so}): {Table()}; {window.Status.Text}");
+            Click("GuideExit");
+            Open();
+            Check(Table().Contains($"{so} Created") && Left("CreateLeftover").StartsWith($"{so:N0} people were done earlier with this file and are skipped. [Check everyone again]") && Button()==$"Create the other {1496-so:N0} accounts",$"The same file goes on where it stopped: {Table()}; {Left("CreateLeftover")}");
+            if(drawing)Render("large-4-resume.png");
+            tenant.Refuse=what=>(what.Contains("big9") || what.Contains("big8")) && what.StartsWith("GET")?403:null;
+            Follow("CreateLeftover","everyone");
+            Settle(()=>!window.Working);
+            Check(!Table().Contains("Created") && Table().Contains("Existing") && !Left("CreateLeftover").Contains("earlier"),"Everyone can be checked again: "+Table());
+            int failed=window.Table.Items.Cast<Result>().Count(r=>r.Status=="Failed");
+            Check(failed>100 && !window.Apply.IsEnabled && window.Status.Text==Crowd.Halted,$"Too many problems stop the check: {Table()}; {window.Status.Text}");
+            tenant.Refuse=_=>null;
+            Follow("CreateLeftover","again");
+            Settle(()=>!window.Working);
+            Check(window.Apply.IsEnabled && !Table().Contains("Failed"),"Only the open ones are checked again: "+Table());
+            Click("GuideExit");
+
+            // Not enough room
+            tenant.Room=tenant.Count+100;
+            Open();
+            asked="";
+            window.Confirming=dialog=>{asked=string.Join("\n",Inside<TextBlock>((DependencyObject)dialog.Content).Select(t=>t.Text));dialog.Close();return false;};
+            Click("Apply");
+            Check(asked.Contains("has room for 100 more"),"A tenant without enough room says so before the start: "+asked);
+            Click("GuideExit");
+
+            // Updates
+            var people=tenant.People.Take(60).ToArray();
+            string changes=Csv("large-updates.csv",[..people.Select(p=>$"{p.Id},Oslo").Append(Guid.NewGuid()+",Oslo").Prepend("ObjectId,City")]);
+            Click("UpdateProfiles");
+            Pick("I already have a CSV");
+            Click("GuideNext");
+            window.LoadUpdateFile(changes);
+            Settle(()=>window.GuideNext.IsEnabled);
+            while(!Shown("UpdatePage"))Click("GuideNext");
+            Settle(()=>!window.Working);
+            Check(Equals(window.CommitUpdates.Content,"Update 60 people   →") && window.CommitUpdates.IsEnabled && Left("UpdateLeftover").StartsWith("1 person can’t go ahead"),"One person who isn’t there doesn’t stop an update: "+Left("UpdateLeftover"));
+            if(drawing)Render("large-5-update.png");
+            window.Confirming=dialog=>{dialog.Close();return true;};
+            Click("CommitUpdates");
+            Settle(()=>!window.Working);
+            Check(people.All(p=>p.More.GetValueOrDefault("city")?.ToString()=="Oslo") && Left("UpdateLeftover").StartsWith("Took ") && Left("UpdateLeftover").Contains(" for 60 people") && Left("UpdateLeftover").Contains("1 person didn’t go through. [Save"),"The others are updated: "+Left("UpdateLeftover")+window.Status.Text);
+            if(drawing)Render("large-5-updated.png");
+            Click("GuideExit");
+
+            // Convert the people who keep their ID, and undo it
+            for(int i=0;i<12;i++)tenant.Add($"code{i}@example.com",i<9,code:true);
+            var coded=tenant.People.Where(p=>p.Mail!.StartsWith("code")).ToArray();
+            void Convert(string change,bool codes,IEnumerable<string> lines,bool password)
+            {
+                tenant.Codes=codes;
+                Click("OpenConversion");
+                Pick("I already have a CSV");
+                Click("GuideNext");
+                Pick(change);
+                Click("GuideNext");
+                if(drawing)Render(password?"large-6-expect.png":"large-6-expect-code.png",null,1100,1050);
+                if(password)Pick("Password reset works in this user flow");
+                Click("GuideNext");
+                window.FlowId.Text="99999999-9999-9999-9999-999999999999";
+                window.CheckScreen();
+                Click("GuideNext");
+                window.LoadUsers(Csv("large-convert.csv",[..lines.Prepend("ObjectId,Email")]));
+                Settle(()=>window.GuideNext.IsEnabled);
+                while(!Shown("Workflow"))Click("GuideNext");
+                Settle(()=>!window.Working);
+            }
+            string[] codedLines=[..coded.Select(p=>$"{p.Id},{p.Mail}"),people[0].Id+","+people[0].Mail];
+            var bare=coded.First(p=>p.Local);
+            string bareMail=bare.Mail!;
+            bare.Mail=null;
+            Convert("From email code to password",false,codedLines,true);
+            Check(Left("CreateLeftover").Contains("1 person has no contact email. Converting fills in the address they sign in with."),"The check says who gets a contact email: "+Left("CreateLeftover"));
+            Check(Table()=="9 Same ID, 3 New account, 1 Blocked" && Button()=="Convert 9 people" && Shown("Apply") && !Shown("Migration") && Left("CreateLeftover").Contains("3 people need a new account"),$"The check says who keeps the ID: {Table()}; {Left("CreateLeftover")}");
+            if(drawing)Render("large-7-convert.png");
+            Click("Apply");
+            Settle(()=>!window.Working);
+            Check(coded.Count(p=>p.Ways.Any(w=>w.Type=="emailAddress"))==9 && Table()=="9 Converted, 3 New account, 1 Blocked" && Shown("Migration") && window.Migration.IsEnabled && !Shown("Apply") && window.Status.Text.StartsWith("Done. The others need"),$"They are converted here, and the others can go to PowerShell: {Table()}; {window.Status.Text}");
+            Check(bare.Mail==bareMail && window.Table.Items.Cast<Result>().Count(r=>r.Detail.Contains(Switcher.Filled))==1 && !Left("CreateLeftover").Contains("contact email"),"It is filled in for that person only");
+            if(drawing)Render("large-8-converted.png");
+            Follow("CreateLeftover","undo");
+            Settle(()=>!window.Working);
+            Check(coded.All(p=>p.Ways.Any(w=>w.Issuer=="mail")) && Table()=="9 Same ID, 3 New account, 1 Blocked" && Button()=="Convert 9 people" && window.Status.Text.StartsWith("Undone"),$"Undo is on the same page: {Table()}; {window.Status.Text}");
+            Click("GuideExit");
+            Convert("From password to email code",true,people.Select(p=>$"{p.Id},{p.Mail}"),false);
+            Check(Table()=="60 Same ID" && window.Table.Items.Cast<Result>().All(r=>r.Detail.StartsWith("Can switch back")),"A password customer hears that the way back is open: "+Table());
+            Click("Apply");
+            Settle(()=>!window.Working);
+            Check(people.All(p=>p.Ways.Any(w=>w.Issuer=="mail")) && Table()=="60 Converted","Everyone gets a code: "+Table());
+            Click("GuideExit");
+
+            // New email code customers can switch later
+            Click("CreateUsers");
+            Pick("I already have a CSV");
+            Click("GuideNext");
+            window.LoadUsers(Csv("large-codes.csv","AccountType,Email,DisplayName","EmailOTP,new1@example.com,New"));
+            Settle(()=>window.GuideNext.IsEnabled);
+            while(window.GuideQuestion.Text!="Could they need a password later?")Click("GuideNext");
+            Check(window.GuideNext.IsEnabled && Offered("Keep that possible"),"Keeping the way open is chosen already");
+            if(drawing)Render("large-9-later.png",null,1100,620);
+            while(!Shown("Workflow"))Click("GuideNext");
+            Settle(()=>window.Apply.IsEnabled);
+            Click("Apply");
+            Settle(()=>!window.Working);
+            Check(tenant.People.Single(p=>p.Mail=="new1@example.com") is {Local:true} fresh && fresh.Ways.Count==2 && fresh.Ways.Any(w=>w.Issuer=="mail"),"The new account signs in with a code and remembers a password: "+Table());
+            Click("GuideExit");
+
+            // A file of 100,000 in the window
+            var time=System.Diagnostics.Stopwatch.StartNew();
+            List<string> laps=[];
+            void Lap(string what){laps.Add($"{what} {time.Elapsed.TotalSeconds:0.0} s");time.Restart();}
+            tenant.Speed=20000;tenant.Busy=0;
+            Click("CreateUsers");
+            Pick("I already have a CSV");
+            Click("GuideNext");
+            var huge=Csv("large-huge.csv",[..Enumerable.Range(0,100_000).Select(i=>$"Password,huge{i}@example.com,Person {i}").Prepend("AccountType,Email,DisplayName")]);
+            time.Restart();
+            window.LoadUsers(huge);
+            Settle(()=>window.GuideNext.IsEnabled);
+            Lap("load");
+            while(!Shown("Workflow"))Click("GuideNext");
+            Lap("steps");
+            Settle(()=>window.Apply.IsEnabled);
+            Lap("check");
+            window.Table.ScrollIntoView(window.Table.Items[99_999]);
+            window.UpdateLayout();
+            Lap("scroll");
+            Click("Apply");
+            Settle(()=>!window.Working);
+            Lap("first 20");
+            Check(Table()=="20 Created, 99980 Ready" && Button()=="Create the other 99,980 accounts",$"100,000 rows in the window: {string.Join(", ",laps)}; {Table()}");
+            Click("GuideExit");
+            window.Confirming=null;window.SavingAs=null;
+            window.Scripts=store;
+            Directory.Delete(folder,true);
+        }
+
+        // What apps recognize a customer by, on the page of each app.
+        void CheckIdentity()
+        {
+            var tenant=SetupChecks.Development();
+            tenant.Custom.Add(("HumanId","String"));
+            var graph=tenant.Connect();
+            Task.Run(()=>graph.VerifyTenant(default)).GetAwaiter().GetResult();
+            graph.Learn(["Organization.Read.All","Application.Read.All"]);
+            List<string> asked=[];
+            graph.Request=(scopes,_)=>{asked.AddRange(scopes);return Task.FromResult<IEnumerable<string>>(scopes);};
+            window.UseDirectory(graph);
+            session.Plans.Remove(tenant.Id);
+            InventoryItem App(string name,string kind)=>new(Graph.Apps,tenant.One(SimTenant.Apps,name)["appId"]!.ToString(),name,kind,new(){["Enterprise object"]=tenant.One(SimTenant.Services,name)["id"]!.ToString(),
+                ["Application object"]=tenant.One(SimTenant.Apps,name)["id"]!.ToString(),["Enabled"]="true",["Assignment required"]="false",["User flows"]="None listed",[kind=="SAML"?"Reply URLs":"Web redirects"]="https://app.example"});
+            var site=App("Partner site","SAML");
+            var portal=App("Customer portal","OIDC");
+            var orders=App("Orders API","OIDC");
+            // The SSO test app is where a NameID is tried out.
+            site=site with{Name="EEID Tools - SSO Test App (SAML 2.0)"};
+            void Load(){window.PresentInventory(new Inventory(graph.Tenant,DateTimeOffset.UtcNow,[site,portal,orders],new()));window.ShowApps();}
+            void Select(InventoryItem app)=>window.InventoryList.SelectedItem=window.InventoryList.Items.Cast<InventoryItem>().Single(i=>i.Id==app.Id);
+            string Strip()=>Chip(window.IdentityChip)+" / "+window.ShowIdentity.Content;
+            string Tone()=>((Border)window.IdentityChip.Content).Tag.ToString()!;
+            bool Says(string text)=>Inside<TextBlock>(window.GuideBody).Any(t=>(t.Inlines.Count>1?string.Concat(t.Inlines.OfType<System.Windows.Documents.Run>().Select(r=>r.Text)):t.Text).Contains(text));
+            void Press(string name)=>Inside<Button>(window.GuideBody).First(b=>Equals(b.Content,name)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Load();
+            Select(site);
+            Check(Shown("IdentityStrip") && Strip()=="Not decided / Decide" && window.IdentityDetail.Text.Contains("NameID"),"An app says that nothing was decided yet");
+            Click("ShowIdentity");
+            Check(window.GuideQuestion.Text=="How will your apps know who someone is?" && !window.GuideNext.IsEnabled,"Decide opens the same page as the wizard, without choosing for apps that exist");
+            Pick("An ID of your own");
+            var name=Inside<TextBox>(window.GuideBody).Single(b=>Named(b)=="Name of the custom attribute");
+            name.Text="humanid";
+            Press("Create it in this tenant…");
+            Settle(()=>!window.Working && Says("It exists in this tenant"));
+            Check(session.For(tenant.Id).KeyName=="HumanId" && tenant.Writes.Count==0,"An attribute that exists is used instead of made again");
+            if(drawing)Render("identity-decide.png",null,1100,1700);
+            Click("GuideNext");
+            Check(window.GuideQuestion.Text==site.Name && Says("Not checked") && Says("Set it in Entra") && Says("no") && Says(AppIdentity.Permission) && asked.Count==0,"Without the permission, the page shows where to look and asks for nothing");
+            if(drawing)Render("identity-unchecked.png");
+            Press("Let the app check it…");
+            Settle(()=>!window.Working && Says("Read from Entra"));
+            Check(asked.SequenceEqual([AppIdentity.Permission]) && Says("Nothing to change") && !Says("Set it in Entra") && tenant.Writes.Count==0,"The check asks for its permission first and only reads");
+            if(drawing)Render("identity-good.png");
+            Click("GuideNext");
+            Settle(()=>Tone()=="Good");
+            Check(Strip()=="HumanId / Show details" && window.IdentityDetail.Text.Contains("as you decided"),"The app’s line confirms the NameID");
+            if(drawing){Render("app-identity.png",null,1366,900);Render("app-identity-small.png",null,930,700);}
+            Select(portal);
+            Settle(()=>Tone()=="Good");
+            Check(window.IdentityDetail.Text.Contains("in a claim"),"An OpenID Connect app gets it in a claim");
+            Select(orders);
+            Settle(()=>Tone()=="Warn");
+            Check(Strip()=="Not sent / Show details","An app without the claim stands out");
+            Select(site);
+            var decision=session.For(tenant.Id);
+            decision.Key=PersonKey.Email;
+            Load();
+            Select(site);
+            Settle(()=>Tone()=="Warn");
+            Check(Strip()=="HumanId / Show details" && window.IdentityDetail.Text=="This app gets HumanId as the NameID. You decided on the email address.","An app that gets something else says both");
+            Click("ShowIdentity");
+            Check(window.GuideQuestion.Text==site.Name && Says("new, empty profile") && Says("user.mail"),"A difference comes with a warning before it is changed");
+            if(drawing)Render("identity-differs.png");
+            Click("GuideExit");
+            decision.Key=PersonKey.ObjectId;
+            Load();
+            Select(portal);
+            Check(Strip()=="Object ID / Show details" && window.IdentityDetail.Text.Contains("oid"),"The object ID needs no setting in an OpenID Connect app");
+            Click("ShowIdentity");
+            Check(Says("nothing to set in Entra") && !Inside<Button>(window.GuideBody).Any(b=>Equals(b.Content,"Check again")),"There is nothing to check for the object ID");
+            if(drawing)Render("identity-oid.png");
+            Click("GuideExit");
+            session.Plans.Remove(tenant.Id);
+        }
+
+        void CheckBackup()
+        {
+            string folder=Directory.CreateTempSubdirectory("eeid-backup-").FullName;
+            Graph Connected(SimTenant tenant){var graph=tenant.Connect();Task.Run(()=>graph.VerifyTenant(default)).GetAwaiter().GetResult();return graph;}
+            bool At(string step)=>!window.Working && window.GuideSteps.Children.Cast<Button>().Select(b=>(GuideScreen)b.Tag).Any(s=>s.Name==step && s==window.OpenStep);
+            void Next(string step){Click("GuideNext");Settle(()=>At(step));}
+            bool Says(string text)=>Inside<TextBlock>(window.GuideBody).Any(t=>(t.Inlines.Count>1?string.Concat(t.Inlines.OfType<System.Windows.Documents.Run>().Select(r=>r.Text)):t.Text).Contains(text));
+            void Press(string name)=>Inside<Button>(window.GuideBody).First(b=>Equals(b.Content,name)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            void Type(string name,string text)
+            {
+                var box=Inside<Control>(window.GuideBody).Single(b=>b is TextBox or PasswordBox && Named(b)==name);
+                if(box is PasswordBox secret)secret.Password=text;else ((TextBox)box).Text=text;
+            }
+            ConfigChange[] Rows()=>window.ConfigGrid.Items.Cast<ConfigChange>().ToArray();
+            string asked="";
+            window.Confirming=dialog=>{asked=string.Join("\n",Inside<TextBlock>((DependencyObject)dialog.Content).Select(t=>t.Text));if(drawing)Render("backup-confirm.png",(FrameworkElement)dialog.Content,560,560);dialog.Close();return true;};
+
+            // Save the setup of a development tenant.
+            var dev=SetupChecks.Development();
+            window.UseDirectory(Connected(dev));
             Click("NavConfig");
             Click("OpenConfig");
-            Pick("Recover or copy settings");
+            if(drawing)Render("backup-1-start.png");
+            Pick("Export or back up");
+            Next("Export");
+            if(drawing)Render("backup-2-export.png");
+            Pick("The setup");
+            Next("Contents");
+            if(drawing)Render("backup-3-contents.png");
+            Pick("Only some parts");
+            if(drawing)Render("backup-4-parts.png");
+            Pick("Everything");
+            string file=Path.Combine(folder,"dev.json");
+            var saving=window.SaveSnapshotTo(file);
+            Settle(()=>saving.IsCompleted);
+            window.ShowStep("Saved");
+            Check(File.Exists(file) && Says("1 theme") && !Says("couldn’t be read"),"The whole setup is saved in one file");
+            if(drawing)Render("backup-5-saved.png");
+            Click("GuideExit");
+
+            // Bring it to an empty one.
+            var production=SetupChecks.Production();
+            window.UseDirectory(Connected(production));
+            Click("OpenConfig");
+            Pick("Import or restore");
+            Next("Backup");
+            window.OpenBackup(file);
+            Check(Says("Bring the setup of Contoso Development to Contoso"),"A backup of another tenant says what an import does");
+            if(drawing)Render("import-1-file.png");
+            Next("Contents");
+            if(drawing)Render("import-2-contents.png");
+            Next("Addresses");
+            Check(Steps()=="Start > Backup > Contents > Addresses > Providers > Accounts > Preview > Result","Only questions that matter are asked: "+Steps());
+            Type("New address for dev.contoso.com","https://www.contoso.com/");
+            Type("New address for hooks.dev.contoso.com","hooks.contoso.com");
+            if(drawing)Render("import-3-addresses.png");
+            Next("Providers");
+            Check(!window.GuideNext.IsEnabled,"A client ID is needed for this tenant");
+            Type("Client ID for Google","prod-client");
+            if(drawing)Render("import-4-providers.png");
+            Next("Accounts");
+            Pick("I don’t have emergency accounts yet");
+            if(drawing)Render("import-5-accounts.png");
+            Next("Preview");
+            Settle(()=>Rows().Length>0);
+            Check(window.ConfigGrid.Items.Groups.Count>=1 && Rows().All(r=>r.Group=="Add" || r.Group=="Change" || r.Group=="By hand in Entra") && production.Writes.Count==0,"The preview is grouped, and nothing was sent");
+            Check(Steps().EndsWith("Preview > Secrets > Result") && Equals(window.ConfigScript.Content,"Continue   →"),"Secrets are asked for before the import: "+Steps());
+            if(drawing){Render("import-6-preview.png");Render("import-6-preview-small.png",null,930,700);}
+            Click("ConfigScript");
+            Settle(()=>At("Secrets"));
+            Check(!window.GuideNext.IsEnabled,"An import waits for the secrets");
+            foreach(var box in Inside<PasswordBox>(window.GuideBody).ToArray())box.Password=Named(box).Contains("address")?"https://hooks.contoso.com/token?code=NEW":"prod-secret";
+            if(drawing)Render("import-7-secrets.png");
+            Click("GuideNext");
+            Settle(()=>At("Result"));
+            Check(production[SimTenant.Apps].Count==4 && production[SimTenant.Policies].Count==1 && Says("Give each app its new client ID.") && Says("Turn on the MFA policies.") && !Offered("Try again"),"The import ends with a list of what is left: "+window.Status.Text);
+            Check(Directory.GetFiles(folder,"undo-contoso-*.json").Length==1 && asked.Contains("saved first"),"Today’s settings are saved before anything changes");
+            if(drawing){Render("import-8-result.png",null,1100,1300);}
+            Check(production.One(SimTenant.Apps,"Customer portal")["web"]!["redirectUris"]!.ToJsonString().Contains("https://www.contoso.com/signin"),"A pasted address is used without its https://");
+            production.Settle();
+            Press("Check the tenant now");
+            Settle(()=>!window.Working && (window.ConfigPrompt.Text=="Everything matches the backup" || Rows().Length>0));
+            Check(Rows().All(r=>!r.Picked),"Checking again finds nothing left to import: "+string.Join(", ",Rows().Where(r=>r.Picked).Select(r=>r.Setting)));
+            Click("GuideExit");
+
+            // Undo in the same tenant, with one app that Entra still keeps and one extra.
+            dev.Delete(SimTenant.Apps,dev.One(SimTenant.Apps,"Partner site"));
+            dev.One(SimTenant.Flows,"Customers")["onAuthenticationMethodLoadStart"]!["identityProviders"]!.AsArray().Add(new System.Text.Json.Nodes.JsonObject{["id"]="Facebook-OAUTH"});
+            dev.Brand!["backgroundColor"]="#FFFFFF";
+            window.UseDirectory(Connected(dev));
+            Click("OpenConfig");
+            Pick("Import or restore");
+            Next("Backup");
+            window.OpenBackup(file);
+            Check(Says("Undo changes in Contoso Development"),"A backup of this tenant undoes changes");
+            Next("Contents");
+            Next("Deleted");
+            Check(Says("Partner site") || Inside<DataGrid>(window.GuideBody).Single().Items.Count==1,"A deleted app is offered back first");
+            if(drawing)Render("undo-1-deleted.png");
+            string client=dev.Bin.First(b=>b.Kind==SimTenant.Apps).Item["appId"]!.ToString();
+            Click("GuideNext");
+            Settle(()=>At("Preview") && Rows().Length>0);
+            Check(dev.One(SimTenant.Apps,"Partner site")["appId"]!.ToString()==client,"It comes back with the same client ID");
+            var extra=Rows().Single(r=>r.Action=="Remove");
+            Check(!extra.Chosen && extra.Group.StartsWith("Extra here") && Equals(window.ConfigScript.Content,MainWindow.Counted("Import",Rows().Count(r=>r.Picked),"setting")+"   →"),"Extras stay unless they are ticked");
+            if(drawing)Render("undo-2-preview.png");
+            Click("ConfigScript");
+            Settle(()=>At("Result"));
+            Check(dev.Brand["backgroundColor"]!.ToString()=="#112233","Settings are back");
+            Click("GuideExit");
+
+            // One app only.
+            Click("OpenConfig");
+            Pick("Import or restore");
+            Next("Backup");
+            window.OpenBackup(file);
+            Click("GuideNext");
+            Pick("One app");
+            Check(!window.GuideNext.IsEnabled,"One app has to be chosen");
+            Inside<ComboBox>(window.GuideBody).Single().SelectedItem="Customer portal";
+            Check(window.GuideNext.IsEnabled,"One app can be imported with what it needs");
+            if(drawing)Render("import-9-one-app.png");
+            Click("GuideExit");
+
+            // Recently deleted, from the Users page.
+            var shop=BackupChecks.Filled();
+            window.UseDirectory(Connected(shop));
+            foreach(var name in new[]{"Ben Example","Cas Example"})shop.Delete(SimTenant.Users,shop.One(SimTenant.Users,name));
+            Click("NavUsers");
+            Click("UndeleteUsers");
+            Settle(()=>!window.Working && Inside<DataGrid>(window.GuideBody).Any());
+            Check(Steps()=="Choose > Result" && Inside<DataGrid>(window.GuideBody).Single().Items.Count==2 && !window.GuideNext.IsEnabled,"Deleted people are listed");
+            window.TickDeleted("Ben Example");
+            if(drawing)Render("deleted-1.png");
+            Click("GuideNext");
+            Settle(()=>At("Result"));
+            Check(shop[SimTenant.Users].Any(u=>u!["displayName"]!.ToString()=="Ben Example") && shop.Bin.Count==1,"Only the chosen person comes back");
+            if(drawing)Render("deleted-2.png");
+            Click("GuideExit");
+            BackupChecks.SetAside(shop,shop.One(SimTenant.Users,"Ada Example"));
+            Click("UndeleteUsers");
+            Settle(()=>!window.Working && Inside<DataGrid>(window.GuideBody).Any());
+            Check(Says("A conversion may be under way for Ada Example") && Says("normally restores it by itself") && Says("Don’t delete it permanently") && Says("at least 30 minutes"),"An account that a conversion deleted comes with a warning");
+            if(drawing)Render("deleted-converting-1.png");
+            window.TickDeleted("Ada Example");
+            Click("GuideNext");
+            Settle(()=>At("Result"));
+            Check(shop[SimTenant.Users].Any(u=>u!["displayName"]!.ToString()=="Ada Example") && !Says("before someone can sign in again") && Says("no working sign-in"),"It can be brought back by hand, and nobody is told that it signs in again");
+            if(drawing)Render("deleted-converting-2.png");
+            Click("GuideExit");
+            Click("NavConfig");
+            Click("OpenConfig");
+            Pick("Bring back something deleted");
+            Next("What");
+            if(drawing)Render("deleted-3.png");
+            Click("GuideExit");
+
+            // Customers in an encrypted file.
+            shop=BackupChecks.Filled();
+            window.UseDirectory(Connected(shop));
+            Click("OpenConfig");
+            Pick("Export or back up");
+            Next("Export");
+            Pick("Customers");
+            Next("Customers");
+            Pick("Everyone");
+            if(drawing)Render("customers-1.png");
+            var decision=session.For(shop.Id);
+            (decision.Key,decision.KeyName)=(PersonKey.OwnId,"humanid");
+            Next("Recognize");
+            Settle(()=>!window.Working && Inside<ComboBox>(window.GuideBody).Any());
+            Check(Says("Filled in with what you decided") && Equals(Inside<ComboBox>(window.GuideBody).Single().SelectedItem,"HumanId") && window.GuideNext.IsEnabled,"An export starts with the tenant’s decision");
+            session.Plans.Remove(shop.Id);
+            if(drawing)Render("customers-2.png");
+            Pick("Their email address");
+            Next("Check");
+            Check(window.GuideQuestion.Text=="3 customers found" && Says("Everyone has their own email address"),"The export says who is in it: "+window.GuideQuestion.Text);
+            if(drawing)Render("customers-3.png");
+            Next("Passphrase");
+            Type("Passphrase","correct horse battery");
+            Check(!window.GuideNext.IsEnabled,"The passphrase is typed twice");
+            Type("Repeat the passphrase","correct horse battery");
+            Check(window.GuideNext.IsEnabled,"A good passphrase is accepted");
+            if(drawing)Render("customers-4.png");
+            string people=Path.Combine(folder,"people"+PeopleFile.Extension);
+            saving=window.SaveCustomersTo(people);
+            Settle(()=>saving.IsCompleted);
+            window.ShowStep("Saved");
+            if(drawing)Render("customers-5.png");
+            Click("GuideExit");
+            var other=BackupChecks.Shop("22222222-2222-2222-2222-222222222222","Contoso","contoso.onmicrosoft.com");
+            window.UseDirectory(Connected(other));
+            Click("OpenConfig");
+            Pick("Import or restore");
+            Next("Backup");
+            window.OpenBackup(people);
+            Check(!window.GuideNext.IsEnabled && !Says("Ada"),"The file stays closed without its passphrase");
+            Type("Passphrase","something else");
+            Press("Open");
+            Settle(()=>!window.Working && Says("The passphrase isn’t right"));
+            if(drawing)Render("customers-6.png");
+            Type("Passphrase","correct horse battery");
+            Press("Open");
+            Settle(()=>!window.Working && Says("Bring customers of Contoso Development to Contoso"));
+            Check(Says("real people"),"Another tenant comes with a warning about real emails");
+            if(drawing)Render("customers-7.png");
+            Next("Contents");
+            if(drawing)Render("customers-8.png");
+            Next("Preview");
+            Check(Equals(window.GuideNext.Content,"Import 1 first") && other[SimTenant.Users].Count==0,"One person goes first");
+            if(drawing)Render("customers-9.png");
+            Click("GuideNext");
+            Settle(()=>!window.Working && other[SimTenant.Users].Count==1);
+            Check(Equals(window.GuideNext.Content,"Import 2 others"),"The others wait for a second click: "+window.GuideNext.Content);
+            Click("GuideNext");
+            Settle(()=>At("Result"));
+            Check(other[SimTenant.Users].Count==3 && window.GuideQuestion.Text=="3 customers imported" && Offered("Save old and new IDs…"),"Everyone is imported, with a list of IDs: "+window.GuideQuestion.Text);
+            if(drawing)Render("customers-10.png",null,1100,1100);
+            Click("GuideExit");
+            Click("OpenConfig");
+            Pick("Import or restore");
+            Next("Backup");
+            window.OpenBackup(Directory.GetFiles(folder,"import-*.jsonl").Single());
+            Next("Undo");
+            if(drawing)Render("customers-11.png");
+            Click("GuideNext");
+            Settle(()=>!window.Working && other[SimTenant.Users].Count==0);
+            Check(window.GuideQuestion.Text=="3 accounts deleted","An import of customers can be undone: "+window.GuideQuestion.Text);
+            Click("GuideExit");
+            window.Confirming=null;
+
+            // Files from before 1.2, and a tenant that didn't change.
+            window.UseDirectory(ConfigChecks.Directory());
+            Click("OpenConfig");
+            Pick("Import or restore");
             Click("GuideNext");
             window.UseSnapshots(ConfigChecks.Pilot());
-            Check(Inside<TextBlock>(window.GuideBody).Any(t=>t.Text.StartsWith("This snapshot is from Contoso Pilot. You are connected to Contoso Test")),"Recovering from another tenant says so");
-            if(drawing)Render("recover-1.png");
+            Check(Says("Bring the setup of Contoso Pilot to Contoso Test"),"Importing from another tenant says so");
             Click("GuideNext");
-            Check(!Inside<CheckBox>(window.GuideBody).Single(b=>Named(b)=="Apps").IsEnabled && Inside<TextBlock>(window.GuideBody).Any(t=>t.Text=="Apps can only be compared"),"Apps are never recovered");
-            if(drawing)Render("recover-2.png");
-            Click("GuideNext");
-            Settle(()=>window.ConfigGrid.Items.Count>0 && window.ConfigPage.IsEnabled && !window.Working);
-            Check(Equals(window.ConfigScript.Content,MainWindow.Counted("Copy",window.ConfigGrid.Items.Cast<ConfigChange>().Count(r=>r.Writable),"setting")+"   →") && Shown("ConfigSave") && window.ActionColumn.Visibility==Visibility.Visible && window.ComparisonColumn.Visibility==Visibility.Collapsed &&
-                window.ConfigGrid.Items.Cast<ConfigChange>().First().Writable,"Recovery lists what will change first");
-            if(drawing)Render("recover-3.png");
-            var recovery=window.RecoveryDialog();
-            var recoveryButtons=Inside<Button>((DependencyObject)recovery.Content);
-            Check(recoveryButtons.Any(b=>Equals(b.Content,"Save a snapshot of today’s settings first…")) && recoveryButtons.Single(b=>Equals(b.Content,"Copy")) is {IsEnabled:false},"Recovery offers a snapshot first and needs the tenant domain");
-            if(drawing)Render("recover-4.png",(FrameworkElement)recovery.Content,560,560);
-            recovery.Close();
+            Pick("Only some parts");
+            Check(!Inside<CheckBox>(window.GuideBody).Single(b=>Named(b)=="Apps").IsEnabled && Says("Not in this backup"),"Parts that an older file doesn’t have are greyed out");
             Click("GuideExit");
             Click("OpenConfig");
             Pick("Compare");
@@ -758,34 +1280,139 @@ static class Checks
             Check(Shown("ConfigBlank") && !Shown("ConfigSave") && window.ConfigSummary.Text.EndsWith(" same") && Equals(window.ConfigScript.Content,"Finish"),"An unchanged tenant shows no differences");
             if(drawing)Render("snapshots-same.png");
             Click("GuideExit");
+
+            // A reset, with a change in between, a stop on the way, and the setup back afterwards.
+            var full=ResetChecks.Full();
+            window.UseDirectory(ResetChecks.Connected(full));
+            full.Writes.Clear();
+            string[] Deleted()=>[..full.Writes.Where(w=>w.StartsWith("DELETE"))];
+            Click("NavConfig");
+            if(drawing)Render("reset-0-card.png");
+            Click("OpenReset");
+            Check(!window.GuideNext.IsEnabled,"A reset starts without a choice");
+            Pick("Everything");
+            if(drawing)Render("reset-1-start.png");
+            Next("What goes");
+            Check(Steps()=="Start > What goes > What stays > Back up > Customers > Review > Result" && Says("45 customers.") && Says("Security defaults are turned on"),"Everything that goes is counted: "+Steps());
+            if(drawing)Render("reset-2-goes.png",null,1100,1210);
+            Pick("Customers");
+            Check(!Steps().Contains("Customers"),"Without customers there is nothing to save about them");
+            Pick("Customers");
+            Inside<ComboBox>(window.GuideBody).Single().SelectedItem="User flows";
+            window.TickReset("Partners",false);
+            Check(Inside<DataGrid>(window.GuideBody).Single().Items.Count==2 && Says("1 of 2 user flows."),"One item can stay");
+            window.TickReset("Customers",false);
+            Check(Says("1 provider stays, because something you keep needs it"),"What a kept flow needs stays too");
+            if(drawing)Render("reset-3-inside.png",null,1100,1500);
+            window.TickReset("Partners",true);
+            window.TickReset("Customers",true);
+            Next("What stays");
+            Check(Says("These always stay") && Inside<DataGrid>(window.GuideBody).Count()==2,"What stays is listed by name");
+            if(drawing)Render("reset-4-stays.png",null,1100,1000);
+            Next("Back up");
+            Check(Equals(window.GuideNext.Content,"Save backup…"),"The setup is saved before anything else");
+            if(drawing)Render("reset-5-backup.png");
+            string before=Path.Combine(folder,"before.json");
+            saving=window.SaveResetBackupTo(before);
+            Settle(()=>saving.IsCompleted && !window.Working);
+            Check(Says("Saved and checked"),"The backup is opened again to check it: "+window.Status.Text);
+            if(drawing)Render("reset-6-saved.png");
+            Next("Customers");
+            Check(!window.GuideNext.IsEnabled,"Customers are never deleted without an answer about the file");
+            if(drawing)Render("reset-7-customers.png");
+            Pick("Yes, in an encrypted file");
+            Next("Recognize");
+            Pick("Their email address");
+            Next("Check");
+            Next("Passphrase");
+            Type("Passphrase","correct horse battery");
+            Type("Repeat the passphrase","correct horse battery");
+            saving=window.SaveCustomersTo(Path.Combine(folder,"before"+PeopleFile.Extension));
+            Settle(()=>saving.IsCompleted && !window.Working);
+            window.ShowStep("Review");
+            Check(!window.GuideNext.IsEnabled && window.GuideNeeds.Text=="Type the domain" && Says("before.json"),"The review waits for the domain: "+window.GuideNeeds.Text);
+            Type("Type the tenant domain","contosodev");
+            Check(!window.GuideNext.IsEnabled,"The short name isn’t enough for a reset");
+            Type("Type the tenant domain","contosodev.onmicrosoft.com");
+            Check(window.GuideNext.IsEnabled && Deleted().Length==0,"Nothing is deleted before the last page");
+            if(drawing)Render("reset-8-review.png",null,1100,1000);
+            full.Person("Late arrival","late@example.org");
+            Click("GuideNext");
+            Settle(()=>At("What goes"));
+            Check(Says("The tenant changed since you looked: Late arrival") && Deleted().Length==0,"A new person sends you back to the list, and nothing is deleted");
+            if(drawing)Render("reset-9-changed.png");
+            window.ShowStep("Review");
+            Check(!window.GuideNext.IsEnabled && window.GuideNeeds.Text=="Save the files first","Files from before that change don’t count");
+            window.ShowStep("Back up");
+            saving=window.SaveResetBackupTo(before);
+            Settle(()=>saving.IsCompleted && !window.Working);
+            Next("Customers");
+            Pick("No, I don’t need them");
+            Next("Review");
+            Type("Type the tenant domain","CONTOSODEV.onmicrosoft.com");
+            full.Refuse=("^DELETE groups/",403);
+            Click("GuideNext");
+            Settle(()=>At("Result"));
+            Check(window.GuideQuestion.Text=="Not everything is gone" && full[SimTenant.Users].Count==3 && full[SimTenant.Groups].Count==3 && Offered("Check what’s left"),"What Entra refuses is named: "+window.GuideQuestion.Text);
+            if(drawing)Render("reset-10-partly.png",null,1100,1000);
+            full.Refuse=null;
+            Press("Check what’s left");
+            Settle(()=>At("What goes"));
+            Check(Says("2 groups.") && !Says("The tenant changed"),"A second round lists only what is left");
+            window.ShowStep("Review");
+            Check(Says("before.json"),"The backup from before the reset still counts");
+            Type("Type the tenant domain","contosodev.onmicrosoft.com");
+            Click("GuideNext");
+            Settle(()=>At("Result"));
+            Check(window.GuideQuestion.Text=="Contoso Development is reset" && full[SimTenant.Apps].Count==3 && full[SimTenant.Groups].Count==1 && full[SimTenant.Flows].Count==0,"The tenant is reset: "+window.GuideQuestion.Text);
+            Check(Directory.GetFiles(folder,"reset-*.jsonl").Length is 1 or 2,"The IDs of what was deleted are next to the backup");
+            if(drawing)Render("reset-11-done.png",null,1100,1000);
+            Press("Import a setup");
+            Check(At("Backup") && Steps().StartsWith("Start > Backup"),"An import can follow right away: "+Steps());
+            Click("GuideExit");
+            // Another tenant never inherits the ticks.
+            Click("OpenReset");
+            Pick("Setup only");
+            Next("What goes");
+            var hidden=ResetChecks.Full();
+            hidden.HideModern=true;
+            window.UseDirectory(ResetChecks.Connected(hidden));
+            Check(At("Start") && !window.GuideNext.IsEnabled,"Another tenant starts over");
+            Pick("Setup only");
+            Next("What goes");
+            Check(!Says("Couldn’t be read"),"A preview that can’t be read shows no error");
+            Next("What stays");
+            Check(Inside<DataGrid>(window.GuideBody).First().Items.Count==3,"The preview can be ticked under What stays");
+            window.TickReset("Modernized UX preview",true);
+            Check(window.GuideNext.IsEnabled,"A ticked preview goes along");
+            window.TickReset("EEID Tools - Customer emails",true);
+            Next("Back up");
+            Check(Says("Apps that this tool uses for email or Azure jobs aren’t in the file"),"The backup page names what it leaves out");
+            Check(!hidden.Allowed.Contains(Graph.AsUser),"Looking at a tenant never asks for the broad permission");
+            var stored=window.SaveResetBackupTo(Path.Combine(folder,"hidden.json"));
+            Settle(()=>stored.IsCompleted && !window.Working);
+            window.ShowStep("Review");
+            Type("Type the tenant domain","contosodev.onmicrosoft.com");
+            Click("GuideNext");
+            Settle(()=>At("Result") && !window.Working);
+            Check(!hidden.Modern && hidden.Allowed.Contains(Graph.AsUser) && Says("The modernized UX preview is off."),"The tick asks for the permission and turns the preview off in one go");
+            if(drawing)Render("reset-13-preview.png",null,1100,1050);
+            Click("GuideExit");
+            // The switch on Branding asks first, then shows what Graph says.
+            hidden.Modern=true;
+            hidden.Allowed.Clear();
+            var allowing=window.AllowModern();
+            Settle(()=>allowing.IsCompleted && !window.Working);
+            Check(window.ModernState==true && Equals(window.ModernSwitch.Content,"Turn off preview…") && window.ModernFeedback.Text.StartsWith("The preview is on"),"After allowing it, the switch knows the state: "+window.ModernFeedback.Text);
+            Directory.Delete(folder,true);
         }
-        OnWindow(CheckRecovery);
+        OnWindow(CheckBackup);
+        OnWindow(CheckIdentity);
+        OnWindow(CheckLargeFiles);
         Click("NavConfig");
         Click("OpenAutomation");
         ((Button)window.FindName("AutomationBack")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        window.UseDirectory(DirectoryFixture(),help:true);
-        Check(Shown("UserCatalog") && Shown("LimitedAccess") && window.ReportKind.Items.Count==1,
-            "Help desk access opens Users with membership tools and basic reports");
-        if (drawing) {Render("accounts-small.png",null,930,700);Render("accounts.png");}
-        Button[] limited=[window.NavOverview,window.NavBranding,window.NavConfig,window.UsernameGuide,window.OpenSwitch,window.OpenGroups,window.OpenSmartGroup,window.OpenRemovalTag];
-        Check(limited.All(b=>!b.IsEnabled && b.ToolTip!=null) && menu.All(b=>b.Visibility==Visibility.Visible) &&
-            window.NavUsers.IsEnabled && window.NavGroups.IsEnabled && window.NavApplications.IsEnabled && window.NavAuthentication.IsEnabled &&
-            window.CreateUsers.IsEnabled && window.OpenMembership.IsEnabled,"Help desk access dims administration tasks and says why");
-        foreach(string blocked in new[]{"NavOverview","NavBranding","NavConfig"})
-        {
-            Click(blocked);
-            Check(Shown("UserCatalog") && !Shown("ConfigCatalog") && !Shown("Workbench"),blocked+" cannot open with Help desk access");
-        }
-        Click("OpenConversion");
-        window.Operation.SelectedIndex=2;
-        Check(Shown("GuidePage") && window.ChooseUsers.IsEnabled && !window.Migration.IsEnabled &&
-            window.Notice.Text.Contains("WorkforceObjectId"),"Help desk gets guarded workforce mapping");
-        window.Operation.SelectedIndex=3;
-        Check(window.Notice.Text.Contains("ProviderSubject") && !window.Script.IsEnabled,"Custom OIDC uses its own subject");
-        Click("GuideExit");
-        Click("Connection");
-        Check(!Shown("LimitedAccess") && limited.All(b=>b.IsEnabled && b.ToolTip==null) && window.ReportKind.Items.Count==2,
-            "Disconnecting restores every offline task");
+        OnWindow(CheckHelpDesk);
         Click("NavOverview");
         Click("Connection");
         Click("OpenSetup");
@@ -794,7 +1421,7 @@ static class Checks
         Click("SelectTools");
         Check(window.Requested.ToHashSet().SetEquals(new[]{"Organization.Read.All","User.Read.All","User.Create","User.ReadUpdate.All",
             "Application.Read.All","GroupMember.Read.All","GroupMember.ReadWrite.All","EventListener.Read.All","User.ReadBasic.All",
-            "IdentityProvider.Read.All","Policy.Read.AuthenticationMethod"}) && window.RegistrationScript().Contains("$Name='EEID Tools - Help desk'"),
+            "IdentityProvider.Read.All","Policy.Read.AuthenticationMethod"}) && !window.RegistrationScript().Contains("$teams+=") && window.RegistrationScript().Contains("$Name='EEID Tools - Help desk'"),
             "Separate Help desk registration excludes administration writes and audit logs");
         if(drawing)Render("account-permissions.png");
         Click("ClearTools");
@@ -880,12 +1507,12 @@ static class Checks
         Click("OpenConfig");
         Check(Steps()=="Start" && !window.GuideNext.IsEnabled && window.GuideNeeds.Text=="Choose an option","Snapshots start with one question");
         if(drawing)Render("snapshots-1.png");
-        Pick("Save a snapshot");
-        Check(Steps()=="Start > Settings > Saved" && window.GuideNeeds.Text=="Connect a tenant to continue","Saving needs a tenant");
+        Pick("Export or back up");
+        Check(Steps()=="Start > Export" && window.GuideNeeds.Text=="Connect a tenant to continue","Saving needs a tenant: "+Steps());
         Pick("Compare");
-        Check(Steps()=="Start > Snapshot > Compare with > Settings > Result" && window.GuideNext.IsEnabled,"Files can be compared without a tenant");
+        Check(Steps()=="Start > Backup > Compare with > Contents > Result" && window.GuideNext.IsEnabled,"Files can be compared without a tenant");
         Click("GuideNext");
-        Check(!window.GuideNext.IsEnabled && Offered("Choose snapshot…"),"A snapshot has to be chosen");
+        Check(!window.GuideNext.IsEnabled && Offered("Choose file…"),"A backup has to be chosen");
         var detailed=ConfigChecks.WithApps(ConfigChecks.Destination,ConfigChecks.Apps);
         window.UseSnapshots(detailed);
         Check(window.GuideNext.IsEnabled && Inside<TextBlock>(window.GuideBody).Any(t=>t.Text.Contains("2 user flows") && t.Text.Contains("3 apps")),"The chosen snapshot says what is inside");
@@ -901,7 +1528,8 @@ static class Checks
         window.UseSnapshots(detailed,ConfigChecks.Pilot());
         if(drawing)Render("snapshots-3.png");
         Click("GuideNext");
-        Check(!Inside<CheckBox>(window.GuideBody).Single(b=>Named(b)=="Apps").IsEnabled && Inside<TextBlock>(window.GuideBody).Any(t=>t.Text=="Not in both snapshots"),"Settings missing from one file are greyed out");
+        Pick("Only some parts");
+        Check(!Inside<CheckBox>(window.GuideBody).Single(b=>Named(b)=="Apps").IsEnabled && Inside<TextBlock>(window.GuideBody).Any(t=>t.Text=="Not in both backups"),"Settings missing from one file are greyed out");
         window.UseSnapshots(detailed,ConfigChecks.WithApps(TenantConfig.Parse(detailed.Serialize().Replace("First name","Given name").Replace("Bienvenue","Bonjour")
             .Replace("#112233","#225544")),ConfigChecks.ChangedApps));
         if(drawing)Render("snapshots-4.png");
@@ -944,7 +1572,7 @@ static class Checks
         shellView.Measure(new Size(930,700));
         shellView.Arrange(new Rect(0,0,930,700));
         shellView.UpdateLayout();
-        Button[] userTasks=[window.CreateUsers,window.UpdateProfiles,window.OpenConversion,window.FindUsers,window.UsernameGuide,window.OpenSwitch,window.MailUsers];
+        Button[] userTasks=[window.CreateUsers,window.UpdateProfiles,window.OpenConversion,window.FindUsers,window.UsernameGuide,window.OpenSwitch,window.MailUsers,window.UndeleteUsers];
         Check(window.HomeScroll.ScrollableHeight==0 && userTasks.All(task=>Descendants<TextBlock>(task).Any(label=>
             label.Text==System.Windows.Automation.AutomationProperties.GetHelpText(task) &&
             label.TextWrapping==TextWrapping.Wrap && label.ActualHeight>10)),"All seven user tasks show their descriptions at minimum size");
@@ -952,7 +1580,7 @@ static class Checks
         Check(Shown("GuidePage") && window.SetupTitle.Text=="Create users","Create users opens its guided setup");
         Click("GuideExit");
         Click("UpdateProfiles");
-        Check(Shown("GuidePage") && window.SetupTitle.Text=="Update profiles","Update profiles opens its guided setup");
+        Check(Shown("GuidePage") && window.SetupTitle.Text=="Update users","Update users opens its guided setup");
         OnWindow(CheckUpdateGuide);
         Click("GuideExit");
         window.ReportKind.SelectedItem=ScriptExport.For(Goal.AppSignIns);
@@ -986,7 +1614,7 @@ static class Checks
         Check(Shown("GuidePage") && operations.Items.Count==4,"Four sign-in targets");
         OnWindow(CheckConvertGuide);
         operations.SelectedIndex=1;
-        Check(!Shown("Apply") && Shown("Migration") && !window.Migration.IsEnabled,"Conversion requires verified identities and flow");
+        Check(Shown("Apply") && !window.Apply.IsEnabled && !Shown("Migration"),"Conversion requires verified identities and flow");
         var flowPicker=window.FlowId;
         var flowA=new DirectoryChoice(Guid.NewGuid(),"Customer signup");
         var flowB=new DirectoryChoice(Guid.NewGuid(),flowA.Name);
@@ -1002,9 +1630,9 @@ static class Checks
                 [0,-1,-1,-1],Guid.Parse(flowPicker.Text));
             Check(export.Contains("$flowId = '"+flowB.Identifier+"'") && !export.Contains(flowB.Name),"Selected flow ID exported for "+goal);
         }
-        window.Migration.IsEnabled=true;
+        window.Apply.IsEnabled=true;
         flowPicker.SelectChoice(flowA);
-        Check(!window.Migration.IsEnabled && flowPicker.Text==flowA.Identifier,"Changing flow invalidates conversion review");
+        Check(!window.Apply.IsEnabled && flowPicker.Text==flowA.Identifier,"Changing flow invalidates conversion review");
         flowPicker.Configure(Guid.NewGuid(),LookupKind.UserFlows);
         Check(flowPicker.Text=="" && flowPicker.Matches.Items.Count==0,"Tenant switch clears flow picker");
         flowPicker.Configure(null,LookupKind.UserFlows);
@@ -1025,7 +1653,7 @@ static class Checks
         static Graph DirectoryFixture()
         {
             var handler=new Fake();
-            var directory=new Graph(new HttpClient(handler),_=>Task.FromResult("fake"),handler.Tenant);
+            var directory=new Graph(new HttpClient(new Graph.Watch(handler)),_=>Task.FromResult("fake"),handler.Tenant);
             Task.Run(()=>directory.VerifyTenant(default)).GetAwaiter().GetResult();
             return directory;
         }
@@ -1118,13 +1746,16 @@ static class Checks
             Click("UpdatesBack");
             Click("NavConfig");
             Click("OpenConfig");
-            Pick("Recover or copy settings");
+            Pick("Compare");
             window.UseSnapshots(ConfigChecks.Destination);
             Click("GuideNext");
             Click("GuideNext");
+            Pick(window.GuideBody.Children.OfType<Panel>().SelectMany(p=>p.Children.OfType<RadioButton>()).Select(Named).First(n=>n.EndsWith(" now")));
+            Click("GuideNext");
+            Pick("Only some parts");
             Pick("Company branding");
             Pick("Email codes");
-            Check(prompt.Missing.SequenceEqual(["EventListener.Read.All","EventListener.ReadWrite.All"]),"Configuration access follows the selected sections");
+            Check(prompt.Missing.Contains("EventListener.Read.All") && !prompt.Missing.Any(m=>m.Contains("ReadWrite") || m.Contains("Branding")),"Configuration access follows the selected sections");
             Click("GuideExit");
             Check(!Shown("TaskAccess"),"Configuration menu has no page prompt");
             Click("NavUsers");
@@ -1136,15 +1767,15 @@ static class Checks
         Check(Shown("UserCatalog"),"Connecting keeps the current task page");
         Click("NavGuides");
         Click("TenantWizard");
-        Check(window.GuideQuestion.Text=="Use your answers for "+firstDirectory.Tenant.Name+"?" && Main()=="Use my answers here" && Other()=="Keep them separate" && Rail()=="DDDD[O]LLLL",
+        Check(window.GuideQuestion.Text=="Use your answers for "+firstDirectory.Tenant.Name+"?" && Main()=="Use my answers here" && Other()=="Keep them separate" && Rail()=="DDDDD[O]LLLL",
             "Offline answers are offered to a connected tenant before anything else");
         if(drawing)Render("wizard-offer.png");
         Click("GuideOther");
-        Check(Rail()=="[O]LDLDLLLL" && session.For(Guid.Empty).Begun && !session.For(firstDirectory.Tenant.Id).Begun,"Keeping them separate starts this tenant’s own answers");
+        Check(Rail()=="[O]LLDLDLLLL" && session.For(Guid.Empty).Begun && !session.For(firstDirectory.Tenant.Id).Begun,"Keeping them separate starts this tenant’s own answers");
         Click("GuideExit");
         Click("NavGuides");
         Click("TenantWizard");
-        Check(Rail()=="[O]LDLDLLLL","The tenant is asked only once");
+        Check(Rail()=="[O]LLDLDLLLL","The tenant is asked only once");
         session.For(firstDirectory.Tenant.Id).Asked=false;
         Go(1);
         Click("GuideExit");
@@ -1152,120 +1783,121 @@ static class Checks
         Click("TenantWizard");
         Click("GuideNext");
         Check(!session.Plans.ContainsKey(Guid.Empty) && session.For(firstDirectory.Tenant.Id) is {Password:true,Real:false,Admins:true} && session.Last==firstDirectory.Tenant.Id &&
-            Rail()=="DDDDD[O]LLL","Using the answers moves them to the tenant and opens the sign-in flow");
+            Rail()=="DDDDDD[O]LLL","Using the answers moves them to the tenant and opens the sign-in flow");
         Check(Main()=="Check this tenant" && Other()=="","A tenant that wasn’t read yet is checked first");
         var labFlow=new InventoryItem(Graph.Flows,Guid.NewGuid().ToString(),"Synthetic sign-up","User flow",new(){
             ["Sign-up allowed"]="true",["Identity providers"]=FlowSpec.Password,["Attributes"]="Email address"}){ProviderKeys=[FlowSpec.Password]};
         var codeFlow=labFlow with{Id=Guid.NewGuid().ToString(),Name="Code sign-up",ProviderKeys=[FlowSpec.Otp]};
         window.PresentInventory(new Inventory(firstDirectory.Tenant,DateTimeOffset.UtcNow,[labFlow,codeFlow],[]));
-        Go(6);
+        Go(7);
         Check(Main()=="Create this flow" && Other()=="Check again" && Words().Contains("SignInSignUp-Password") && Words().Contains("Email only"),"The flow is planned from the answers");
-        if(drawing)Render("wizard-6.png");
+        if(drawing)Render("wizard-7.png");
         OnWindow(()=>Click("GuideNext"));
         Settle(()=>Shown("FlowReview"));
         Check(Shown("DesignPanel") && window.FlowCards.Items.Count==1 && Equals(window.FlowCards.Items[0],FlowTemplate.All[1]) && window.CollectNames.IsChecked==false &&
             window.NewFlowName.Text==FlowTemplate.All[1].Name,"Creating the flow starts from the planned template");
-        if(drawing)Render("wizard-6-review.png");
+        if(drawing)Render("wizard-7-review.png");
         Click("CloseDesign");
-        Check(Shown("GuidePage") && Rail()=="DDDDD[O]LLL" && window.FlowCards.Items.Count==4,"Leaving the template returns to the wizard and restores the gallery");
+        Check(Shown("GuidePage") && Rail()=="DDDDDD[O]LLL" && window.FlowCards.Items.Count==4,"Leaving the template returns to the wizard and restores the gallery");
         OnWindow(()=>Click("GuideNext"));
         Settle(()=>Shown("FlowReview"));
         window.createdFlow=Guid.Parse(labFlow.Id);
         Click("DesignGo");
-        Check(Shown("GuidePage") && !Shown("DesignPanel") && Rail()=="DDDDD[D]OLL" && session.For(firstDirectory.Tenant.Id).Flow==Guid.Parse(labFlow.Id),"A new flow is chosen when returning to the wizard");
+        Check(Shown("GuidePage") && !Shown("DesignPanel") && Rail()=="DDDDDD[D]OLL" && session.For(firstDirectory.Tenant.Id).Flow==Guid.Parse(labFlow.Id),"A new flow is chosen when returning to the wizard");
         var flowPick=Inside<ComboBox>(window.GuideBody).Single();
         flowPick.SelectedValue=Guid.Parse(codeFlow.Id);
-        Check(Rail()=="DDDDD[O]LLL" && Words().Contains("doesn’t offer email and password"),"A flow that doesn’t match stays open and says why");
+        Check(Rail()=="DDDDDD[O]LLL" && Words().Contains("doesn’t offer email and password"),"A flow that doesn’t match stays open and says why");
         Inside<ComboBox>(window.GuideBody).Single().SelectedValue=Guid.Parse(labFlow.Id);
-        Check(Rail()=="DDDDD[D]OLL" && Main()=="Continue" && session.For(firstDirectory.Tenant.Id).FlowChecked,"A matching flow opens the test app step");
-        if(drawing)Render("wizard-6-done.png");
+        Check(Rail()=="DDDDDD[D]OLL" && Main()=="Continue" && session.For(firstDirectory.Tenant.Id).FlowChecked,"A matching flow opens the test app step");
+        if(drawing)Render("wizard-7-done.png");
         Click("GuideNext");
         Check(Main()=="Create it with PowerShell" && Other()=="Check again" && Words().Contains("Assignment required"),"The test app can be made with a script or in Entra");
-        if(drawing)Render("wizard-7.png");
+        if(drawing)Render("wizard-8.png");
         File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"TestApp.ps1"),window.TestAppScript());
         var labClient=new InventoryItem(Graph.Apps,Guid.NewGuid().ToString(),"Customer sign-in lab","OIDC",new(){["Enabled"]="true",["Assignment required"]="false",["Audience"]="AzureADMyOrg"}){LabRedirect=true,LabScopes=true};
         labClient.Related.Add(labFlow);labFlow.Related.Add(labClient);
         window.PresentInventory(new Inventory(firstDirectory.Tenant,DateTimeOffset.UtcNow.AddSeconds(-1),[labFlow,codeFlow,labClient],[]));
-        Go(6);Go(7);
-        Check(Rail()=="DDDDDD[D]OL" && session.For(firstDirectory.Tenant.Id).App==Guid.Parse(labClient.Id),"The only matching app is chosen and verified");
-        if(drawing)Render("wizard-7-done.png");
+        Go(7);Go(8);
+        Check(Rail()=="DDDDDDD[D]OL" && session.For(firstDirectory.Tenant.Id).App==Guid.Parse(labClient.Id),"The only matching app is chosen and verified");
+        if(drawing)Render("wizard-8-done.png");
         Click("GuideNext");
         Check(Main() is "Sign in as a customer" or "Check again" && Words().Contains("inbox you control") || Words().Contains("onmicrosoft.com"),"Trying it explains the test sign-in");
-        if(drawing)Render("wizard-8.png");
-        if(drawing)foreach(int step in new[]{1,2,4,6,7,8}){Go(step);Render($"wizard-small-{step}.png",width:930,height:700);Render($"wizard-laptop-{step}.png",width:1366,height:728);}
+        if(drawing)Render("wizard-9.png");
+        if(drawing)foreach(int step in new[]{1,2,3,5,7,8,9}){Go(step);Render($"wizard-small-{step}.png",width:930,height:700);Render($"wizard-laptop-{step}.png",width:1366,height:728);}
         window.RecordTest(new(firstDirectory.Tenant.Id,Guid.Parse(labFlow.Id),Guid.Parse(labClient.Id),Guid.NewGuid(),DateTimeOffset.UtcNow,true,true,false,false));
-        Go(8);
-        Check(Rail()=="DDDDDDD[D]O" && Words().Contains("A customer signed in"),"A successful sign-in opens the results");
-        Pick("I registered a new customer");
-        if(drawing)Render("wizard-8-done.png");
         Go(9);
+        Check(Rail()=="DDDDDDDD[D]O" && Words().Contains("A customer signed in"),"A successful sign-in opens the results");
+        Pick("I registered a new customer");
+        if(drawing)Render("wizard-9-done.png");
+        Go(10);
         Check(Words().Contains("Still open") && Words().Contains("Verified by the app") && Words().Contains("Confirmed by you") && Words().Contains("You put this off for the lab") &&
             Words().Contains("Turn on text messages") && Words().Contains("Turn on authenticator apps") && !Words().Contains("Turn on email codes") && Inside<System.Windows.Documents.Hyperlink>(window.GuideBody).Any(l=>Equals(l.Tag,"setup")) && Main()=="Finish" && Other()=="Save summary","Results separate verified, confirmed and open items");
-        if(drawing)Render("wizard-9.png");
-        for(int step=5;step<=9;step++){Go(step);Check(!Inside<Button>(window.GuideBody).Any(),"No extra buttons on step "+step);}
+        if(drawing)Render("wizard-10.png");
+        for(int step=6;step<=10;step++){Go(step);Check(!Inside<Button>(window.GuideBody).Any(),"No extra buttons on step "+step);}
         Go(1);
         Check(Words().Contains("Changing this reopens Sign-in flow, Test app and Try it."),"The first answers say which steps they reopen");
         Pick("Email code");
-        Check(Rail()=="[D]DDDDOLLL","Another way to sign in reopens the flow, the app and the test");
+        Check(Rail()=="[D]DDDDDOLLL","Another way to sign in reopens the flow, the app and the test");
         Pick("Email and password");
-        Check(Rail()=="[D]DDDDDDOL","Changing back checks the flow and app again, but the test has to be repeated");
+        Check(Rail()=="[D]DDDDDDDOL","Changing back checks the flow and app again, but the test has to be repeated");
         window.RecordTest(new(firstDirectory.Tenant.Id,Guid.Parse(labFlow.Id),Guid.Parse(labClient.Id),Guid.NewGuid(),DateTimeOffset.UtcNow,true,true,false,false));
-        Go(6);
+        Go(7);
         Click("Connection");
-        Check(Rail()=="DDDDD[D]DDO" && Main()=="Continue" && Other()=="Reconnect" && Shown("GuidePage"),"Disconnecting keeps finished steps and offers to reconnect");
+        Check(Rail()=="DDDDDD[D]DDO" && Main()=="Continue" && Other()=="Reconnect" && Shown("GuidePage"),"Disconnecting keeps finished steps and offers to reconnect");
         if(drawing)Render("wizard-offline.png");
-        Go(9);
+        Go(10);
         Check(Words().Contains("The sign-in flow matches your answers"),"Results stay readable without a connection");
         var visitor=DirectoryFixture();
         window.UseDirectory(visitor);
-        Check(Rail()=="[O]LDLDLLLL" && session.For(firstDirectory.Tenant.Id).TestedAt!=null,"Another tenant shows its own progress");
+        Check(Rail()=="[O]LLDLDLLLL" && session.For(firstDirectory.Tenant.Id).TestedAt!=null,"Another tenant shows its own progress");
         // A connection that was set up without the permission to create flows.
         visitor.Learn(["Organization.Read.All","Application.Read.All","EventListener.Read.All","User.ReadBasic.All"]);
         var guestPlan=session.For(visitor.Tenant.Id);
+        guestPlan.Key=PersonKey.Unsure;
         (guestPlan.Managed,guestPlan.Password,guestPlan.Names,guestPlan.Real,guestPlan.Factor,guestPlan.TwoHolders)=(false,false,true,false,SecondFactor.None,true);
         guestPlan.Admins=guestPlan.Emergency=guestPlan.Recovery=true;
         var usedName=codeFlow with{Name="SignInSignUp-EmailOTP",ProviderKeys=[FlowSpec.Password]};
         window.PresentInventory(new Inventory(visitor.Tenant,DateTimeOffset.UtcNow.AddSeconds(-1),[usedName],[]));
-        Go(6);
+        Go(7);
         Check(Main()=="Create it with PowerShell" && Other()=="Check again" && Words().Contains("SignInSignUp-EmailOTP-2") && Words().Contains("can’t create flows, so a PowerShell script"),
             "Without permission to create flows, step 6 leads with PowerShell and a free name");
         var byHand=Inside<Expander>(window.GuideBody).Single();
         byHand.IsExpanded=true;
-        if(drawing)Render("wizard-6-script.png");
+        if(drawing)Render("wizard-7-script.png");
         string steps=string.Join("\n",Inside<TextBlock>(((StackPanel)byHand.Content)).Select(t=>new System.Windows.Documents.TextRange(t.ContentStart,t.ContentEnd).Text));
         Check(steps.Contains("New user flow") && steps.Contains("Email one-time passcode") && steps.Contains("Given Name and Surname") && steps.Contains("pick the flow from the list"),"Step 6 has the admin center steps for these answers");
         File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"WizardFlow.ps1"),window.FlowScript());
         window.flowSaved="SignInSignUp-EmailOTP-2";
-        Go(6);
+        Go(7);
         Check(Main()=="Check again" && Other()=="Run the script again" && Words().Contains("Finish the steps in PowerShell"),"After saving the script, checking comes first");
         window.PresentInventory(new Inventory(visitor.Tenant,DateTimeOffset.UtcNow.AddSeconds(-1),[usedName,codeFlow with{Id=Guid.NewGuid().ToString(),Name="SignInSignUp-EmailOTP-2"}],[]));
-        Go(6);
-        Check(Rail()=="DDDDD[D]OLL" && Main()=="Continue" && window.flowSaved==null,"The flow made by the script is chosen by itself");
+        Go(7);
+        Check(Rail()=="DDDDDD[D]OLL" && Main()=="Continue" && window.flowSaved==null,"The flow made by the script is chosen by itself");
         guestPlan.Managed=true;
         guestPlan.Select(Guid.Empty);
-        Go(6);
+        Go(7);
         byHand=Inside<Expander>(window.GuideBody).Single();
         byHand.IsExpanded=true;
         steps=string.Join("\n",Inside<TextBlock>(((StackPanel)byHand.Content)).Select(t=>new System.Windows.Documents.TextRange(t.ContentStart,t.ContentEnd).Text));
         Check(steps.Contains("The admin center can’t do this") && !steps.Contains("Given Name") && Inside<System.Windows.Documents.Hyperlink>((StackPanel)byHand.Content).Any(l=>l.Tag is string to && to.EndsWith("how-to-disable-sign-up-user-flow")),"The admin center steps say how sign-up is turned off");
         window.UseDirectory(firstDirectory);
-        Check(Rail().Replace("[","").Replace("]","")=="DDDDDDDDO","Returning to the tenant restores its progress");
+        Check(Rail().Replace("[","").Replace("]","")=="DDDDDDDDDO","Returning to the tenant restores its progress");
         Go(1);
         Pick("An administrator");
         var closedFlow=labFlow with{Fields=new(labFlow.Fields){["Sign-up allowed"]="false"}};
         window.PresentInventory(new Inventory(firstDirectory.Tenant,DateTimeOffset.UtcNow.AddSeconds(-1),[closedFlow,labClient],[]));
-        Go(8);
-        Check(Rail()=="DDDDDDD[O]L" && Words().Contains("Create a test customer who signs in with an email and password"),"Without sign-up, the test needs an account made beforehand");
-        if(drawing)Render("wizard-8-managed.png");
+        Go(9);
+        Check(Rail()=="DDDDDDDD[O]L" && Words().Contains("Create a test customer who signs in with an email and password"),"Without sign-up, the test needs an account made beforehand");
+        if(drawing)Render("wizard-9-managed.png");
         Follow("users");
         Check(Shown("GuidePage") && !Shown("GuideRail") && !Shown("GuideCount") && !Shown("GuideOther") && Shown("GuideSteps") && Equals(window.GuideExit.Content,"Exit setup") && window.SetupTitle.Text!="New tenant wizard",
             "Creating the test customer opens the usual setup");
-        if(drawing)Render("wizard-8-create.png");
+        if(drawing)Render("wizard-9-create.png");
         Click("GuideExit");
         Check(Shown("ResumeLearning") && !Shown("NavGuides") && !Shown("GuidePage"),"Leaving that setup offers a way back to the wizard");
         if(drawing)Render("wizard-away.png");
         Click("ResumeLearning");
-        Check(Rail()=="DDDDDDD[O]L" && Shown("GuidePage"),"The way back opens the same step");
+        Check(Rail()=="DDDDDDDD[O]L" && Shown("GuidePage"),"The way back opens the same step");
         Click("GuideExit");
         Check(Shown("NavGuides") && !Shown("ResumeLearning") && !Shown("GuidePage"),"Leaving the wizard returns to the menu while connected");
         Click("NavUsers");
@@ -1293,13 +1925,24 @@ static class Checks
         window.UseDirectory(secondDirectory);
         var folder=window.Scripts.Folder(secondDirectory.Tenant);
         var reassigned=secondDirectory.Tenant with{Id=Guid.NewGuid()};
-        Check(Directory.Exists(folder) && window.ScriptFolder.ToolTip?.ToString()==folder &&
+        Check(Directory.Exists(folder) && window.FilesScripts.ToolTip?.ToString()==folder &&
             folder.Contains(secondDirectory.Tenant.Issuer,StringComparison.OrdinalIgnoreCase) &&
             window.Scripts.CanSave(Path.Combine(folder,"tool.ps1"),secondDirectory.Tenant) &&
             !window.Scripts.CanSave(Path.Combine(folder,"tool.ps1"),reassigned) &&
             !window.Scripts.CanSave(Path.Combine(folder,"tool.ps1"),null) &&
             !window.Scripts.Folder(reassigned with{Issuer=@"..\escape"}).Contains("escape"),
             "Tenant script folder isolates domains, tenant IDs and offline scripts");
+        List<string> openedFiles=[];
+        Files.Opening=path=>{openedFiles.Add(path);return true;};
+        Click("FilesButton");
+        Check(window.FilesButton.ContextMenu.IsOpen && window.FilesLog.IsEnabled && Equals(window.FilesScripts.Header,"Open this tenant’s scripts folder"),"Files opens a menu");
+        window.FilesButton.ContextMenu.IsOpen=false;
+        Click("FilesLog");Click("FilesScripts");Click("FilesFolder");
+        Check(openedFiles.SequenceEqual([Log.Current,folder,window.Scripts.Root]) && File.Exists(openedFiles[0]),"The menu opens the log, the scripts and the app folder");
+        Files.Opening=_=>false;
+        Click("FilesLog");
+        Check(window.Status.Text.StartsWith("The log couldn’t be opened"),"A log that can’t be opened says where to look");
+        Files.Opening=null;
         Check(window.TenantId.Text==secondDirectory.Tenant.Id.ToString() && window.GroupId.Text=="" && !window.GroupApply.IsEnabled,
             "Successful switch clears old directory targets and approvals");
         if (drawing) Render("tenant-session.png");
@@ -1486,9 +2129,6 @@ static class Checks
         Click("GuideBack");
         Check(Inside<Button>(window.GuideBody).Any(b=>Named(b).StartsWith("Take off the list ")) && Inside<TextBlock>(window.GuideBody).Any(t=>t.Text.StartsWith("Opened from Customer portal")),"The group from the app is already chosen");
         Click("GuideExit");
-        Click("NavAuthentication");
-        Check(!Shown("FlowGallery") && !Shown("AuthChips") && !Shown("OpenSnapshots") && !Shown("ValidateFlow") &&
-            Shown("TestUserFlow") && window.InventoryList.Items.Count==1,"Account users can test existing flows without configuration controls");
         Click("NavUsers");
         Click("UpdateProfiles");
         window.LoadUpdates(new Import(["Email","Tier"],[["alex@example.org","2"]],new string('A',64)),"loyalty.csv");
@@ -1504,7 +2144,7 @@ static class Checks
         window.UseDirectory(directoryGraph);
         window.PresentInventory(inventory);
         Click("NavOverview");
-        if(drawing){Render("overview.png");Render("overview-small.png",null,930,700);}
+        if(drawing){Render("overview.png",null,1100,880);Render("overview-small.png",null,930,700);}
         Click("NavApplications");
         Check(window.InventoryList.Items.Count==3 && Filter("Owner","Microsoft").IsEnabled && FilterCount("Owner","Microsoft")==2,"Microsoft applications hidden and counted");
         window.InventorySearch.Text="Customer portal";
@@ -1579,7 +2219,7 @@ static class Checks
         window.InventorySearch.Text="Customer portal";
         Check(window.InventoryList.Items.Count==1 && Shown("AppReport") && Shown("AppCard") && !Shown("RecordPanel"),"Inventory search opens application details");
         OnWindow(CheckAppCard);
-        if(drawing)Render("applications.png");
+        if(drawing)Render("applications.png",null,1100,960);
         Click("TestSignIn");
         Check(Shown("SignInDialog") && window.SignInFlow.Text.Contains("Customer sign-up") && window.SignInReturn.Text.Contains("https://portal.example.org/signin") &&
             window.SignInTenant.Text.Contains(directoryGraph.Tenant.Id.ToString()) && window.SignInClient.Text.StartsWith("OIDC app"),"OIDC sign-in dialog shows flow and token destination");
@@ -1610,7 +2250,7 @@ static class Checks
         Click("SignInNext");
         Check(Shown("SetUpSignIn") && !Shown("SignInEnds") && window.SignInNote.Text.Contains("SSO Test App"),"The full test explains that it uses another app");
         Click("SetUpSignIn");
-        Check(TestPage()=="Address" && window.TestFull.IsChecked==true && window.TestFlow.SelectedItem!=null,"The full test opens its setup with the same user flow");
+        Check(TestPage()=="Where it runs" && window.TestFull.IsChecked==true && window.TestFlow.SelectedItem!=null,"The full test opens its setup with the same user flow");
         Click("CloseDesign");
         Click("TestSignIn");
         Click("CloseSignIn");
@@ -1693,48 +2333,69 @@ static class Checks
             Click("CloseDesign");
             Click("TestApps");
         }
-        window.TestSaml.IsChecked=true;
-        Check(TestPage()=="What to see" && window.testSteps.Names.SequenceEqual(["What to see","User flow","SAML app"]),"The list of pages follows the first answer");
-        Click("DesignGo");
-        Check(TestPage()=="SAML app" && Shown("SamlOwn") && window.SamlApps.Text=="Legacy SSO","SAML offers an app that already exists before anything new");
-        Check(window.DesignGo.IsEnabled && Equals(window.DesignGo.Content,"Copy commands") && !Shown("DesignSave") && window.SamlCode.Text.Contains("-UserFlowName 'Customer sign-up'") && window.SamlCode.Text.Contains(directoryGraph.Tenant.Id.ToString()) &&
-            MainWindow.SamlCommands(Guid.Empty,"It's \u2019x")[1].Contains("'It''s \u2019\u2019x'"),"The SAML commands are filled in for this tenant and flow, with quotes kept safe");
-        if(drawing)Render("test-saml.png",null,1100,860);
-        Click("OpenSamlApp");
-        Check(Shown("SignInDialog") && !Shown("DesignPanel") && window.SignInApp.Text=="Legacy SSO","An existing SAML app opens its own test");
-        Click("CloseSignIn");
-        window.InventorySearch.Clear();
-        Click("TestApps");
         window.TestFull.IsChecked=true;
+        Check(TestPage()=="What to see" && window.testSteps.Names.SequenceEqual(["What to see","User flow","Where it runs","Set it up","Sign in"]),"The list of pages follows the first answer");
         Click("DesignGo");
-        Check(Shown("TestOptions") && TestPage()=="Address" && window.testSteps.Names.SequenceEqual(["What to see","User flow","Address","Testers","Create","Sign in"]) && window.TestFlow.Items.Count==1 &&
-            window.TestAddress.Text=="http://localhost:3000/","A test app runs on this computer by default");
-        if(drawing)Render("test-address.png",null,1100,760);
-        Check(window.DesignGo.IsEnabled && window.ValidationScript().Contains("$redirect='http://localhost:3000/'"),"Application menu exports OIDC for picked flow");
-        foreach(var bad in new[]{"","http://test.contoso.com","https://test.contoso.com/app","https://a'b.com","https://x@example.org","https://test.contoso.com/?a=1","ftp://localhost"})
+        Check(TestPage()=="Where it runs" && window.TestPlace.SelectedIndex==0 && window.DesignGo.IsEnabled && !Shown("DesignSave"),"SSO Test App runs on this PC unless you choose the web");
+        if(drawing)Render("test-place.png",null,1100,760);
+        Click("DesignGo");
+        string[] Commands(string page)=>Inside<TextBox>((StackPanel)window.FindName(page)).Select(t=>t.Text).ToArray();
+        string Told(string page)=>string.Join("\n",Inside<TextBlock>((StackPanel)window.FindName(page)).Select(t=>new System.Windows.Documents.TextRange(t.ContentStart,t.ContentEnd).Text));
+        Check(TestPage()=="Set it up" && Commands("TestSetupPage") is [var download,var setup] && download=="git clone https://github.com/patience0io/eeid-tools-sso-test-app.git\ncd eeid-tools-sso-test-app" &&
+            setup==$@".\scripts\Start-TestAppLocally.ps1 -TenantId {directoryGraph.Tenant.Id} -UserFlowName 'Customer sign-up' -Apply" && Inside<Button>(window.TestSetupPage).Select(Named).SequenceEqual(["Choose folder: Download","Copy command: Download","Run: Setup","Copy command: Setup"]) &&
+            Inside<Button>(window.TestSetupPage).Select(b=>b.IsEnabled).SequenceEqual([true,true,false,true]),
+            "One command sets it up, with this tenant and user flow filled in");
+        Check(Told("TestSetupPage").Contains("certificate") && !Told("TestSetupPage").Contains("Azure") && MainWindow.TesterCommands(Guid.Empty,"It's \u2019x",false)[1].Contains("'It''s \u2019\u2019x'"),"Quotes in the name of a user flow are kept safe");
+        if(drawing)Render("test-setup.png",null,1100,860);
+        OnWindow(CheckTester);
+        Click("DesignGo");
+        Check(TestPage()=="Sign in" && Equals(window.DesignGo.Content,"Done") && Told("TestUsePage").Contains("https://localhost:3000") &&
+            Commands("TestUsePage").SequenceEqual([@".\scripts\Start-TestAppLocally.ps1 -Apply",@".\scripts\Start-TestAppLocally.ps1 -TestUser ""name@example.com"" -Apply",@".\scripts\Remove-TestApp.ps1 -SkipAzure -Apply"]),
+            "The last page says how to start it again, let someone in and remove it");
+        if(drawing)Render("test-use.png",null,1100,760);
+        Click("DesignBack");
+        Click("DesignBack");
+        window.TestPlace.SelectedIndex=1;
+        Click("DesignGo");
+        Check(Commands("TestSetupPage")[1]==$@".\scripts\Deploy-TestAppToAzure.ps1 -TenantId {directoryGraph.Tenant.Id} -UserFlowName 'Customer sign-up' -Apply" && Told("TestSetupPage").Contains("Azure CLI") && !Told("TestSetupPage").Contains("certificate"),"The web has its own command");
+        if(drawing)Render("test-setup-web.png",null,1100,860);
+        Click("DesignGo");
+        Check(Commands("TestUsePage").SequenceEqual([@".\scripts\Deploy-TestAppToAzure.ps1 -TestUser ""name@example.com"" -Apply",@".\scripts\Remove-TestApp.ps1 -Apply"]),"On the web there is nothing to start, and removing it includes Azure");
+        if(drawing)Render("test-use-web.png",null,1100,760);
+        Click("CloseDesign");
         {
-            window.TestAddress.Text=bad;
-            Check(!window.DesignGo.IsEnabled && window.AddressNote.Text.StartsWith("Use https"),"An address that Entra or the test app can’t use is refused: "+bad);
+            // It is set up once per tenant. An app can have only one user flow, so another flow needs a change, not a second setup.
+            var elsewhere=new InventoryItem(Graph.Flows,Guid.NewGuid().ToString(),"Partner sign-up","User flow",new());
+            InventoryItem Its(string name,InventoryItem flow)=>new(Graph.Apps,Guid.NewGuid().ToString(),name,"OIDC",new()){Related={flow}};
+            var mine=inventory.In(Graph.Flows).Single();
+            InventoryItem oidc=Its("EEID Tools - SSO Test App (OIDC Spa)",elsewhere),saml=Its("EEID Tools - SSO Test App (SAML 2.0)",mine);
+            void Open()
+            {
+                window.PresentInventory(inventory with{Items=[..inventory.Items,oidc,saml]});
+                Click("NavAuthentication");
+                window.InventoryList.SelectedItem=window.InventoryList.Items.Cast<InventoryItem>().Single(i=>i.Id==mine.Id);
+                Click("ValidateFlow");
+                window.TestFull.IsChecked=true;
+                window.testSteps.Start(window.TestSetupPage);
+            }
+            Open();
+            Check(window.TestQuestion.Text=="Move SSO Test App to this user flow" && Commands("TestSetupPage").Length==0 && Told("TestSetupPage") is var moving && moving.Contains("Partner sign-up") && moving.Contains("Change flow") && moving.Contains("(OIDC Spa)") && !moving.Contains("(SAML 2.0)"),
+                "When it uses another user flow, only the app that has to move is named");
+            if(drawing)Render("test-move.png",null,1100,760);
+            Click("CloseDesign");
+            oidc=Its(oidc.Name,mine);
+            Open();
+            Check(Commands("TestSetupPage").Length==2,"When it already uses this user flow, the setup can be run again on another computer");
+            Click("CloseDesign");
+            window.PresentInventory(inventory);
+            Click("NavApplications");
+            Click("TestApps");
         }
-        window.TestAddress.Text=" https://Test.contoso.com ";
-        Check(window.DesignGo.IsEnabled && window.ValidationScript().Contains("$redirect='https://test.contoso.com/'") && window.AddressNote.Text.EndsWith("https://test.contoso.com/"),"A hosted copy is registered with its exact address");
         var testerGroup=TestTeams.For("EEID Tools - User Sign-In (OIDC) - Customer sign-up");
-        Check(TestTeams.For("EEID Tools - User Flow Validation - Demo")=="EEID Testers - OIDC - Demo" && testerGroup=="EEID Testers - User Sign-In - Customer sign-up","A test app from 1.0.0 keeps its own tester group");
-        Check(window.TestAccess.SelectedIndex==0 && testerGroup==window.NewTesterGroup && window.ValidationScript().Contains("$dedicated=$true"),
-            "OIDC defaults to a dedicated group");
+        Check(TestTeams.For("EEID Tools - User Flow Validation - Demo")=="EEID Testers - OIDC - Demo" && testerGroup=="EEID Testers - User Sign-In - Customer sign-up","Test apps from earlier versions keep their own tester groups");
         Check(TestTeams.Allow(testerGroup,testerGroup!,resource,[]) && !TestTeams.Allow(testerGroup,testerGroup!,resource,[resource]) &&
             !TestTeams.Allow(testerGroup,testerGroup!,resource,null) && !TestTeams.Allow(testerGroup,"Operators",resource,[]),
             "Validation membership shortcuts reject shared, unknown and unrelated groups");
-        File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"TestDedicatedHosted.ps1"),window.ValidationScript());
-        Click("DesignGo");
-        Check(TestPage()=="Testers" && window.TesterGroup.Text==testerGroup && Shown("TesterBox"),"The next page asks who can sign in");
-        if(drawing)Render("test-people.png",null,1100,760);
-        Click("DesignGo");
-        Check(TestPage()=="Create" && Inside<TextBlock>(window.CreateFacts).Any(t=>t.Text=="https://test.contoso.com/") && Equals(window.DesignSave.Content,"Save PowerShell…"),"Everything is summed up before the setup runs");
-        if(drawing)Render("test-oidc.png");
-        window.testSteps.Next();
-        Check(TestPage()=="Sign in" && window.AfterSteps.Children.Count==4 && Equals(window.DesignGo.Content,"Done"),"The last page lists what to do after the setup");
-        if(drawing)Render("test-after.png",null,1100,760);
         Click("CloseDesign");
         Click("NavAuthentication");
         var chips=window.AuthChips.Children.OfType<CheckBox>().ToDictionary(c=>(string)c.Tag);
@@ -1823,11 +2484,6 @@ static class Checks
         Click("ValidateFlow");
         Click("DesignGo");
         Check(Shown("PagesSetup") && !window.Shell.IsEnabled && window.ValidationName.Text.EndsWith("Customer sign-up"),"Test app bound to selected user flow");
-        window.TestFull.IsChecked=true;
-        File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"TestFlow.ps1"),window.ValidationScript());
-        window.TestAccess.SelectedIndex=1;
-        window.TestAddress.Text="https://test.contoso.com";
-        File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"TestHosted.ps1"),window.ValidationScript());
         if(drawing)Render("validate-flow.png");
         Click("CloseDesign");
         Click("NavBranding");
@@ -1944,7 +2600,8 @@ static class Checks
         if(drawing)Render("branding-off.png",null,930,700);
         off.Items.First(i=>i.Area=="Directory").Fields.Remove(SignInDesign.Preview);
         Click("OpenModern");
-        Check(!Shown("ModernSwitch") && window.ModernStatus.Text.Contains("Entra"),"Unknown preview state hides the switch");
+        Check(Equals(window.ModernSwitch.Content,"Allow and check…") && Shown("ModernSwitch") && Shown("ModernWhy") && window.ModernWhy.Text.Contains(Graph.AsUser),"An unknown preview state offers the permission and says what it allows");
+        if(drawing)Render("modern-ask.png",null,930,900);
         Click("CloseModern");
         window.PresentInventory(inventory);
         Click("NavApplications");
@@ -2025,15 +2682,18 @@ static class Checks
         window.PresentInventory(inventory);
         Click("NavBranding");
         Click("OpenSnapshots");
-        Pick("Save a snapshot");
+        Pick("Export or back up");
         Click("GuideNext");
-        Check(Inside<CheckBox>(window.GuideBody).Where(b=>b.IsChecked==true).Select(Named).SequenceEqual(["Company branding"]),"Branding preselects only branding");
+        Pick("The setup");
+        Click("GuideNext");
+        Check(Inside<CheckBox>(window.GuideBody).Where(b=>b.IsChecked==true).Select(Named).SequenceEqual(["Themes","Company branding"]),"Branding preselects only branding");
         Click("GuideExit");
         window.UseDirectory(firstDirectory);
         window.PresentInventory(inventory);
         Check(window.Metrics.Items.Count==0 && window.InventoryList.Items.Count==0,"Inventory rejects results from another tenant");
         Click("Connection");
         Check(window.InventoryList.Items.Count==0,"Disconnect clears inventory");
+        LogChecks.End(Check);
         window.Close();
         Run().GetAwaiter().GetResult();
 
@@ -2048,7 +2708,7 @@ static class Checks
             Click("GuideNext");
             Check(!window.GuideNext.IsEnabled && !Offered("Check what this tenant offers"),"Sign-in needs a choice and offline offers no tenant check");
             Pick("Email code");
-            Check(window.GuideNext.IsEnabled && !Inside<TextBlock>(window.GuideBody).Any(t=>t.Text.Contains("experimental")) && Says(FlowTemplate.CodeRisk),"Creating email code customers explains what they can’t do");
+            Check(window.GuideNext.IsEnabled && !Inside<TextBlock>(window.GuideBody).Any(t=>t.Text.Contains("experimental")) && Says("Customers who sign in with an email code can’t use passkeys yet. If you may want passkeys, choose Email and password."),"Creating email code customers explains what they can’t do");
             if(render)Render("create-2-code.png");
             Click("GuideNext");
             CheckBox Detail(string title)=>Inside<CheckBox>(window.GuideBody).Single(b=>Named(b)==title);
@@ -2072,11 +2732,14 @@ static class Checks
             if(render)Render("create-4-details.png");
             window.LoadUsers(Csv("details-guide.csv","AccountType,Email,DisplayName,Department,Level,"+ProfileFake.Prefix+"Title","EmailOTP,ana@example.org,Ana,Sales,4,Buyer"));
             Settle(()=>window.GuideNext.IsEnabled);
-            Check(Steps()=="Start > Sign-in > Details > Template > Check and create","A filled-in template needs no matching");
+            Check(Steps()=="Start > Sign-in > Details > Template > Later > Check and create","A filled-in template needs no matching");
+            Click("GuideNext");
+            Check(Offered("Keep that possible") && window.GuideNext.IsEnabled,"Email code customers can stay able to switch");
             Click("GuideNext");
             Check(Shown("Workflow") && window.GuideHosted.Text.Contains("Also stored: Department, Level, Title.") && window.Table.Items[0] is Result {Status:"Unchecked",Person.More.Count:3},"The last step says what else is stored");
             if(render)Render("create-5-details.png");
             Click("WorkflowPrevious");
+            Click("GuideBack");
             using(new FileStream(Path.Combine(AppContext.BaseDirectory,"details-guide.csv"),FileMode.Open,FileAccess.ReadWrite,FileShare.Read))
             {
                 window.LoadUsers(Path.Combine(AppContext.BaseDirectory,"details-guide.csv"));
@@ -2113,7 +2776,8 @@ static class Checks
             File.WriteAllText(filled,made);
             window.LoadUsers(filled);
             Settle(()=>window.GuideNext.IsEnabled);
-            Check(Steps()=="Start > Sign-in > Details > Template > Passwords > Check and create","A recognized template skips column questions and asks about passwords");
+            Check(Steps()=="Start > Sign-in > Details > Template > Later > Passwords > Check and create","A recognized template skips column questions and asks about passwords");
+            Click("GuideNext");
             Click("GuideNext");
             Check(window.GuideNext.IsEnabled && Inside<TextBlock>(window.GuideBody).Any(t=>new System.Windows.Documents.TextRange(t.ContentStart,t.ContentEnd).Text.Contains("Forgot password")),"The password step explains how customers set their own");
             if(render)Render("passwords.png");
@@ -2540,10 +3204,10 @@ static class Checks
             string Line(TextBlock line)=>string.Concat(line.Inlines.Select(i=>i is System.Windows.Documents.Hyperlink link?((System.Windows.Documents.Run)link.Inlines.FirstInline).Text:((System.Windows.Documents.Run)i).Text));
             window.HideUnusable.IsChecked=true;
             window.HideUnusable.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-            Check(!Shown("FindUsers") && !Shown("CreateUsers") && Shown("UsernameGuide") && Shown("HiddenTools") && Line(window.HiddenTools).StartsWith("5 tools are hidden because this app registration can’t use them fully."),"Hiding leaves the tools that work, and says how many are gone");
+            Check(!Shown("FindUsers") && !Shown("CreateUsers") && Shown("UsernameGuide") && Shown("HiddenTools") && Line(window.HiddenTools).StartsWith("6 tools are hidden because this app registration can’t use them fully."),"Hiding leaves the tools that work, and says how many are gone");
             if(drawing)Render("access-hidden.png",null,930,700);
             Click("NavGroups");
-            Check(!Shown("HandGroups") && !Shown("SmartGroups") && Line(window.HiddenTools).StartsWith("5 tools"),"A page without usable tools says so");
+            Check(!Shown("HandGroups") && !Shown("SmartGroups") && Line(window.HiddenTools).StartsWith("6 tools"),"A page without usable tools says so");
             if(drawing)Render("access-hidden-groups.png");
             var link=window.HiddenTools.Inlines.OfType<System.Windows.Documents.Hyperlink>().Single();
             link.RaiseEvent(new RoutedEventArgs(System.Windows.Documents.Hyperlink.ClickEvent));
@@ -2774,7 +3438,7 @@ static class Checks
             Click("GuideNext");
             Settle(()=>window.GuideQuestion.Text=="Dana R. was created");
             var sent=live.LastBody;
-            Check(live.Writes.SequenceEqual(["POST users"]) && sent.GetProperty("displayName").GetString()=="Dana R." && sent.GetProperty("city").GetString()=="Oslo" && sent.GetProperty(PeopleChecks.Level).GetInt32()==3 &&
+            Check(live.Writes.SequenceEqual(["POST users"]) && sent.GetProperty("displayName").GetString()=="Dana R." && sent.GetProperty("mail").GetString()=="dana@example.org" && sent.GetProperty("city").GetString()=="Oslo" && sent.GetProperty(PeopleChecks.Level).GetInt32()==3 &&
                 sent.GetProperty("identities").GetArrayLength()==2 && sent.GetProperty("passwordProfile").GetProperty("password").GetString()!.Length==24,"Exactly one account is sent, with every detail and a random password");
             Check(Offered("Write the email   →") && Says("Send a welcome email") && !Inside<TextBox>(window.GuideBody).Any(),"A new customer comes with an email to send, without gaps to fill in by hand");
             Press("Write the email   →");
@@ -2791,12 +3455,14 @@ static class Checks
             Click("GuideNext");
             Pick("Email code");
             Click("GuideNext");
+            Check(Offered("Keep that possible"),"One email code customer can stay able to switch too");
+            Click("GuideNext");
             Check(!Inside<TextBox>(window.GuideBody).Any(b=>Named(b)=="Username"),"Email code customers have no username");
             Box("Email").Text="eli@example.org";
             Box("Display name").Text="Eli";
             Click("GuideNext");
             Settle(()=>window.GuideQuestion.Text=="Create Eli?");
-            Check(Says(FlowTemplate.CodeShort),"The last check repeats the email code limit");
+            Check(Says("Can switch to a password later"),"The last check says that switching stays possible");
             live.LoseAnswers=true;
             Click("GuideNext");
             Settle(()=>window.GuideQuestion.Text=="Eli may not have been created");
@@ -3038,7 +3704,7 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
             // Update
             Click("UpdateProfiles");
             Pick("One person");
-            Check(Steps()=="Start > Find > Details > Review" && window.SetupTitle.Text=="Update profiles","One person uses the page from Find users");
+            Check(Steps()=="Start > Find > Details > Review" && window.SetupTitle.Text=="Update users","One person uses the page from Find users");
             if(render)Render("update-one-1.png");
             Click("GuideNext");
             Find("ana@example.org");
@@ -3089,7 +3755,6 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
             Click("GuideBack");Click("GuideBack");
             Pick("From password to email code");
             Click("GuideNext");
-            Pick("This isn’t easy to reverse");
             Click("GuideNext");
             window.FlowId.Text=Guid.NewGuid().ToString();
             window.CheckScreen();
@@ -3097,14 +3762,13 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
             Check(!Inside<TextBox>(window.GuideBody).Any(b=>Named(b)=="Object ID in the other tenant") && window.GuideNext.IsEnabled,"An email code needs nothing more than the person");
             if(render)Render("convert-one-2.png");
             Click("GuideNext");
-            Settle(()=>Shown("Workflow") && window.Migration.IsEnabled);
-            Check(window.Table.Items.Count==1 && window.Table.Items[0] is Result {Status:"Ready",Person.Email:"cleo@example.org"} && window.Status.Text.StartsWith("Everyone passed") && window.FileName.Text=="Cleo Park","The check runs for that person, and the conversion can start");
+            Settle(()=>Shown("Workflow") && window.Apply.IsEnabled);
+            Check(window.Table.Items.Count==1 && window.Table.Items[0] is Result {Status:Switcher.Keeps,Person.Email:"cleo@example.org"} && window.Status.Text.StartsWith("Nothing has changed yet") && window.FileName.Text=="Cleo Park","The check runs for that person, and the conversion can start");
             string question="";
-            window.Answering=(title,message,action)=>{question=title+message+action;return false;};
-            Click("Migration");
-            window.Answering=null;
-            Check(Equals(window.Migration.Content,"Start conversion   →") && (question=="" && !PowerShellHost.Available().Any() ||
-                question.StartsWith("Start this conversion?") && question.Contains("1 person") && question.Contains("Nothing changes before that") && window.Table.Items.Count==1),"Starting a conversion says what happens next, and cancelling changes nothing");
+            window.Confirming=dialog=>{question=string.Join("\n",Inside<TextBlock>((DependencyObject)dialog.Content).Select(t=>t.Text));dialog.Close();return false;};
+            Click("Apply");
+            window.Confirming=null;
+            Check(Equals(window.Apply.Content,"Convert 1 person   →") && !Shown("Migration") && question.Contains("Convert 1 person?") && question.Contains("You can undo this") && window.Table.Items.Count==1,"Someone who keeps the ID is converted here, and cancelling changes nothing");
             if(render)Render("convert-one-3.png");
             var beside=Path.Combine(AppContext.BaseDirectory,"one-person.ps1");
             File.Delete(Path.ChangeExtension(beside,".csv"));
@@ -3295,6 +3959,62 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
             Settle(()=>window.GuideQuestion.Text=="Root Admin");
             Check(Box("Surname").IsReadOnly && Says("administrator role, so this page is read-only") && !Offered("Turn off sign-in…"),"An administrator can be viewed but not changed");
             if(render)Render("person-admin.png");
+            Click("GuideBack");
+            bool Told(string text)=>Inside<TextBlock>(window.GuideBody).Any(t=>new TextRange(t.ContentStart,t.ContentEnd).Text.Contains(text));
+            IEnumerable<Hyperlink> Others()=>Inside<TextBlock>(window.GuideBody).SelectMany(t=>t.Inlines.OfType<Hyperlink>()).Where(l=>Equals(l.Tag,"other"));
+            live.Replace();
+            Box("Name, email, username or object ID").Text="Dia";
+            Press("Search");
+            Settle(()=>Says("2 people"));
+            var both=Inside<RadioButton>(window.GuideBody).ToArray();
+            var old=both.Single(c=>Inside<TextBlock>(c).Any(t=>t.Text=="Replaced"));
+            Check(both.Length==2 && !Says("archived.invalid") && Inside<TextBlock>(old).Any(t=>t.Text=="Nobody can sign in"),"A replaced account is easy to tell from the one in use");
+            if(render)Render("person-replaced-find.png");
+            foreach(bool on in new[]{true,false})
+            {
+                live[PeopleChecks.Old,"accountEnabled"]=on;
+                old.IsChecked=true;
+                old.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Click("GuideNext");
+                Settle(()=>window.GuideQuestion.Text=="Dia Moe");
+                Check(Says("Replaced") && Told("Nobody can sign in to this account") && Told("can’t tell which account") && Told("password_converted event in its log has both object IDs") && Told("Account Portal probably")==on && Told("conversion script")!=on && !Others().Any() && !Says(PeopleChecks.New.ToString()),
+                    $"A replaced account without the real address points to the log and guesses no name (sign-in {(on?"on":"off")})");
+                if(render)Render(on?"person-replaced.png":"person-replaced-off.png");
+                Click("GuideBack");
+                // The page is only read again after someone else was open.
+                Box("Name, email, username or object ID").Text="root";
+                Press("Search");
+                Settle(()=>Says("1 person"));
+                Click("GuideNext");
+                Settle(()=>window.GuideQuestion.Text=="Root Admin");
+                Click("GuideBack");
+                Box("Name, email, username or object ID").Text="Dia";
+                Press("Search");
+                Settle(()=>Says("2 people"));
+                old=Inside<RadioButton>(window.GuideBody).Single(c=>Inside<TextBlock>(c).Any(t=>t.Text=="Replaced"));
+            }
+            // One that Account Portal replaced before it moved the contact email.
+            live.Replace(true);
+            Box("Name, email, username or object ID").Text="dia@example.org";
+            Press("Search");
+            Settle(()=>Says("2 people"));
+            both=Inside<RadioButton>(window.GuideBody).ToArray();
+            old=both.Single(c=>Inside<TextBlock>(c).Any(t=>t.Text=="Replaced"));
+            Check(both.Length==2 && both.All(c=>Inside<TextBlock>(c).Any(t=>t.Text=="dia@example.org")) && !Says("archived.invalid"),"Two accounts of one person can be told apart");
+            old.IsChecked=true;
+            old.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Click("GuideNext");
+            Settle(()=>window.GuideQuestion.Text=="Dia Moe");
+            Hyperlink Other()=>Others().Single();
+            Check(Told("Nobody can sign in to this account") && Told("the other account may have none") && Told("Account Portal probably") && Says("Replaced") && !Inside<TextBlock>(window.GuideBody).Any(w=>w.Text=="Email code" && w.Parent is Border),"A replaced account says what happened to it");
+            if(render)Render("person-replaced-kept.png");
+            Box("City").Text="Bergen";
+            Other().RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+            Check(window.Status.Text.StartsWith("Save or discard") && Box("City").Text=="Bergen","Typed changes aren't lost by opening the other account");
+            Box("City").Text="";
+            Other().RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+            Settle(()=>Says(PeopleChecks.New.ToString()));
+            Check(window.GuideQuestion.Text=="Dia Moe" && !Told("Nobody can sign in to this account") && Says("Email and password"),"The link opens the account that is used now");
             Click("GuideBack");
             Box("Name, email, username or object ID").Text="ben@example.org";
             Press("Search");
@@ -3787,6 +4507,8 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
             window.Answering=null;
             window.StartShell=async spec=>{var fake=await FakeShell.Make(spec,first,start);tabs.Add(fake);return fake.Tab;};
 
+            CheckInPanel(tabs[0]);
+
             // Typing and pasting
             window.ShellTabs.SelectedIndex=0;
             string asked="";
@@ -3901,6 +4623,176 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
             folder.Delete(true);
         }
 
+        // A window that was never shown has no sizes yet.
+        void Arrange()
+        {
+            var content=(FrameworkElement)window.Content;
+            foreach(int height in new[]{760,800})
+            {
+                content.Measure(new Size(1100,height));
+                content.Arrange(new Rect(0,0,1100,height));
+                content.UpdateLayout();
+            }
+        }
+
+        // SSO Test App, in a tab of its own
+        void CheckTester()
+        {
+            var folder=Directory.CreateTempSubdirectory("eeid-tester-").FullName;
+            string app=Path.Combine(folder,"eeid-tools-sso-test-app");
+            List<FakeShell> made=[];
+            window.StartShell=async spec=>{var fake=await FakeShell.Make(spec,ShellState.Ready,"> ");made.Add(fake);return fake.Tab;};
+            void Press(string name)=>Inside<Button>(window.TestSetupPage).Single(b=>Named(b)==name).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            string[] Buttons()=>Inside<Button>(window.TestSetupPage).Select(b=>Named(b)==""?b.Content as string??"":Named(b)).ToArray();
+            window.PickFolder=()=>null;
+            Press("Choose folder: Download");
+            Check(made.Count==0,"Without a folder nothing is downloaded");
+            window.PickFolder=()=>folder;
+            Press("Choose folder: Download");
+            Settle(()=>made.Count==1 && made[0].Typed.EndsWith("\r"));
+            Arrange();
+            Check(made[0].Spec is {Own:true,Name:"SSO Test App",Job:null} && made[0].Typed.EndsWith($"git clone https://github.com/patience0io/eeid-tools-sso-test-app.git '{app}'\r") && window.ShellPanel.IsEnabled && window.DesignPanel.Margin.Bottom>window.ShellPanel.ActualHeight,
+                "SSO Test App is downloaded in a tab below the pop-up");
+            made[0].Say(ShellState.Running).Wait();
+            Settle(()=>!window.Shells[0].Free);
+            Directory.CreateDirectory(Path.Combine(app,"scripts"));
+            File.WriteAllText(Path.Combine(app,"scripts","Start-TestAppLocally.ps1"),"");
+            made[0].Say(ShellState.Ready).Wait();
+            Settle(()=>Inside<Button>(window.TestSetupPage).Any(b=>Named(b)=="Run: Setup" && b.IsEnabled));
+            Check(Buttons().SequenceEqual(["Get the latest version","Use another folder…","Run: Setup","Copy command: Setup"]) && Told("TestSetupPage").Contains(app),"Once it is there, the setup can run");
+            if(drawing)Render("test-setup-panel.png",null,1100,860);
+            if(drawing)Render("test-setup-panel-small.png",width:930,height:700);
+            Press("Run: Setup");
+            Settle(()=>made[0].Typed.EndsWith("-Apply\r"));
+            Check(made.Count==1 && made[0].Typed.EndsWith($"Set-Location -LiteralPath '{app}'; "+Commands("TestSetupPage")[0]+"\r"),"The setup runs in its folder, in the same tab");
+            Click("DesignGo");
+            Inside<Button>(window.TestUsePage).Single(b=>Named(b)=="Fill in: Let someone in").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Settle(()=>made[0].Typed.EndsWith("-Apply"));
+            Check(made[0].Typed.EndsWith("-TestUser \"name@example.com\" -Apply"),"A command with an address to fill in waits for Enter");
+            if(drawing)Render("test-use-panel.png",null,1100,860);
+            Click("DesignBack");
+            window.Answering=(_,_,_)=>true;
+            var work=window.CloseShell(window.Shells[0]);
+            Settle(()=>work.IsCompleted);
+            window.Answering=null;
+            Directory.Delete(folder,true);
+            (window.PickFolder,window.StartShell)=(null,null);
+            foreach(var fake in made)fake.Dispose();
+            Click("DesignBack");
+            Click("DesignGo");
+        }
+
+        // Everything that runs a script stays in the window: a setup, a saved script and SSO Test App.
+        void CheckInPanel(FakeShell connected)
+        {
+            void ShowSetupRun()
+            {
+                window.ShowConnection(0);
+                Click("OpenSetup");
+                window.UseMgGraph.IsChecked=true;
+                Click("DialogNext");
+                Click("DialogNext");
+                Arrange();
+            }
+            Guid dev=window.Shells[0].Spec.Tenant,client=window.Shells[0].Spec.Client;
+            var before=window.StartShell;
+            List<FakeShell> made=[];
+            window.StartShell=async spec=>{var fake=await FakeShell.Make(spec,spec.Job==null?ShellState.Ready:ShellState.Running,"> ");made.Add(fake);return fake.Tab;};
+            int open=window.Shells.Count;
+
+            // A pop-up that runs a script stays above the panel. Others cover it.
+            Click("PreferencesButton");
+            Arrange();
+            Check(!window.ShellPanel.IsEnabled && !window.Shell.IsEnabled,"A pop-up without scripts locks the PowerShell panel, too");
+            Click("PreferencesDone");
+            Check(window.ShellPanel.IsEnabled && Shown("ShellAdd"),"Closing it unlocks the panel");
+            ShowSetupRun();
+            Arrange();
+            Check(window.ShellPanel.IsEnabled && window.TerminalView.IsEnabled && !window.Shell.IsEnabled && !window.Body.IsEnabled && window.Login.Margin.Bottom>window.ShellPanel.ActualHeight && !Shown("ShellAdd"),
+                "The setup of the app registration leaves PowerShell usable, and nothing else");
+
+            // The registration, from the button to the filled-in IDs
+            Guid tenant=Guid.NewGuid(),app=Guid.NewGuid();
+            window.SetupTenant.Text=tenant.ToString();
+            Click("LaunchSetup");
+            Settle(()=>made.Count==1 && window.Shells.Count==open+1);
+            var setup=made[0].Spec;
+            Check(setup is {Own:true,Name:"Setup",Account:"",Job.File:not null} && setup.Tenant==tenant && setup.Client==Guid.Empty && setup.Job!.Parameters["TenantId"]==tenant.ToString() && setup.Job.Parameters.ContainsKey("Guided") && window.LaunchSetup.Content is "Go on in PowerShell below…",
+                "The setup of the app registration runs in a tab of its own");
+            Check(!window.ShellChips.Children.OfType<Button>().Any(),"A tab that signs in by itself isn’t asked to sign in");
+            if(drawing)Render("setup-running.png",null,1100,860);
+            if(drawing)Render("setup-running-small.png",width:930,height:700);
+            _=FakeShell.Answer(setup.Job!.Parameters["ResultPipe"]!,[..tenant.ToByteArray(),..app.ToByteArray(),(byte)RegistrationConsent.Unknown]);
+            made[0].Say(ShellState.Running).Wait();
+            Settle(()=>window.ClientId.Text==app.ToString());
+            made[0].Say(ShellState.Ready,ShellState.Finished).Wait();
+            Settle(()=>window.Shells[^1].Free);
+            Check(window.Target.Text==tenant.ToString() && window.Login.Visibility==Visibility.Visible && window.LaunchSetup.Content is "Run in PowerShell","The IDs come back from the tab by themselves");
+            Click("CloseLogin");
+            Arrange();
+            Check(window.Login.Margin.Bottom==0 && Shown("ShellAdd"),"Afterwards everything is as before");
+
+            // Again: the same tab. This time the script ends without an app.
+            ShowSetupRun();
+            window.SetupTenant.Text=tenant.ToString();
+            Click("LaunchSetup");
+            Settle(()=>made[0].Has(ShellKind.Run));
+            made[0].Say(ShellState.Ready,ShellState.Failed).Wait();
+            Settle(()=>window.LoginError.Text!="");
+            Check(made.Count==1 && window.LoginError.Text.StartsWith("No completed registration"),"Running it again uses the same tab, and a script that stops is noticed");
+            Click("CloseLogin");
+            Settle(()=>window.Shells[^1].Free);
+            var leaving=window.LeaveTenant(FakeShell.Tenant(tenant,app,"Contoso New","contosonew.example.org"));
+            Settle(()=>leaving.IsCompleted);
+            Check(leaving.Result && window.Shells.Count==open,"Disconnecting closes the setup tabs of that tenant, too");
+
+            // The app for sending email, while the page waits
+            Guid mailTenant=Guid.NewGuid(),mailApp=Guid.NewGuid();
+            var mailBefore=window.mail.Mail;
+            window.mail.Mail=mailBefore with{Tenant=mailTenant.ToString(),Client=""};
+            var making=window.CreateMailApp();
+            Settle(()=>made.Count==2 && window.Shells.Count==open+1);
+            Settle(()=>Shown("WaitPanel"));
+            Check(made[1].Spec is {Own:true,Name:"Email setup"} && made[1].Spec.Tenant==mailTenant && window.ShellPanel.IsEnabled && window.TerminalView.IsEnabled && Shown("WaitPanel"),"The app for sending email is set up in a tab, which stays usable while the page waits");
+            _=FakeShell.Answer(made[1].Spec.Job!.Parameters["ResultPipe"]!,[..mailTenant.ToByteArray(),..mailApp.ToByteArray(),(byte)RegistrationConsent.Granted]);
+            made[1].Say(ShellState.Running).Wait();
+            Settle(()=>making.IsCompleted);
+            Check(window.mail.Mail.Client==mailApp.ToString() && !Shown("WaitPanel"),"Its client ID is filled in");
+            window.mail.Mail=mailBefore;
+            window.Answering=(_,_,_)=>true;
+            var closing=window.CloseShell(window.Shells[^1]);
+            Settle(()=>closing.IsCompleted);
+            window.Answering=null;
+
+            // A script that needs more than the app may do
+            var folder=Directory.CreateTempSubdirectory("eeid-panel-").FullName;
+            var narrow=FakeShell.Tenant(dev,client,"Contoso Dev","contosodev.example.org");
+            narrow.Share=null;
+            window.UseDirectory(narrow);
+            var one=window.RunSaved(Path.Combine(folder,"EEID-CreateFlow.ps1"),"Create a user flow");
+            Settle(()=>one.IsCompleted);
+            Check(one.Result!=null && window.Shells[0].Job is {Title:"Create a user flow",File:not null} job && job.Parameters.ContainsKey("Apply") && window.Shells.Count==open,"A script opens in the panel, also when the app’s own access isn’t enough for it");
+            connected.Say(ShellState.Ready,ShellState.Finished).Wait();
+            Settle(()=>window.Shells[0].Free);
+            window.UseDirectory(FakeShell.Tenant(dev,client,"Contoso Dev","contosodev.example.org"));
+
+            // A script that was saved
+            window.Status.Text="Saved.";
+            window.ScriptSaved(Path.Combine(folder,"Ana's list.ps1"),("Csv",Path.Combine(folder,"a.csv")),("Other",null));
+            Check(Shown("ScriptHere"),"A saved script can be opened in PowerShell");
+            if(drawing)Render("script-saved.png");
+            window.Status.Text="Something else";
+            Check(!Shown("ScriptHere"),"The offer goes away with the next message");
+            window.ScriptSaved(Path.Combine(folder,"Ana's list.ps1"),("Csv",Path.Combine(folder,"a.csv")),("Other",null));
+            Click("ScriptHere");
+            Settle(()=>connected.Typed.Contains("a.csv"));
+            Check(connected.Typed.EndsWith($@"& '{folder}\Ana''s list.ps1' -Csv '{folder}\a.csv'") && !Shown("ScriptHere") && window.Shells[0].Free,"Its command waits at the prompt until someone presses Enter");
+            Directory.Delete(folder,true);
+            window.StartShell=before;
+            lock(connected.Heard)connected.Heard.Clear();
+            foreach(var fake in made)fake.Dispose();
+        }
+
         void CheckFollowUp()
         {
             bool render=drawing;
@@ -3971,19 +4863,16 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
             Check(Steps().Contains("Change > What to expect > User flow"),"Both conversions explain what changes first");
             Click("GuideNext");
             bool Told(string text)=>Inside<DockPanel>(window.GuideBody).Any(d=>Named(d).Contains(text));
-            Check(Told("Object ID: New ID") && Told("Groups: Later") && Told("Authenticator app and phone: Not copied") && window.GuideNeeds.Text=="Confirm both points to continue","A password means a new account, and says what is lost");
-            Pick("Our apps can handle a new ID");
-            Check(!window.GuideNext.IsEnabled,"One of the two points is not enough");
+            Check(Told("Object ID: New ID") && Told("Groups: Later") && Told("Authenticator app and phone: Not copied") && Told("Object ID, groups and apps: Stays") && window.GuideNeeds.Text=="Confirm this to continue","A password can mean a new account, and says what is lost");
             Pick("Password reset works in this user flow");
-            Check(window.GuideNext.IsEnabled,"Both points confirmed");
-            if(render)Render("convert-risks-password.png",null,1100,1000);
+            Check(window.GuideNext.IsEnabled,"The point is confirmed");
+            if(render)Render("convert-risks-password.png",null,1100,1090);
             Click("GuideBack");
             Pick("From password to email code");
             Check(window.Operation.SelectedIndex==1,"Changing the choice changes the conversion");
             Click("GuideNext");
-            Check(Told("Passkeys: Not available") && Told("Going back to a password: Hard") && !window.GuideNext.IsEnabled,"Email codes come with a warning about passkeys and going back");
+            Check(Told("Passkeys: Not available") && Told("Going back to a password: Possible") && window.GuideNext.IsEnabled,"Email codes come with a warning about passkeys and say who can go back");
             if(render)Render("convert-risks-code.png",null,1100,900);
-            Pick("This isn’t easy to reverse");
             Click("GuideNext");
             Check(window.GuideQuestion.Text.StartsWith("Which user flow") && Inside<ComboBox>(window.GuideBody).Contains(window.TargetProvider) && window.GuideNext.IsEnabled,"The user flow finder moves into the setup");
             if(render)Render("convert-3.png");
@@ -3993,7 +4882,7 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
             window.LoadUsers(Csv("convert.csv","ObjectId,Email","22222222-2222-2222-2222-222222222222,ana@example.org"));
             Settle(()=>window.GuideNext.IsEnabled);
             Click("GuideNext");
-            Check(Shown("Workflow") && window.Table.Items.Count==1 && window.Script.IsEnabled && !window.Migration.IsEnabled && !Shown("Mapping"),"Conversion checks the file and stays read-only offline");
+            Check(Shown("Workflow") && window.Table.Items.Count==1 && window.Script.IsEnabled && !window.Migration.IsEnabled && !window.Apply.IsEnabled && !Shown("Mapping"),"Conversion checks the file and stays read-only offline");
             if(render)Render("convert-5.png");
             Click("WorkflowPrevious");
             window.LoadUsers(Csv("emails.csv","Email","ana@example.org"));
@@ -4072,12 +4961,425 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
             Walk(view??(DependencyObject)window.Content,Colors.White);
         }
 
+        void CheckPreferences()
+        {
+            // Never the profiles of whoever runs the tests.
+            var keep=(window.ProfileStorage,window.Emails,window.Answering);
+            var (plans,last)=(session.Plans.ToArray(),session.Last);
+            var folder=Directory.CreateTempSubdirectory("eeid-preferences-");
+            string profiles=Path.Combine(folder.FullName,"connections.json"),emails=Path.Combine(folder.FullName,"emails.json"),script=Path.Combine(folder.FullName,"keep.ps1");
+            File.WriteAllText(script,"keep");
+            window.ProfileStorage=new(profiles);
+            window.Emails=new(emails);
+            Guid one=Guid.NewGuid(),two=Guid.NewGuid();
+            Button Clear(string name)=>window.KeptRows.Children.Cast<Border>().Select(b=>((DockPanel)b.Child).Children.OfType<Button>().Single()).Single(b=>System.Windows.Automation.AutomationProperties.GetName(b).EndsWith(": "+name));
+            string Line(string name)=>string.Join(" / ",((DockPanel)Clear(name).Parent).Children.OfType<StackPanel>().Single().Children.Cast<TextBlock>().Select(t=>t.Text));
+            void Press(Button button)=>button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            string asked="";
+            bool yes=false;
+            window.Answering=(title,message,_)=>{asked=title+"\n"+message;return yes;};
+            Click("PreferencesButton");
+            Check(Shown("PreferencesDialog") && !window.Shell.IsEnabled && window.PreferView.SelectedIndex==window.PageView.SelectedIndex && window.PreferSize.SelectedIndex==window.PageSize.SelectedIndex,"Preferences shows the settings in use");
+            Check(Line("Connection profiles")=="Connection profiles / Nothing saved" && !Clear("Connection profiles").IsEnabled && !Clear("Email templates").IsEnabled,"What isn’t saved can’t be cleared");
+            Click("PreferencesDone");
+            Check(!Shown("PreferencesDialog") && window.Shell.IsEnabled,"Preferences closes");
+            // The bar at its fullest: in a narrow window the icon is enough.
+            var (shown,content)=(window.HideUnusable.Visibility,(FrameworkElement)window.Content);
+            void Lay(int width){for(int i=0;i<2;i++){content.Measure(new(width,700));content.Arrange(new(0,0,width,700));content.UpdateLayout();}}
+            window.HideUnusable.Visibility=Visibility.Visible;
+            Lay(930);
+            Check(!Shown("PreferencesLabel") && Shown("PreferencesButton") && (string)window.PreferencesButton.ToolTip!="","In a narrow window Preferences is an icon with a tip");
+            if(drawing)Render("preferences-narrow.png",null,930,700);
+            Lay(1500);
+            Check(Shown("PreferencesLabel"),"With room, Preferences has its name");
+            window.HideUnusable.Visibility=shown;
+
+            window.ProfileStorage.Change(null,new("Contoso dev",one,Guid.NewGuid()));
+            window.ProfileStorage.Change(null,new("Contoso test",two,Guid.NewGuid()));
+            window.Emails.Keep(new EmailTemplate("Welcome back","Hi","Hi","Hi"));
+            window.Emails.KeepSetup(new(Way:MainWindow.ByServer,Server:"mail.example.com",From:"help@example.com"){Name="Support"});
+            window.Emails.Keep(one,window.Emails.Look(one)??new EmailLook());
+            Click("PreferencesButton");
+            Check(Line("Connection profiles")=="Connection profiles  ·  2 / Contoso dev, Contoso test" && Line("Email setups").EndsWith("Support") && Line("Email sender and colors").EndsWith("Company, colors and logo for Contoso dev"),"Each line names what is saved");
+            window.UpdateLayout();
+            if(drawing)Render("preferences.png");
+            if(drawing)Render("preferences-small.png",null,930,700);
+            Press(Clear("Connection profiles"));
+            Check(asked.StartsWith("Clear connection profiles?") && asked.Contains("Contoso dev") && window.ProfileStorage.Read().Length==2,"Clearing asks first, and Cancel keeps everything");
+            yes=true;
+            Press(Clear("Email templates"));
+            Check(window.Emails.Templates.Count==0 && new EmailStore(emails) is {Templates.Count:0,Setups.Count:1,Looks.Count:1} && window.PreferencesSaid.Text=="Cleared: email templates.","Clearing one thing keeps the rest");
+            Press(Clear("Connection profiles"));
+            Check(window.ProfileStorage.Read().Length==0 && window.Profiles.Items.Count==1,"Profiles go from the file and from Connect tenant");
+
+            window.PreferView.SelectedIndex=1;
+            window.PreferSize.SelectedIndex=0;
+            Check(window.Minimal && window.PageView.SelectedIndex==1 && window.PageSize.SelectedIndex==0 && window.ResetLook.IsEnabled,"View and page size change right away");
+            Click("ResetLook");
+            Check(!window.Minimal && window.PageSize.SelectedIndex==2 && window.PreferSize.SelectedIndex==2 && window.PreferView.SelectedIndex==0 && !window.ResetLook.IsEnabled,"Reset look brings the first look back");
+            bool on=window.NotifyBox.IsChecked==true;
+            window.PreferNotify.IsChecked=!on;Click("PreferNotify");
+            Check(window.NotifyBox.IsChecked==!on,"The choice about new versions is the same as in About");
+
+            File.WriteAllText(profiles,"broken");
+            Click("PreferencesDone");Click("PreferencesButton");
+            Check(!Clear("Connection profiles").IsEnabled && Line("Connection profiles").Contains("can’t be read"),"A file that can’t be read is left alone");
+            window.ProfileStorage=new(Path.Combine(folder.FullName,"new.json"));
+            window.ProfileStorage.Change(null,new("Contoso dev",one,Guid.NewGuid()));
+            Click("ClearAll");
+            Check(asked.Contains("Connection profiles (1)") && asked.Contains("Email setups (1)") && !asked.Contains("Email templates"),"Clear all lists what goes");
+            Check(session.Plans.Values.All(p=>!p.Begun),"Clear all also forgets the wizard’s answers");
+            Check(window.ProfileStorage.Read().Length==0 && window.Emails is {Setups.Count:0,Looks.Count:0} && File.ReadAllText(script)=="keep" && File.ReadAllText(profiles)=="broken" && window.NotifyBox.IsChecked==!on && !window.ClearAll.IsEnabled && window.PreferencesSaid.Text=="Everything is cleared.",
+                "Clear all keeps other files and the choice about new versions");
+            if(drawing)Render("preferences-cleared.png");
+            window.PreferNotify.IsChecked=on;Click("PreferNotify");
+            Click("PreferencesDone");
+            using(File.Open(emails,FileMode.Open,FileAccess.Read,FileShare.Read))
+            {
+                window.Emails.Keep(one,new EmailLook());
+                Check(!window.Emails.Clear(looks:true) && window.Emails.Looks.Count==1,"What can’t be written isn’t shown as cleared");
+            }
+            (window.ProfileStorage,window.Emails,window.Answering)=keep;
+            foreach(var plan in plans)session.Plans[plan.Key]=plan.Value;
+            session.Last=last;
+            window.RestoreLearning();
+            folder.Delete(true);
+        }
+
+        void CheckVersions()
+        {
+            var own=Version.Parse(Product.Version);
+            string next=$"v{own.Major}.{own.Minor+1}.0",shown=next[1..];
+            var hub=new VersionChecks.Hub(()=>VersionChecks.Json(VersionChecks.Releases((next,"",false))));
+            var now=new DateTimeOffset(2027,1,10,9,0,0,TimeSpan.Zero);
+            (window.NewsFrom,window.Today,window.UpdatePolicy)=(new HttpClient(hub),()=>now,null);
+            void Look()=>window.LookForVersion().GetAwaiter().GetResult();
+            string Foot()=>(string)window.ProductFoot.Content;
+            Look();Look();
+            Check(hub.Asked.Count==1 && Foot()==$"Version {Product.Version}  ·  Update available","A newer version shows at the bottom, after one question");
+            if(drawing)Render("version-foot.png");
+            Click("ProductFoot");
+            Check(Shown("NewsCard") && window.NewsTitle.Text==$"Version {shown} is out" && window.NewsText.Text==$"You have {Product.Version}." && window.NotifyBox.IsChecked==true && Shown("CheckVersion"),"About names both versions");
+            if(drawing)Render("version-about.png");
+            Click("ShowNotices");
+            Check(!Shown("NewsCard") && !Shown("NotifyPane"),"A document is shown alone");
+            Click("AboutBack");
+            Check(Shown("NewsCard") && Shown("NotifyPane"),"Back brings both again");
+            hub.Answer=()=>VersionChecks.Json(VersionChecks.Releases((next,"### Security\n- fix",false)));
+            Click("CheckVersion");
+            Check(hub.Asked.Count==2 && window.NewsText.Text.Contains("security problem") && window.VersionAnswer.Text==$"Version {shown} is out.","Check now asks right away, and a security fix says so");
+            Check(Foot().EndsWith("Security update available"),"A security fix also shows at the bottom");
+            if(drawing)Render("version-security.png");
+            hub.Answer=()=>throw new HttpRequestException("offline");
+            Click("CheckVersion");
+            Check(window.VersionAnswer.Text.StartsWith("GitHub couldn’t be asked") && Shown("NewsCard"),"Without a connection, what is known stays");
+            hub.Answer=()=>VersionChecks.Json(VersionChecks.Releases(("v"+Product.Version,"",false)));
+            Click("CheckVersion");
+            Check(window.VersionAnswer.Text=="You have the latest version." && !Shown("NewsCard") && Foot().EndsWith("Patience0"),"The latest version says so");
+            window.NotifyBox.IsChecked=false;
+            Click("NotifyBox");
+            Click("AboutDone");
+            int before=hub.Asked.Count;
+            now=now.AddDays(29);Look();
+            Check(!Shown("UpdateAsk") && hub.Asked.Count==before,"Turned off, it never asks GitHub");
+            now=now.AddDays(1);Look();
+            Check(Shown("UpdateAsk") && Shown("UpdateAskCheck") && Shown("UpdateAskOn") && hub.Asked.Count==before,"After a month it offers to check, and still sends nothing");
+            if(drawing)Render("version-remind.png");
+            Click("UpdateAskClose");
+            now=now.AddDays(29);Look();
+            Check(!Shown("UpdateAsk"),"Not now is quiet for another month");
+            now=now.AddDays(1);Look();
+            hub.Answer=()=>VersionChecks.Json(VersionChecks.Releases((next,"",false)));
+            Click("UpdateAskCheck");
+            Check(hub.Asked.Count==before+1 && window.UpdateAskText.Text==$"Version {shown} is out." && Shown("UpdateAskNews") && !Shown("UpdateAskCheck"),"Check now answers in the same place");
+            if(drawing)Render("version-remind-found.png");
+            Click("UpdateAskClose");
+            now=now.AddDays(30);Look();
+            Click("UpdateAskOn");
+            Check(window.UpdateAskText.Text.StartsWith("Notices are on. ") && hub.Asked.Count==before+2,"The notices can be turned on there");
+            Click("UpdateAskClose");
+            now=now.AddDays(1);Look();
+            Check(hub.Asked.Count==before+3,"From then on it asks once a day again");
+            window.UpdatePolicy="Off";
+            now=now.AddDays(90);Look();
+            Click("ProductFoot");
+            Check(hub.Asked.Count==before+3 && !Shown("UpdateAsk") && !window.NotifyBox.IsEnabled && window.NotifyBox.IsChecked==false && window.NotifyNote.Text.Contains("organization"),"An organization’s choice comes first, without reminders");
+            window.UpdatePolicy=null;
+            hub.Answer=()=>VersionChecks.Json(VersionChecks.Releases(("v"+Product.Version,"",false)));
+            Click("CheckVersion");
+            Click("AboutDone");
+            Check(Foot().EndsWith("Patience0"),"The version footer is back to normal");
+        }
+
+        // The role, the search, the one-page test, and access for the help desk.
+        void CheckHelpDesk()
+        {
+            bool render=drawing;
+            var (tenant,live)=Task.Run(PeopleChecks.Connect).GetAwaiter().GetResult();
+            live.MoreGroups();
+            void Tap(Button button)=>button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            void ClosePrefs()=>Click("PreferencesDone");
+            bool On(UIElement item)=>item.Visibility==Visibility.Visible;
+            string Said(TextBlock t)=>t.Inlines.Count>1?string.Concat(t.Inlines.OfType<System.Windows.Documents.Run>().Select(r=>r.Text)):t.Text;
+            static SignInRoute Start(Guid id,string address)=>new(PeopleChecks.Tenant,id,"Start address",address,"");
+            InventoryItem App(string id,string name,string? start,Action<Dictionary<string,string>>? more=null)
+            {
+                var fields=new Dictionary<string,string>{["Enterprise object"]=Guid.NewGuid().ToString(),["Enabled"]="true"};
+                more?.Invoke(fields);
+                return new(Graph.Apps,id,name,"OIDC",fields){SignIns=start==null?[]:[Start(Guid.Parse(id),start)]};
+            }
+            var portal=App("a0000000-0000-0000-0000-000000000001","Portal for customers","https://portal.example.org");
+            var shop=App("a0000000-0000-0000-0000-000000000002","Shop",null);
+            var tool=App("a0000000-0000-0000-0000-000000000003","EEID Tools - Help desk","https://tool.example.org",f=>f["EEID client"]="true");
+            var off=App("a0000000-0000-0000-0000-000000000004","Closed portal","https://closed.example.org",f=>f["Enabled"]="false");
+            var flow=new InventoryItem(Graph.Flows,"f0000000-0000-0000-0000-000000000001","Portal sign-up","",new(){["Applications"]="Portal for customers"});
+            InventoryItem Count(string area,string total)=>new(area,area,area,"",new(){["Total"]=total});
+            var data=new Inventory(tenant.Tenant,DateTimeOffset.UtcNow,[Count("Users","2548"),Count("Groups","36"),portal,shop,tool,off,flow],new());
+            string[] usual=HelpTask.ScopesOf(HelpTask.Usually);
+            tenant.Learn(usual);
+
+            // ---- Hidden, not dimmed ----
+            window.UseDirectory(tenant,help:true);
+            window.PresentInventory(data);
+            Click("NavOverview");
+            Button[] gone=[window.NavAuthentication,window.NavBranding,window.NavConfig,window.NavGuides,window.UsernameGuide,window.OpenSwitch,window.UndeleteUsers,window.OpenGroups,window.OpenSmartGroup,window.OpenRemovalTag,window.UndeleteGroups,
+                window.TaskGroups,window.TaskBrand,window.TaskConvert,window.OpenConversion];
+            Button[] kept=[window.NavOverview,window.NavUsers,window.NavGroups,window.NavApplications,window.FindUsers,window.CreateUsers,window.UpdateProfiles,window.OpenMembership,window.OpenRemoval,
+                window.TaskFind,window.TaskCreate,window.TaskUpdate,window.TaskAdd,window.TaskRemove,window.TaskTest];
+            Check(gone.All(b=>!On(b)) && kept.All(b=>On(b) && b.IsEnabled),"The help desk sees its own tools and nothing else: "+string.Join(", ",gone.Where(On).Concat(kept.Where(b=>!On(b))).Select(b=>b.Name)));
+            Check(Shown("Dashboard") && Shown("LimitedAccess") && window.Metrics.Items.Cast<MainWindow.Metric>().Select(m=>m.Count+" "+m.Label).SequenceEqual(["2548 Users","36 Groups","3 Apps"]) && !Shown("AttentionPanel") && !Shown("HideUnusable") && Shown("AskMore") && window.ReportKind.Items.Count==1,
+                "The help desk has its own Overview with three counts");
+            if(render){Render("helpdesk-overview.png");Render("helpdesk-overview-small.png",null,930,700);}
+            Check(kept.All(b=>AccessPrompt.GetAccess(b)==ToolAccess.Full),"Nothing that shows still needs access");
+            foreach(string blocked in new[]{"NavAuthentication","NavBranding","NavConfig"})
+            {
+                Click(blocked);
+                Check(Shown("Dashboard") && !Shown("ConfigCatalog"),blocked+" can’t open for the help desk");
+            }
+            // Each task brings exactly the permissions that its tools check.
+            foreach(var (id,tools) in new (string,Button[])[]{("find",[window.TaskFind,window.FindUsers]),("create",[window.TaskCreate,window.CreateUsers]),("update",[window.TaskUpdate,window.UpdateProfiles]),
+                ("groups",[window.TaskAdd,window.TaskRemove,window.OpenMembership,window.OpenRemoval]),("apps",[window.TaskTest,window.NavApplications]),("convert",[window.TaskConvert,window.OpenConversion])})
+            {
+                var one=Task.Run(PeopleChecks.Connect).GetAwaiter().GetResult().Graph;
+                one.Learn(["Organization.Read.All"]);
+                window.UseDirectory(one,help:true);
+                window.PresentInventory(data);
+                Click("NavOverview");
+                Check(tools.All(b=>!On(b)),$"Without permissions, {id} isn’t offered");
+                one.Learn(HelpTask.ScopesOf(new HashSet<string>{id}));
+                Click("NavUsers");
+                Check(tools.All(On),$"The permissions for {id} are enough to offer it");
+            }
+            window.UseDirectory(tenant,help:true);
+            Click("NavOverview");
+            Settle(()=>Shown("Dashboard") && window.Body.IsEnabled);
+            window.PresentInventory(data);
+
+            // ---- Search ----
+            Border[] Rows()=>window.SearchResults.Children.OfType<Border>().Where(b=>b.Tag is string).ToArray();
+            string Title(Border row)=>((System.Windows.Documents.Run)Inside<TextBlock>(row).Single(t=>t.ToolTip!=null).Inlines.FirstInline).Text;
+            Border Row(string kind,string name)=>Rows().Single(r=>Equals(r.Tag,kind) && Title(r)==name);
+            string[] Offers(Border row)=>[..Inside<Button>(row).Where(b=>b.ContextMenu==null).Select(b=>(string)b.Content),..Inside<Button>(row).Where(b=>b.ContextMenu!=null).SelectMany(b=>b.ContextMenu.Items.OfType<MenuItem>()).Select(m=>(string)m.Header)];
+            void Do(Border row,string action)
+            {
+                if(Inside<Button>(row).FirstOrDefault(b=>Equals(b.Content,action)) is {} first)Tap(first);
+                else Inside<Button>(row).Single(b=>b.ContextMenu!=null).ContextMenu.Items.OfType<MenuItem>().Single(m=>Equals(m.Header,action)).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            }
+            void Search(string text)
+            {
+                window.SearchBox.Text=text;
+                _=window.RunSearch();
+                Settle(()=>!window.Searching);
+            }
+            bool Heard(string text)=>Inside<TextBlock>(window.SearchResults).Any(t=>Said(t).Contains(text));
+            int before=live.Writes.Count;
+            Search("Por");
+            Check(!Shown("OverviewRest") && Rows().Select(r=>r.Tag+" "+Title(r)).SequenceEqual(["Group Portal","Group Portal","Group Portal by rule","App Closed portal","App Portal for customers"]),"One search finds groups and apps, and no user flows for the help desk: "+string.Join(", ",Rows().Select(r=>r.Tag+" "+Title(r))));
+            Check(Offers(Row("Group","Portal by rule")).SequenceEqual(["Copy ID"]) && Heard("A rule decides who is in it"),"A group with a rule says why its members can’t be changed");
+            Check(Offers(Rows()[0]).Concat(Offers(Rows()[1])).Contains("Add members"),"An ordinary group offers its members");
+            Check(Offers(Row("App","Closed portal")).SequenceEqual(["Open","Who has access"]),"An app that is turned off can’t be tested");
+            Check(Offers(Row("App","Portal for customers")).SequenceEqual(["Open","Test sign-in","Who has access"]),"An app offers the test and who has access");
+            if(render){Render("search.png");Render("search-small.png",null,930,700);}
+            Search("EEID Tools");
+            Check(Rows().Length==1 && Offers(Rows()[0]).SequenceEqual(["Copy ID"]) && Heard("Decides who can use this app"),"The help desk can’t change who may use the app, and doesn’t see its registration");
+            Search("ana");
+            Check(Offers(Row("Person","Ana Silva")).SequenceEqual(["Open","Add to a group"]),"A person offers only what this registration allows: "+string.Join(", ",Offers(Row("Person","Ana Silva"))));
+            Search("nobody here");
+            Check(Rows().Length==0 && Heard("Nothing found"),"No match says so");
+            window.SearchBox.Text="a";
+            Check(Shown("OverviewRest") && !Shown("SearchResults"),"One letter searches nothing");
+            live.HideGroups=true;
+            Search("Por");
+            Check(Rows().Length==2 && Heard("Groups aren’t in these results. Check GroupMember.Read.All"),"One list that can’t be read doesn’t hide the others");
+            live.HideGroups=false;
+            Check(live.Writes.Count==before,"Searching changes nothing");
+            Search("Beta");
+            Do(Row("Group","Beta testers"),"Add members");
+            Check(Shown("GuidePage") && window.GuideQuestion.Text=="Who should be added?","Add members opens the guide with this group");
+            Click("GuideExit");
+            Click("NavOverview");
+            Search("ana");
+            Do(Row("Person","Ana Silva"),"Add to a group");
+            Check(Shown("GuidePage") && !window.GuideQuestion.Text.StartsWith("Who should"),"Add to a group starts with this person: "+window.GuideQuestion.Text);
+            Click("GuideExit");
+            Click("NavOverview");
+            Search("ana");
+            Do(Row("Person","Ana Silva"),"Open");
+            Settle(()=>Shown("GuidePage") && window.GuideQuestion.Text=="Ana Silva");
+            Check(true,"Open shows the person");
+            Click("GuideExit");
+            Click("NavOverview");
+
+            // ---- The sign-in test ----
+            window.SearchBox.Clear();
+            Click("TaskTest");
+            Check(Shown("TryDialog") && window.TryChoices.Select(a=>a.Name).SequenceEqual(["Portal for customers","Shop"]) && window.TryApps.SelectedItem==null && !window.TryOpen.IsEnabled,"The test asks for one app, without this tool or apps that are off");
+            window.TryApps.SelectedItem=portal;
+            Check(window.TryCopy.IsEnabled && !Shown("TryAsk") && window.TryNote.Text.Contains("test customer"),"An app with a start address can be opened");
+            if(render){Render("try.png");Render("try-small.png",null,930,700);}
+            window.TryApps.SelectedItem=shop;
+            Check(!Shown("TryOpen") && Shown("TryAsk") && MainWindow.StartAddressRequest(shop).Contains(shop.Id),"Without a start address, there is a request for the administrator");
+            if(render)Render("try-ask.png");
+            Click("CloseTry");
+            Check(!Shown("TryDialog") && window.Shell.IsEnabled,"The test closes");
+            window.PresentInventory(data with{Items=[portal]});
+            Click("TaskTest");
+            Check(Equals(window.TryApps.SelectedItem,portal),"A single app is already chosen");
+            Click("CloseTry");
+            window.PresentInventory(data);
+
+            // ---- Asking an administrator ----
+            var all=HelpTask.All.Select(t=>t.Id).ToHashSet();
+            string request=HelpMessages.Request(all);
+            Check(HelpTask.ScopesOf(all).All(s=>request.Contains($"- {s}: ") && HelpTask.Reason(s)!="used by one of the tasks above") && request.Contains(HelpMessages.Script) && request.Contains("External ID User Flow Administrator"),"The request names every permission with a reason");
+            Check(!HelpMessages.Request(HelpTask.Usually).Contains("ManageIdentities") && !usual.Contains(SignInSwitch.Permission),"The wider permissions are only asked for when someone chooses them");
+            Inside<Button>(window.AskMore).Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            CheckBox Want(string name)=>Inside<CheckBox>(window.AskTasks).Single(b=>Named(b)==name);
+            Check(Shown("AskDialog") && Want("Find people").IsChecked==true && Want("Turn sign-in on or off").IsChecked==false && !Shown("AskSave"),"Asking for more starts with what works already");
+            Want("Turn sign-in on or off").IsChecked=true;
+            Want("Turn sign-in on or off").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Check(window.AskText.Text.Contains(SignInSwitch.Permission) && window.AskText.Text.Contains(PeopleChecks.Tenant.ToString()) && !window.AskText.Text.Contains("User.Create"),"The message holds the IDs and only what is missing");
+            if(render)Render("ask-more.png");
+            window.DismissAsk(window,new());
+            Check(!Shown("AskDialog") && window.Shell.IsEnabled && !Shown("Login"),"Closing the request returns to the Overview");
+
+            // ---- The reply ----
+            Guid id1=Guid.NewGuid(),id2=Guid.NewGuid();
+            var reply=HelpMessages.Invite(tenant.Tenant,id2,HelpTask.Usually);
+            Check(ConnectionDetails.Read(reply)==new ConnectionDetails(tenant.Tenant.Id,id2,tenant.Tenant.Name),"The app reads the message that it wrote itself");
+            Check(ConnectionDetails.Read($"> Directory (tenant) ID: {id1}\r\n> Application (client) ID: {id2}\r\nObject ID: {Guid.NewGuid()}")==new ConnectionDetails(id1,id2,""),"The names from Entra work too");
+            foreach(var bad in new[]{"",$"{id1} {id2}",$"Tenant ID: {id1}",$"Tenant ID: {id1}\nClient ID: {id1}",$"Tenant ID: {id1}\nClient ID: {id2}\nClient ID: {Guid.NewGuid()}",$"Tenant ID: {id1}\nObject ID: {id2}"})
+                Check(ConnectionDetails.Read(bad)==null,"IDs without a clear label are not guessed");
+
+            // ---- Preferences ----
+            window.UseDirectory(tenant);
+            window.PresentInventory(data);
+            Check(!Shown("LimitedAccess") && On(window.NavConfig) && On(window.OpenSwitch) && !On(window.TaskFind) && window.ReportKind.Items.Count==2,"Full administration has every page again");
+            Click("NavOverview");
+            Search("Por");
+            Check(Rows().Any(r=>Equals(r.Tag,"Flow")) && Rows().Length==6,"Administrators also find user flows");
+            window.SearchBox.Clear();
+            window.PreferencesButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(window.PreferRole.SelectedIndex==0 && window.PreferRole.IsEnabled,"Preferences show the role");
+            window.PreferRole.SelectedIndex=1;
+            Check(!On(window.NavConfig) && window.PreferRoleNote.Text.StartsWith("Shows only") && !Shown("LimitedAccess"),"The role can be changed at any time, and the sign-in stays");
+            if(render)Render("preferences-role.png");
+            ClosePrefs();
+            Check(window.Metrics.Items.Count==3,"The Overview follows the role");
+
+            // ---- Connecting as the help desk ----
+            Click("Connection");
+            if(!Shown("Login"))Click("StartConnect");
+            Check(Shown("Login") && Shown("HelpPaste") && Shown("HelpAsk") && !Shown("NewRegistration") && !Shown("AccessChoice"),"The help desk pastes a message, and isn’t asked to register an app");
+            if(render){Click("CloseLogin");Render("start-helpdesk.png");Click("Connection");}
+            Check(On(window.StartAsk) && !On(window.StartFresh),"The start page offers to ask an administrator, and no wizard");
+            window.ClientId.Clear();
+            window.PasteDetails.Text="Hello, here is nothing";
+            Check(window.PasteNote.Text.StartsWith("No tenant ID") && window.ClientId.Text=="","A message without IDs says so");
+            window.PasteDetails.Text=reply;
+            Check(window.Target.Text==tenant.Tenant.Id.ToString() && window.ClientId.Text==id2.ToString() && window.PasteNote.Text.Contains(tenant.Tenant.Name) && window.HelpDeskAccess.IsChecked==true,"The pasted message fills in both IDs");
+            if(render){Render("connect-helpdesk.png");Render("connect-helpdesk-small.png",null,930,700);}
+            Click("OpenAskAdmin");
+            Check(Shown("AskDialog") && !Shown("Login") && Shown("AskSave") && window.AskText.Text.Contains("CHOOSE ONE OF THREE WAYS"),"Without a message, the app writes the request");
+            if(render){Render("ask.png");window.AskPreview.IsExpanded=true;Render("ask-text.png",null,1100,1500);Render("ask-small.png",null,930,700);window.AskPreview.IsExpanded=false;}
+            string script=window.AskScript();
+            Check(script.Contains("$Name='EEID Tools - Help desk'") && script.Contains("'User.Create'") && !script.Contains("ManageIdentities") && !script.Contains("__"),"The script asks for the chosen permissions only");
+            window.DismissAsk(window,new());
+            Check(Shown("Login") && Shown("HelpPaste"),"Closing the request returns to the connection");
+            Click("CloseLogin");
+            window.PreferencesButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            window.PreferRole.SelectedIndex=0;
+            ClosePrefs();
+            Check(On(window.NavConfig),"Back to every tool");
+
+            // ---- Both teams at once ----
+            Click("Connection");
+            if(!Shown("Login"))Click("StartConnect");
+            Check(!Shown("HelpPaste") && Shown("NewRegistration") && !On(window.BothAccess),"Administrators keep the usual connection page");
+            Click("OpenSetup");
+            window.UseMgGraph.IsChecked=false;
+            window.BothAccess.IsChecked=true;
+            Check(window.LoginTitle.Text=="What can administrators do?" && window.Requested.Length>5 && !Shown("SetupMethod"),"Both teams starts with the usual permissions for administrators");
+            if(render)Render("both-1.png");
+            Click("DialogNext");
+            Check(window.LoginTitle.Text=="What can the help desk do?" && Shown("TeamStep") && Inside<CheckBox>(window.TeamTasks).Count(b=>b.IsChecked==true)==5,"Then come the tasks for the help desk");
+            if(render){Render("both-2.png");Render("both-2-small.png",null,930,700);}
+            string teams=window.RegistrationScript();
+            Check(teams.Contains("$Name='EEID Tools - Full administration'") && teams.Contains("$teams+=@{Name='EEID Tools - Help desk';Requested=@('Organization.Read.All', ") && teams.Contains("EEID-Register-Teams.ps1") && !teams.Contains("__"),"One script sets up both registrations");
+            string[] few=["Organization.Read.All","User.Read.All"];
+            File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"RegisterTeams.ps1"),MainWindow.SetupScript("EEID-Register-Teams.ps1","EEID Tools - Full administration",[..few,"User.Create"],true,"EEID Tools - Help desk",few));
+            Click("DialogNext");
+            Check(window.LoginTitle.Text=="Set up both teams" && Shown("ScriptRun"),"The script runs next");
+            if(render)Render("both-3.png");
+            Click("DialogBack");
+            Click("DialogBack");
+            window.FullAccess.IsChecked=true;
+            Check(window.LoginTitle.Text=="Choose delegated permissions" && Shown("SetupMethod") && !window.RegistrationScript().Contains("$teams+="),"One team is set up as before");
+            window.BothAccess.IsChecked=true;
+            Click("CloseLogin");
+            Check(!Shown("Login") && window.Shell.IsEnabled && window.FullAccess.IsChecked==true,"Cancel forgets the choice");
+
+            // ---- The help desk later, and the last page ----
+            window.UseDirectory(tenant);
+            window.PresentInventory(data);
+            Click("NavConfig");
+            Click("OpenHelpSetup");
+            Check(window.LoginTitle.Text=="What can the help desk do?" && window.SetupTenant.Text==tenant.Tenant.Id.ToString() && window.SetupTenant.IsReadOnly && window.RegistrationScript().Contains("$Name='EEID Tools - Help desk'") && window.RegistrationScript().Contains("$createGroup=$true"),
+                "Setting it up later uses this tenant and its own group");
+            while(!Equals(window.DialogNext.Content,"Finish"))Click("DialogNext");
+            Click("DialogBack");
+            Click("DialogNext");
+            Click("DialogNext");
+            Check(!Shown("Login") && !Shown("TeamsDialog") && window.FullAccess.IsChecked==true,"Without a finished script there is nothing to hand over");
+            window.ShowTeams(new(tenant.Tenant.Id,id2,RegistrationConsent.Granted),true,true);
+            Check(window.TeamsTitle.Text=="Both teams are set up" && Shown("TeamsCopy") && Shown("TeamsAdd") && !Shown("TeamsApprove"),"The last page offers the message and the group");
+            if(render){Render("teams.png");Render("teams-small.png",null,930,700);}
+            Click("TeamsAdd");
+            Settle(()=>Shown("GuidePage"));
+            Check(window.GuideQuestion.Text=="Who should be added?","The group is known, so the people come next");
+            Click("GuideBack");
+            Check(!Shown("TeamsDialog") && Inside<Button>(window.GuideBody).Any(b=>Named(b)=="Take off the list EEID Tools - Help desk Operators"),"Adding people opens the group of the help desk");
+            Click("GuideExit");
+            window.ShowTeams(new(tenant.Tenant.Id,id2),false,false);
+            Check(window.TeamsTitle.Text=="The help desk is set up" && Shown("TeamsApprove"),"An approval that is still open can be given here");
+            Click("TeamsDone");
+            window.ShowTeams(null,false,true);
+            Check(!Shown("TeamsCopy") && window.TeamsTitle.Text=="The help desk isn’t ready yet","A failed second registration says how to finish");
+            if(render)Render("teams-failed.png");
+            Click("TeamsDone");
+            Check(window.Shell.IsEnabled,"The last page closes");
+            Click("NavUsers");
+        }
+
         void CheckWelcome()
         {
             var folder=Directory.CreateTempSubdirectory("eeid-welcome-");
             var path=Path.Combine(folder.FullName,"window.json");
-            var first=new MainWindow(new LearningStore(),DisplaySettings.Open(path));
+            // Never the connections of whoever runs the checks.
+            var profiles=new ProfileStore(Path.Combine(folder.FullName,"connections.json"));
+            var first=new MainWindow(new LearningStore(),DisplaySettings.Open(path)){ProfileStorage=profiles};
             void Press(Button button)=>button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            void Press2(CheckBox box)=>box.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
             Check(first.AboutDialog.Visibility==Visibility.Visible && !first.Shell.IsEnabled && first.AboutTerms.Visibility==Visibility.Visible && (string)first.AboutDone.Content=="Continue" && !File.Exists(path),
                 "The first start says who made the app and asks to accept the license");
             if(drawing)
@@ -4085,14 +5387,25 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
                 Render("welcome.png",(FrameworkElement)first.Content);
                 Render("welcome-small.png",(FrameworkElement)first.Content,930,700);
             }
+            var hub=new VersionChecks.Hub(()=>VersionChecks.Json("[]"));
+            (first.NewsFrom,first.UpdatePolicy)=(new HttpClient(hub),null);
+            first.LookForVersion().GetAwaiter().GetResult();
+            Check(first.NotifyBox.IsChecked==true && first.NotifyPane.Visibility==Visibility.Visible && !first.AboutScroll.IsAncestorOf(first.NotifyPane) && first.CheckVersion.Visibility!=Visibility.Visible && hub.Asked.Count==0,"The welcome offers the notices, and nothing is sent before Continue");
+            first.NotifyBox.IsChecked=false;
+            Press2(first.NotifyBox);
             Press(first.ShowLicense);
             Check(first.AboutText.Text.StartsWith("Microsoft Public License (Ms-PL)") && first.AboutLinks.Visibility!=Visibility.Visible,"The full license can be read first");
             Press(first.AboutBack);
             Press(first.AboutDone);
-            Check(first.Shell.IsEnabled && first.AboutDialog.Visibility!=Visibility.Visible && DisplaySettings.Open(path).Welcomed==MainWindow.WelcomeVersion,"Continue is remembered");
+            Check(!first.Shell.IsEnabled && first.RoleDialog.Visibility==Visibility.Visible && !first.RoleDone.IsEnabled && DisplaySettings.Open(path).Role==null,"After the license, the first start asks for the role without choosing one");
+            if(drawing){Render("role.png",(FrameworkElement)first.Content);Render("role-small.png",(FrameworkElement)first.Content,930,700);}
+            first.RoleHelp.IsChecked=true;
+            Press(first.RoleDone);
+            Check(first.RoleDialog.Visibility!=Visibility.Visible && DisplaySettings.Open(path).Role==Product.Help && first.NavConfig.Visibility!=Visibility.Visible && first.NavGuides.Visibility!=Visibility.Visible,"The role is remembered, and the pages follow at once");
+            Check(first.Shell.IsEnabled && first.AboutDialog.Visibility!=Visibility.Visible && DisplaySettings.Open(path) is {Welcomed:MainWindow.WelcomeVersion,Versions.On:false},"Continue is remembered, with the choice about new versions");
             first.Close();
-            var next=new MainWindow(new LearningStore(),DisplaySettings.Open(path));
-            Check(next.AboutDialog.Visibility!=Visibility.Visible && next.Shell.IsEnabled,"The welcome shows once");
+            var next=new MainWindow(new LearningStore(),DisplaySettings.Open(path)){ProfileStorage=profiles};
+            Check(next.AboutDialog.Visibility!=Visibility.Visible && next.RoleDialog.Visibility!=Visibility.Visible && next.Shell.IsEnabled && next.NavConfig.Visibility!=Visibility.Visible,"The welcome and the question show once");
             next.Close();
             if(drawing)Render("problem.png",(FrameworkElement)Problem.Window(new InvalidOperationException("Sequence contains no elements"),true,DateTimeOffset.Now).Content,600,560);
             folder.Delete(true);
@@ -4212,6 +5525,12 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
         var folder=Directory.CreateTempSubdirectory("eeid-window-");
         var path=Path.Combine(folder.FullName,"window.json");
         var first=DisplaySettings.Open(path);
+        first.Role="Owner";
+        first.Save();
+        Check(DisplaySettings.Open(path).Role==null,"A role that doesn’t exist is asked for again");
+        first.Role=Product.Help;
+        first.Save();
+        Check(DisplaySettings.Open(path).Role==Product.Help,"The role is remembered");
         Check(!first.HideTools,"Every tool is shown until someone asks to hide some");
         first.HideTools=true;
         first.Minimal=true;
@@ -4246,15 +5565,20 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
             "Supported MSI remains preferred");
         Check(!PowerShellHost.Discover(programs,local,@".;bin;\\server\share;C:\Other",p=>!p.StartsWith(programs) && !p.StartsWith(local),
             p=>p==@"C:\Other\pwsh.exe"?null:new Version(7,4)).Any(),"Reject relative, UNC and unidentified shell candidates");
-        var cmd=store.Command(@"C:\Saved scripts\Ops team's [lab].ps1","-TenantId","test","-Guided");
-        Check(cmd.FileName==alias && cmd.ArgumentList.SequenceEqual(["-NoProfile","-NoExit","-File",@"C:\Saved scripts\Ops team's [lab].ps1","-TenantId","test","-Guided"]),
-            "Guided launcher preserves script path and separated arguments");
+        Check(PowerShellHost.Quote("Ops team's \u2019x [lab]")=="'Ops team''s \u2019\u2019x [lab]'","Quotes in a path are kept safe");
     }
 
     static void CheckRegistration(RegistrationResult created)
     {
         byte[] payload=[..created.Tenant.ToByteArray(),..created.Client.ToByteArray(),0];
         Check(RegistrationResult.Decode(created.Tenant,payload)==created,"Registration accepts the expected tenant and client");
+        var other=Guid.NewGuid();
+        var pair=RegistrationResult.Decode(created.Tenant,[..payload,..other.ToByteArray(),1]);
+        Check(pair?.Client==created.Client && pair.Help is {Consent:RegistrationConsent.Granted} help && help.Client==other && help.Tenant==created.Tenant,"A setup for both teams returns both registrations");
+        Check(RegistrationResult.Decode(created.Tenant,[..payload,..Guid.Empty.ToByteArray(),3]) is {Help:null} alone && alone.Client==created.Client,"The first registration can be used when the second one failed");
+        foreach(byte[] wrong in new byte[][]{[..payload,..created.Client.ToByteArray(),1],[..payload,..created.Tenant.ToByteArray(),1],[..payload,..other.ToByteArray(),9],[..payload,1]})
+            try{RegistrationResult.Decode(created.Tenant,wrong);throw new Exception("Wrong second registration accepted");}
+            catch(InvalidDataException){Check(true,"Refuse a second registration that can’t be right");}
         foreach(var invalid in new byte[][] {payload[..12], [..created.Client.ToByteArray(),..created.Tenant.ToByteArray(),0],
             [..created.Tenant.ToByteArray(),..created.Tenant.ToByteArray(),0],[..payload[..32],99]})
         {
@@ -4296,44 +5620,6 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
             using var response=await http.GetAsync(redirect+"?state="+query["state"]+"&"+result,timeout.Token);
             Check(response.IsSuccessStatusCode && (await prompt)==approve,"Consent redirect handles "+(approve?"approval":"denial"));
         }
-    }
-
-    static void CheckInstalledShell()
-    {
-        var host=PowerShellHost.Available().First();
-        var dir=Directory.CreateTempSubdirectory("EEID probe ");
-        var script=Path.Combine(dir.FullName,"Operator's test.ps1");
-        var output=Path.Combine(dir.FullName,"version.txt");
-        try
-        {
-            File.WriteAllText(script,"#Requires -Version 7.4\nparam([string]$Result,[switch]$Guided)\nif($Guided){[IO.File]::WriteAllText($Result,$PSVersionTable.PSVersion.ToString())}");
-            var start=host.Command(script,"-Result",output,"-Guided");
-            start.ArgumentList.Remove("-NoExit");
-            start.WindowStyle=System.Diagnostics.ProcessWindowStyle.Hidden;
-            using var process=System.Diagnostics.Process.Start(start)!;
-            Check(process.WaitForExit(15000) && process.ExitCode==0 && File.Exists(output) &&
-                Version.Parse(File.ReadAllText(output))>=new Version(7,4),"PowerShell launch from "+host.Executable);
-            Console.WriteLine(File.ReadAllText(output));
-            var tenant=Guid.NewGuid();
-            var client=Guid.NewGuid();
-            var probe=Path.GetFullPath(Path.Combine(AppContext.BaseDirectory,"../../../RegistrationChecks.ps1"));
-            foreach(string mode in new[]{"New","Partial","Granted","Missing","Unknown","AdditionalGrants"})
-            {
-                using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(20));
-                var result=RegistrationResult.Run(tenant,pipe=>
-                {
-                    var info=host.Command(probe,"-ProbePipe",pipe,"-ProbeTenant",tenant.ToString(),"-ProbeClient",client.ToString());
-                    info.ArgumentList.Remove("-NoExit");
-                    info.ArgumentList.Add("-Mode");
-                    info.ArgumentList.Add(mode);
-                    info.WindowStyle=System.Diagnostics.ProcessWindowStyle.Hidden;
-                    return System.Diagnostics.Process.Start(info)!;
-                },timeout.Token).GetAwaiter().GetResult();
-                Check(mode=="Partial" ? result==null : result==new RegistrationResult(tenant,client,Enum.Parse<RegistrationConsent>(mode)),
-                    "PowerShell handoff for "+mode);
-            }
-        }
-        finally { File.Delete(output); File.Delete(script); dir.Delete(); }
     }
 
     static Button FindButton(DependencyObject root, string label)
@@ -4405,6 +5691,14 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
                 Check(Federation.Map(pilotFile,1,preset)[0].Status=="Invalid","Reject email-as-subject "+preset.Kind);
             }
             File.Copy(path, Path.Combine(folder, "fixture.csv"), true);
+            var many=Path.Combine(folder,"batch.csv");
+            File.WriteAllText(many,"AccountType,Email,DisplayName,City\n"+string.Concat(Enumerable.Range(1,50).Select(i=>$"{(i%2==0?"Password":"EmailOTP")},p{i}@example.org,Person {i},City {i}\n")));
+            var crowd=Import.Read(many);
+            foreach(bool later in new[]{true,false})
+                File.WriteAllText(Path.Combine(folder,later?"BatchLater.ps1":"BatchPlain.ps1"),ScriptExport.Build(Goal.Provision,null,crowd,[1,2,-1,-1],later:later));
+            var moving=Path.Combine(folder,"batch-update.csv");
+            File.WriteAllText(moving,"Email,City\n"+string.Concat(Enumerable.Range(1,50).Select(i=>$"p{i}@example.org,City {i}\n")));
+            File.WriteAllText(Path.Combine(folder,"BatchUpdate.ps1"),ScriptExport.Build(Goal.Update,null,Import.Read(moving),updates:new(0,false,[new(1,"city")])));
             var creation=ScriptExport.Build(Goal.Provision,null,file,[1,0,-1,-1]);
             Check(creation.Contains("forceChangePasswordNextSignIn = $false") && !creation.Contains("ProtectedData") && !creation.Contains("Excel.Application") && !creation.Contains("WriteAllText") &&
                 creation.Contains("RESET TESTED") && !creation.Contains("OTP PILOT"),"The create script never saves a password and asks for a tested reset");
@@ -4438,7 +5732,7 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
 
         var handler = new Fake();
         using var http = new HttpClient(handler);
-        var graph = new Graph(http, _ => Task.FromResult("fake"), handler.Tenant);
+        var graph = new Graph(http, _ => Task.FromResult("fake"), handler.Tenant){Pause=(_,_)=>Task.CompletedTask};
         await graph.VerifyTenant(default);
         var runner = new Runner(graph);
         await CheckUpdates();
@@ -4446,6 +5740,9 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
         await LagChecks.Run(Check);
         await CreateChecks.Run(Check);
         await ConfigChecks.Run(Check);
+        await SetupChecks.Run(Check);
+        await BackupChecks.Run(Check);
+        await ResetChecks.Run(Check);
         await NameChecks.Run(Check);
         await AzureChecks.Run(Check);
         await ModernChecks.Run(Check);
@@ -4471,7 +5768,7 @@ Check(Shown("GuidePage") && Says("Send 2 welcome emails") && Says("They enter th
         rows[0] = Result.Pending(rows[0].Person);
         await runner.Run(rows, false, Progress, default);
         await runner.Run(rows, true, Progress, default);
-        Check(rows[0].Status == "Unknown" && handler.Posts == 2, "Ambiguous POST never replayed");
+        Check(rows[0].Status == "Created" && handler.Posts == 2, "An ambiguous POST is looked up and never replayed");
         using var report = new StringWriter();
         Import.Report(report, handler.Tenant, rows);
         Check(!report.ToString().Contains('@') && !report.ToString().Contains("SENSITIVE"), "Report excludes input and exceptions");

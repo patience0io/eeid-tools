@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace Eeid;
 
-// The apps in a snapshot are there to compare. Recovery never creates or changes an app.
+// A readable list of the apps, to compare. An import uses their full settings instead.
 internal static class AppList
 {
     internal const string Groups="Assigned groups",People="People assigned directly",Methods="Sign-in methods",SignUp="Sign-up allowed",Asked="API permissions",Granted="Permissions granted to the app",
@@ -110,14 +110,27 @@ public record ConfigChange(Areas Area,string Setting,string? Before,string? Afte
     internal Delta? Operation {get;init;}
     public bool SameTenant {get;init;}
     public string Result {get;set;}="";
-    public bool Writable=>Action is "Update" or "Create basic" or "Upload" or "Create locale" or "Create flow" or "Add attribute";
+    // Why it failed, or what is missing.
+    public string Problem {get;set;}="";
+    // Whether this change is part of the import. Taking something away starts off.
+    public bool Chosen {get;set;}=true;
+    public bool Writable=>Operation?.Method!=null;
+    public bool Picked=>Writable && Chosen;
+    // Sections of the import page, in this order.
+    internal static readonly string[] Groups=["Add","Change","By hand in Entra","Extra here. Tick to take it away","Only in this tenant. Stays as it is","Already the same"];
+    public string Group=>Groups[Action switch{"Same"=>5,"Preserve"=>4,"Remove"=>3,_ when !Writable=>2,"Update" or "Upload"=>1,_=>0}];
+    // What happens with the reason, and what came of it.
+    public string Happens=>Plan+(Operation?.Note is {Length:>0} why?"\n"+why:"");
+    public string Outcome=>Result+(Problem==""?"":"\n"+Problem);
+    public string Note=>Problem!=""?Problem:Operation?.Note??"";
 
     // What the page shows. Before is the destination, After is the snapshot.
-    public string Section=>Area switch{Areas.Branding=>"Company branding",Areas.Flows=>"User flows",Areas.Authentication=>"Email codes",_=>"Apps"};
+    public string Section=>Area switch{Areas.Branding=>"Company branding",Areas.Flows=>"User flows",Areas.Authentication=>"Email codes",Areas.Attributes=>"Custom attributes",Areas.Providers=>"Identity providers",
+        Areas.Groups=>"Groups",Areas.Extensions=>"Extensions",Areas.Themes=>"Themes",Areas.Mfa=>"MFA and sign-in",_=>"Apps"};
     public string Comparison=>Action=="Same"?"Same":Before==null?SameTenant?"Removed":"Missing":After==null?SameTenant?"Added":"Extra":SameTenant?"Changed":"Different";
-    public string Plan=>Action switch{"Same"=>"Already the same","Preserve"=>"Stays as it is","Manual"=>"Change it in Entra","Update"=>"Will be changed","Upload"=>"Will be uploaded",_=>"Will be created"};
-    internal static string Count(string plan)=>plan switch{"Change it in Entra"=>"to change in Entra","Stays as it is"=>"left as they are",_=>plan.ToLowerInvariant()};
-    public string Tone=>Action=="Same" || Action=="Preserve"?"Plain":Writable?"Good":"Warn";
+    public string Plan=>Action switch{"Same"=>"Already the same","Preserve"=>"Stays as it is","Manual"=>"Change it in Entra","Update"=>"Will be changed","Upload"=>"Will be uploaded","Add" or "Add attribute"=>"Will be added","Remove"=>Chosen?"Will be removed":"Extra here",_=>"Will be created"};
+    internal static string Count(string plan)=>plan switch{"Change it in Entra"=>"to change in Entra","Stays as it is"=>"left as they are","Extra here"=>"extra here",_=>plan.ToLowerInvariant()};
+    public string Tone=>Action=="Same" || Action=="Preserve"?"Plain":Writable && Action!="Remove"?"Good":"Warn";
     public string Look=>Comparison switch{"Same"=>"Plain","Added" or "Extra"=>"Good",_=>"Warn"};
     public string Label
     {
@@ -169,6 +182,7 @@ public record ConfigChange(Areas Area,string Setting,string? Before,string? Afte
         if(other==null && Guid.TryParse(value,out _))return "Exists";
         if(Regex.Match(value,@"\A(\S+) · (\d+) bytes · ([0-9A-F]{64})\z") is {Success:true} file)
             return $"{file.Groups[1].Value.Split('/')[1].ToUpperInvariant()} file, {Math.Max(1,int.Parse(file.Groups[2].Value)/1024):N0} KB ({file.Groups[3].Value[..6]})";
+        if(value=="enabledForReportingButNotEnforced")return "Report-only";
         if(Read(value) is not (JsonObject or JsonArray))return value;
         if(value==other)return "Same details";
         if(other==null)return Summary(Read(value));

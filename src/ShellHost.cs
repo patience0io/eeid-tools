@@ -109,7 +109,7 @@ internal sealed class ShellHost
             app=link;
             resend=true;
             unseen=false;
-            outbox.Enqueue((ShellKind.Hello,JsonSerializer.Serialize(new ShellHello(spec,state,opened,screen.Columns,screen.Rows,job==null?null:job with{Script=null},last,takes))));
+            outbox.Enqueue((ShellKind.Hello,JsonSerializer.Serialize(new ShellHello(spec,state,opened,screen.Columns,screen.Rows,job==null?null:job with{Script=null},last,takes,console?.Child.Id??0))));
         }
         news.Release();
         using var gone=CancellationTokenSource.CreateLinkedTokenSource(leaving.Token);
@@ -280,7 +280,7 @@ internal sealed class ShellHost
             if(app!=null)
             {
                 Flush();
-                outbox.Enqueue((ShellKind.News,JsonSerializer.Serialize(new ShellNews(now,why,result,takes))));
+                outbox.Enqueue((ShellKind.News,JsonSerializer.Serialize(new ShellNews(now,why,result,takes,console?.Child.Id??0))));
             }
         }
         news.Release();
@@ -386,7 +386,7 @@ internal sealed class ShellHost
             using var reader=new StreamReader(pipe,new UTF8Encoding(false),false,4096,true);
             await using var writer=new StreamWriter(pipe,new UTF8Encoding(false),4096,true){AutoFlush=true};
             await writer.WriteLineAsync(JsonSerializer.Serialize(new{run=job!=null,name=spec.Name,tenant=spec.Tenant,tenantName=spec.TenantName,
-                domain=spec.Domain,client=spec.Client,user=spec.User}).AsMemory(),gone);
+                domain=spec.Domain,client=spec.Client,user=spec.User,own=spec.Own}).AsMemory(),gone);
             while(await reader.ReadLineAsync(gone) is {} line)
             {
                 using var message=JsonDocument.Parse(line);

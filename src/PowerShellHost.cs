@@ -13,6 +13,9 @@ internal sealed record PowerShellHost(string Executable,string Label)
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         Environment.GetEnvironmentVariable("PATH"),File.Exists,VersionOf);
 
+    // Text as one PowerShell argument. PowerShell treats typographic single quotes as delimiters, too.
+    internal static string Quote(string text)=>"'"+System.Text.RegularExpressions.Regex.Replace(text,"['\u2018-\u201B]","$0$0")+"'";
+
     static Version? VersionOf(string path)
     {
         try
@@ -59,30 +62,5 @@ internal sealed record PowerShellHost(string Executable,string Label)
             else if(versionOf(path) is {} version && version>=new Version(7,4))
                 yield return new(path,"PowerShell "+version);
         }
-    }
-
-    internal ProcessStartInfo Command(string script,params string[] arguments)
-    {
-        var start=new ProcessStartInfo(Executable){UseShellExecute=true,
-            ArgumentList={"-NoProfile","-NoExit","-File",script}};
-        foreach(var arg in arguments)start.ArgumentList.Add(arg);
-        return start;
-    }
-
-    internal static Process Start(string script,params string[] arguments)
-    {
-        foreach(var host in Available())
-        {
-            try
-            {
-                var process=Process.Start(host.Command(script,arguments));
-                return process??throw new InvalidOperationException("Cannot track the PowerShell process.");
-            }
-            catch(Win32Exception ex) when(ex.NativeErrorCode is 2 or 3 or 193)
-            {
-                // A stale alias can disappear between discovery and launch. Never retry a started script.
-            }
-        }
-        throw new Win32Exception(2,Help);
     }
 }

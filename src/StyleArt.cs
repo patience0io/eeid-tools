@@ -11,7 +11,6 @@ internal static class StyleArt
 {
     internal const int Width=1920,Height=1080;
     static Color C(string hex,double alpha=1){var c=(Color)ColorConverter.ConvertFromString(hex);c.A=(byte)Math.Round(255*alpha);return c;}
-    static Brush B(string hex,double alpha=1)=>new SolidColorBrush(C(hex,alpha));
     static Brush Fade(Point from,Point to,params (string hex,double at)[] stops)=>
         new LinearGradientBrush(new GradientStopCollection(stops.Select(s=>new GradientStop(C(s.hex),s.at))),from,to){MappingMode=BrushMappingMode.Absolute};
     static Rect All=>new(0,0,Width,Height);

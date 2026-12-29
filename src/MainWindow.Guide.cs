@@ -112,6 +112,7 @@ public partial class MainWindow
     {
         if(guide==null)return;
         guide.Current=screen;
+        Log.Info("Page",$"{Log.Plain(guide.Title)} > {Log.Plain(screen.Name)}");
         ReturnBorrowed();
         FrameHostedPages(true);
         var page=screen.Page??GuidePage;
@@ -129,6 +130,10 @@ public partial class MainWindow
         screen.Enter?.Invoke();
         UpdateAccess();
     }
+
+    // Checks look at a page without pressing every button before it.
+    internal GuideScreen? OpenStep=>guide?.Current;
+    internal void ShowStep(string name)=>ShowScreen(guide!.Included.Last(s=>s.Name==name));
 
     internal void DrawScreen()
     {
@@ -420,18 +425,22 @@ public partial class MainWindow
 
     void Numbered(Panel body,Dictionary<string,Action>? links,params string[] lines)
     {
-        for(int i=0;i<lines.Length;i++)
-        {
-            var row=new DockPanel{Margin=new Thickness(0,0,0,6)};
-            var badge=new Border{Width=26,Height=26,CornerRadius=new CornerRadius(13),Background=Pale,Margin=new Thickness(0,0,12,0),VerticalAlignment=VerticalAlignment.Top,
-                Child=new TextBlock{Text=(i+1).ToString(),FontSize=13,FontWeight=FontWeights.SemiBold,Foreground=Teal,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center}};
-            DockPanel.SetDock(badge,Dock.Left);
-            row.Children.Add(badge);
-            var text=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
-            Rich(text,lines[i],links:links).Margin=new Thickness(0,2,0,2);
-            row.Children.Add(text);
-            body.Children.Add(row);
-        }
+        for(int i=0;i<lines.Length;i++)NumberedStep(body,i+1,lines[i],links,6);
+    }
+
+    // A numbered step. More can be added below its text.
+    StackPanel NumberedStep(Panel body,int number,string text,Dictionary<string,Action>? links=null,double below=14)
+    {
+        var row=new DockPanel{Margin=new Thickness(0,0,0,below)};
+        var badge=new Border{Width=26,Height=26,CornerRadius=new CornerRadius(13),Background=Pale,Margin=new Thickness(0,0,12,0),VerticalAlignment=VerticalAlignment.Top,
+            Child=new TextBlock{Text=number.ToString(),FontSize=13,FontWeight=FontWeights.SemiBold,Foreground=Teal,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center}};
+        DockPanel.SetDock(badge,Dock.Left);
+        row.Children.Add(badge);
+        var inside=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
+        Rich(inside,text,links:links).Margin=new Thickness(0,2,0,2);
+        row.Children.Add(inside);
+        body.Children.Add(row);
+        return inside;
     }
 
     void OpenWeb(string url)

@@ -6,7 +6,7 @@ using System.Windows.Input;
 namespace Eeid;
 
 public enum HelpTopic { Overview, Apps, Flows, Branding, Profiles, Permissions, Registration, Providers,
-    Assignment, Reports, Reconcile, Mapping, Provision, Automation, Workspace, AppAccess, SecondFactor }
+    Reports, Reconcile, Mapping, Provision, Automation, Workspace, AppAccess, SecondFactor }
 
 public sealed record HelpNote(string Title,string Detail,string Tip);
 
@@ -89,9 +89,6 @@ public sealed class HelpTip:ToggleButton
         HelpTopic.SecondFactor=>new("Why can’t I choose this?",
             "Customers already sign in with an email code, and Microsoft doesn’t accept it as both factors.",
             "To use email codes here, choose Email and password in User experience."),
-        HelpTopic.Assignment=>new("Who can complete the test?",
-            "Choose the PowerShell operator or one user or group already assigned to this app’s registration. A group grants access to its eligible members. The script never adds group members.",
-            "Use a dedicated test identity. A customer who completes sign-up still needs assignment before accessing this app."),
         HelpTopic.Reports=>new("Understand the report scope",
             "The user list shows accounts as they are now. The sign-in report depends on the chosen period and how long Entra keeps your logs.",
             "The sign-in report shows who used the app, not who may use it. See the app’s access for that."),
@@ -103,7 +100,7 @@ public sealed class HelpTip:ToggleButton
             "Choose Custom for a discovered tenant attribute. For another app, choose Directory extension and look up its client ID."),
         HelpTopic.Provision=>new("Create new accounts",
             "Map the sign-in email separately from the profile name. Existing accounts are skipped or flagged for review.",
-            "Try a small file first. To change people who already exist, use Update profiles."),
+            "Try a small file first. To change people who already exist, use Update users."),
         HelpTopic.Automation=>new("Test the runbook separately",
             "These jobs run in Azure Automation, not in this app. They use their own app registration, certificate and permissions.",
             "Run the test plan without ApplyTo first. Grant write access and add a schedule after the counts look right."),

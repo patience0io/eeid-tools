@@ -34,7 +34,7 @@ public partial class MainWindow
         bool Allowed(string scope)=>graph is {} directory && directory.Missing([scope]).Length==0;
         export=new(){App=app,Tenant=graph!.Tenant.Id,Mfa=Allowed("Policy.Read.All"),Consent=Allowed("Directory.Read.All")};
         OpenGuide(new("Apps","Export an app",[
-            new("Contents","What should the export include?","You get two files: a report to read or print, and a snapshot to compare later. Nothing in the tenant changes.",DrawExport)
+            new("Contents","What should the export include?","You get two files: a report to read or print, and one to compare later. Nothing in the tenant changes.",DrawExport)
                 {Next="Export…",Needs=()=>graph?.Tenant.Id==export.Tenant?null:"Connect to the app’s tenant again",Leave=SaveApp},
             new("Saved","The app is exported","",DrawExported){Next="Finish"}
         ]){Need=()=>export.Saved!=null?null:new("Export an app",["Application.Read.All","EventListener.Read.All","IdentityProvider.Read.All","OrganizationalBranding.Read.All",..export.Mfa?["Policy.Read.All"]:Array.Empty<string>(),..export.Consent?["Directory.Read.All"]:Array.Empty<string>()],[]),
@@ -64,12 +64,12 @@ public partial class MainWindow
         string? report=PickExport?.Invoke();
         if(report==null)
         {
-            var dialog=new SaveFileDialog{Filter="Report and snapshot|*.html",FileName=ExportName(app.Name)+".html",Title="Save the report. The snapshot is saved next to it"};
+            var dialog=new SaveFileDialog{Filter="Report and file to compare|*.html",FileName=ExportName(app.Name)+".html",Title="Save the report. The file to compare is saved next to it"};
             if(dialog.ShowDialog(this)!=true)return false;
             report=dialog.FileName;
         }
         string snapshot=Path.ChangeExtension(report,".json");
-        if(File.Exists(snapshot) && !Ask("Replace the snapshot too?",$"{Path.GetFileName(snapshot)} is already in this folder. The report and its snapshot use the same name.","Replace"))return false;
+        if(File.Exists(snapshot) && !Ask("Replace the other file too?",$"{Path.GetFileName(snapshot)} is already in this folder. Both files use the same name.","Replace"))return false;
         return await ExportTo(report);
     }
 
@@ -101,7 +101,7 @@ public partial class MainWindow
         if(export.Saved is not {} saved)return;
         body.Children.Add(FileSummary(Path.GetFileName(export.Report),"The report. Open it in a browser to read or print it.","\uE8A5"));
         body.Children.Add(new Border{Height=10});
-        body.Children.Add(FileSummary(Path.GetFileName(export.File),"The snapshot. Use it under Configuration, Snapshots & recovery, to see what changed.","\uE74E"));
+        body.Children.Add(FileSummary(Path.GetFileName(export.File),"The file to compare. Use it under Configuration, Backup & restore, Compare, to see what changed.","\uE74E"));
         var actions=Actions(body,12);
         void Open(string path)
         {
@@ -112,6 +112,6 @@ public partial class MainWindow
         Action(actions,"Open folder",()=>Open(Path.GetDirectoryName(export.File)!));
         Action(actions,"See what’s inside",()=>ShowSnapshot(saved));
         if(AppList.Gaps(saved) is {Length:>0} gaps)Tip(body,"Couldn’t be read: "+string.Join(", ",gaps)+". Both files say why.",true);
-        Tip(body,"Keep both files private. They hold IDs and settings of your tenant. A snapshot of an app is for comparing. It can’t recreate the app.");
+        Tip(body,"Keep both files private. They hold IDs and settings of your tenant. They describe the app. To be able to put it back, use Backup & restore.");
     }
 }

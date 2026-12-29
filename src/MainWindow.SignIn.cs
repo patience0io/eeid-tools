@@ -66,6 +66,7 @@ public partial class MainWindow
 
     void ShowSignIn(object sender,RoutedEventArgs e)
     {
+        if(helpDesk){if(InventoryList.SelectedItem is InventoryItem row && LiveApp(row))TrySignIn(row);return;}
         if(InventoryList.SelectedItem is not InventoryItem app || !LiveApp(app) || !CanTest(app))return;
         SelectSignInApp(app);
         DisplaySignIn();
@@ -164,11 +165,11 @@ public partial class MainWindow
         List<SignInCard> cards=[];
         if(pages.Count>0)cards.Add(new("QUICK LOOK","Only the sign-in pages","See the user flow and theme.","Nothing to install",[..pages]));
         if(Ends(SignInWay.Start) is {Length:>0} start)cards.Add(new("WHOLE SIGN-IN","Start at the app","Sign in the way a customer does.","Best final check",start));
+        var tester=Ends(SignInWay.Tester);
+        if(tester.Length>0)cards.Add(new("FULL TEST","Every claim","Sign in and read what an app gets.","Needs SSO Test App",tester));
         if(Ends(SignInWay.MyApps) is {Length:>0} mine)cards.Add(new("SHORTCUT","Start from My Apps","Opens the app from Microsoft’s app list.","May use your work account",mine));
-        if(Ends(SignInWay.Tester) is {Length:>0} tester)cards.Add(new("FULL TEST","Every claim","Sign in and read what an app gets.","Needs SSO Test App",tester));
-        else if(flow!=null && !helpDesk)cards.Add(new("FULL TEST","Every claim","Use a test app with the same user flow.","Needs SSO Test App",[new("",null,
-            IsSaml(app)?"SSO Test App can stand in for a SAML app and show the whole answer. The next page has the commands.":
-            "SSO Test App signs in through the same user flow and shows every claim. The next page sets it up. Your own app doesn’t change.")]));
+        if(tester.Length==0 && flow!=null && !helpDesk)cards.Add(new("FULL TEST","Every claim","Use a test app with the same user flow.","Needs SSO Test App",[new("",null,
+            "SSO Test App signs in through the same user flow, with OIDC or SAML, and shows every claim. The next page helps you set it up. Your own app doesn’t change.")]));
         // For SAML, the quick look goes through another app, so the app’s own way comes first.
         return IsSaml(app)?[..cards.OrderBy(card=>card.Tag=="QUICK LOOK")]:[..cards];
     }
@@ -233,7 +234,7 @@ public partial class MainWindow
         bool full=SignInWays.Children.OfType<RadioButton>().Any(c=>c.IsChecked==true && ((SignInCard)c.Tag).Tag=="FULL TEST");
         var from=testingFlow==null?TestSignIn:TestUserFlow;
         HideSignIn();
-        OpenTest(from,flow.Id,saml:full && IsSaml(app),full:full);
+        OpenTest(from,flow.Id,full);
     }
 
     void LaunchSignIn(object sender,RoutedEventArgs e)

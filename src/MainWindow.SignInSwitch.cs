@@ -1,7 +1,6 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
 using Microsoft.Win32;
 
 namespace Eeid;
@@ -17,6 +16,7 @@ public partial class MainWindow
         internal int Column=-1;
         internal SwitchRow[] Rows=[];
         internal bool Checked;
+        internal RunTime Took;
         internal SwitchRow[] Ready=>Rows.Where(r=>r.State==SwitchState.Ready).ToArray();
     }
 
@@ -33,7 +33,7 @@ public partial class MainWindow
             }){Needs=()=>access.On==null?"Choose an option":graph==null?"Connect a tenant to continue":null},
             new("People","Who is it for?","Only customers can be changed. Administrators, guests and work accounts are always left out.",DrawSwitchPeople)
                 {Needs=()=>access.List switch{null=>"Choose an option",false=>access.Chosen==null?access.Found is {Length:>0}?"Choose a person":"Search for a person":null,
-                    _=>access.File==null?"Choose a file":access.Column<0?"Choose the column":access.File.Records.Count>SignInSwitch.Most?$"Use at most {SignInSwitch.Most:N0} rows":null}},
+                    _=>access.File==null?"Choose a file":access.Column<0?"Choose the column":null}},
             new("Check","","",DrawSwitchCheck){Title=SwitchQuestion,Enter=()=>_=CheckSwitch(),Needs=()=>!access.Checked?"Check the list first":access.Ready.Length==0?"There is nobody to change":null,
                 Move=()=>new(access.Ready.Length>1?$"Turn {OnOff} for {access.Ready.Length:N0} people":$"Turn sign-in {OnOff}",ConfirmSwitch)},
             new("Done","","",DrawSwitchDone){Title=()=>{int done=access.Rows.Count(r=>r.State==SwitchState.Done);return $"Sign-in is {OnOff} for {(done==1?access.Rows.Single(r=>r.State==SwitchState.Done).Person:$"{done:N0} people")}";},
@@ -91,7 +91,8 @@ public partial class MainWindow
         plan.Rows=[];
         await Busy("Checking each person…",async ct=>{
             await directory.SwitchAccess(false,ct);
-            await Runner.Waves(rows,r=>r.State==SwitchState.Unchecked,r=>directory.Switch(r,on,false,ct),(done,all)=>Count("Checking each person",done,all),ct);
+            var outcome=await Eeid.Crowd.Run(directory,rows,r=>r.State==SwitchState.Unchecked,r=>directory.Switch(r,on,false,ct),Paced("Checking each person"),ct,r=>r.State==SwitchState.Failed);
+            if(outcome.Halted){Status.Text=outcome.Why;return;}
             if(rows.Any(r=>r.State==SwitchState.Unchecked))throw new OperationCanceledException();
             SignInSwitch.RejectRepeats(rows);
             plan.Rows=rows;
@@ -118,7 +119,10 @@ public partial class MainWindow
         if(access.Ready.Length==0)return;
         Tip(body,access.On==true?"They get back the groups and app access they still have. If someone was blocked for a reason, check those first.":
             "Apps they already have open can keep working until that sign-in ends, usually within an hour.");
-        Action(Actions(body,10),"Save as PowerShell…",SaveSwitchScript);
+        bool fits=access.Ready.Length<=SignInSwitch.Most;
+        var save=Action(Actions(body,10),"Save as PowerShell…",SaveSwitchScript);
+        save.IsEnabled=fits;
+        if(!fits)save.ToolTip=$"A script holds at most {SignInSwitch.Most:N0} people. The app itself has no limit.";
     }
 
     void DrawSwitchRows(StackPanel body)
@@ -145,7 +149,7 @@ public partial class MainWindow
         if(graph==null || running!=null || access.Ready is not {Length:>0} ready)return;
         if(Overlaps(graph,ready.SelectMany(r=>new[]{r.Key,r.Id.ToString()})))return;
         if(ready.Length>1 && !Confirm(graph.Tenant,$"Turn sign-in {OnOff} for {ready.Length:N0} people?",$"Turn sign-in {OnOff}",
-            access.On==true?"They can sign in again, with the groups and app access they still have.":"They can’t sign in to any app until you turn it on again. Their accounts, groups and details stay."))return;
+            (access.On==true?"They can sign in again, with the groups and app access they still have.":"They can’t sign in to any app until you turn it on again. Their accounts, groups and details stay.")+HowLong(ready.Length)))return;
         _=RunSwitch();
     }
 
@@ -156,12 +160,17 @@ public partial class MainWindow
         plan.Issue="";
         var rows=plan.Rows.ToArray();
         bool started=false;
-        await Busy($"Turning sign-in {OnOff}…",async ct=>{
+        await Busy(log:on?"Turning sign-in on":"Turning sign-in off",message:$"Turning sign-in {OnOff}…",action:async ct=>{
             await directory.SwitchAccess(true,ct);
             started=true;
-            await Runner.Waves(rows,r=>r.State==SwitchState.Ready,r=>directory.Switch(r,on,true,ct),(done,all)=>Count($"Turning sign-in {OnOff}",done,all),ct);
-            Status.Text="Finished.";
-        },rows.Length>1?KeepOpen:null);
+            Awake.Keep(true);
+            Outcome outcome;
+            try{outcome=await Eeid.Crowd.Run(directory,rows,r=>r.State==SwitchState.Ready,r=>directory.Switch(r,on,true,ct),Paced($"Turning sign-in {OnOff}"),ct,r=>r.State is SwitchState.Failed or SwitchState.Unsure);}
+            finally{Awake.Keep(false);}
+            plan.Took=outcome.Time;
+            LogResult(rows.Select(r=>r.State));
+            Status.Text=outcome.Halted?outcome.Why:"Finished.";
+        },detail:rows.Length>1?KeepOpen:null);
         if(access!=plan || guide==null)return;
         if(!started){plan.Issue=Status.Text;DrawScreen();return;}
         for(int i=0;i<rows.Length;i++)if(rows[i].State==SwitchState.Ready)rows[i]=rows[i] with{State=SwitchState.Failed,Note="Stopped before it was changed"};
@@ -173,6 +182,7 @@ public partial class MainWindow
     void DrawSwitchDone(StackPanel body)
     {
         DrawSwitchRows(body);
+        DrawTook(body,access.Took,12);
         bool open=access.Rows.Any(r=>r.State is SwitchState.Failed or SwitchState.Unsure);
         if(open)Tip(body,"Not everyone was changed. Checking the list again shows who is left.",true);
         var actions=Actions(body,12);
@@ -191,7 +201,7 @@ public partial class MainWindow
         if(graph==null || access.On is not {} on)return;
         var dialog=ScriptDialog($"EEID-SignIn-{(on?"On":"Off")}.ps1");
         if(dialog.ShowDialog(this)!=true)return;
-        try{File.WriteAllText(dialog.FileName,SignInSwitch.Script(graph.Tenant.Id,graph.ConnectedClient,on,[..access.Ready.Select(r=>r.Id)]));Status.Text="Script saved. It shows a preview first and holds user IDs, so keep it private.";}
+        try{File.WriteAllText(dialog.FileName,SignInSwitch.Script(graph.Tenant.Id,graph.ConnectedClient,on,[..access.Ready.Select(r=>r.Id)]));Status.Text="Script saved. It shows a preview first and holds user IDs, so keep it private.";ScriptSaved(dialog.FileName);}
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){Status.Text="Cannot save the script. Check the folder permissions.";}
     }
 
@@ -207,7 +217,7 @@ public partial class MainWindow
             "They can’t sign in to any app until you turn it on again. Apps they already have open can keep working for up to an hour. Their account, groups and details stay.",$"Turn sign-in {word}"))return;
         var row=new SwitchRow(1,person.Id.ToString(),person.Id,person.Name,person.SignIn);
         string said="";
-        await Busy($"Turning sign-in {word}…",async ct=>{
+        await Busy(log:on?"Turning sign-in on":"Turning sign-in off",message:$"Turning sign-in {word}…",action:async ct=>{
             await directory.SwitchAccess(true,ct);
             SwitchRow[] one=[row];
             await Runner.Waves(one,r=>r.State==SwitchState.Unchecked,r=>directory.Switch(r,on,true,ct),(_,_)=>{},ct);

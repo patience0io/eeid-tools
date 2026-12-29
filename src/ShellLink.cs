@@ -18,6 +18,8 @@ internal sealed record ShellSpec(string Name,Guid Tenant,string TenantName,strin
 {
     // What to run first. Afterwards the tab waits for commands, like any other.
     public ShellJob? Job {get;init;}
+    // Nobody is signed in here. Its scripts sign in by themselves, because they need more than the app may do.
+    public bool Own {get;init;}
     public int Columns {get;init;}=110;
     public int Rows {get;init;}=14;
 }
@@ -34,9 +36,9 @@ internal sealed record ShellJob(string Title)
     public bool Conversion {get;init;}
 }
 
-// Takes: the tab can run a script at its prompt. Result: how the last script ended.
-internal sealed record ShellHello(ShellSpec Spec,ShellState State,DateTimeOffset Started,int Columns,int Rows,ShellJob? Job=null,ShellState? Result=null,bool Takes=false);
-internal sealed record ShellNews(ShellState State,string Note="",ShellState? Result=null,bool Takes=false);
+// Takes: the tab can run a script at its prompt. Result: how the last script ended. Process: its PowerShell, 0 until that has started.
+internal sealed record ShellHello(ShellSpec Spec,ShellState State,DateTimeOffset Started,int Columns,int Rows,ShellJob? Job=null,ShellState? Result=null,bool Takes=false,int Process=0);
+internal sealed record ShellNews(ShellState State,string Note="",ShellState? Result=null,bool Takes=false,int Process=0);
 internal sealed record ShellAsk(int Id,string[] Scopes,bool Browser);
 internal sealed record ShellAnswer(int Id,string? Token=null,DateTimeOffset? Expires=null,string? Error=null);
 

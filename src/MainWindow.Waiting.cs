@@ -16,7 +16,7 @@ public partial class MainWindow
 {
     sealed class Wait
     {
-        internal string Title="",Detail="",Live="",StopText="Stop",StepNote="";
+        internal string Title="",Detail="",Live="",StopText="Stop",StepNote="",Left="";
         internal string[] Steps=[];
         internal int Step,Done,Total;
         internal bool Stopping,Slow;
@@ -44,7 +44,7 @@ public partial class MainWindow
         // comes back at the height it had before reports no new size, so watching sizes isn't enough.
         CompactView.SetPlaced(WaitShade,true);
         CompactView.SetPlaced(WaitCard,true);
-        WaitPanel.LayoutUpdated+=(_,_)=>PlaceWait();
+        WaitPanel.LayoutUpdated+=(_,_)=>{PlacePopups();PlaceWait();};
         // What a task reports at the bottom of the window also shows on the card.
         System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty,typeof(TextBlock)).AddValueChanged(Status,(_,_)=>{
             if(running==null || wait.Stopping)return;
@@ -235,7 +235,7 @@ public partial class MainWindow
         WaitDetail.Visibility=If(WaitDetail.Text!="");
 
         bool plain=browser==null && !wait.Stopping && !wait.Failed;
-        WaitLive.Text=wait.Total>0?$"{wait.Done:N0} of {wait.Total:N0}":wait.Live;
+        WaitLive.Text=wait.Total>0?$"{wait.Done:N0} of {wait.Total:N0}"+(wait.Left==""?"":"\n"+wait.Left):wait.Live;
         WaitLive.Visibility=If(plain && wait.Steps.Length==0 && WaitLive.Text!="");
         Meter.Visibility=If(plain && wait.Total>0);
         (Meter.Maximum,Meter.Value)=(Math.Max(1,wait.Total),Math.Min(wait.Done,wait.Total));
@@ -280,8 +280,8 @@ public partial class MainWindow
     void PlaceWait()
     {
         if(WaitPanel.Visibility!=Visibility.Visible)return;
-        bool covered=new UIElement[]{SignInDialog,DesignPanel,SnapshotPanel,AboutDialog,AccessDialog,FlowDialog,ThemeDialog,ModernDialog,Login}.Any(d=>d.Visibility==Visibility.Visible);
-        double below=covered?0:Foot.ActualHeight+(ShellPanel.Visibility==Visibility.Visible?ShellPanel.ActualHeight:0);
+        bool covered=new UIElement[]{SignInDialog,DesignPanel,SnapshotPanel,AboutDialog,PreferencesDialog,AccessDialog,FlowDialog,ThemeDialog,ModernDialog,Login}.Any(d=>d.Visibility==Visibility.Visible);
+        double below=covered?ScriptPopups.Max(p=>p.Margin.Bottom):Foot.ActualHeight+(ShellPanel.Visibility==Visibility.Visible?ShellPanel.ActualHeight:0);
         WaitShade.Margin=new Thickness(0,0,0,below);
         // With a tall PowerShell panel, the card may stand in front of it.
         bool fits=WaitCard.ActualHeight+32<=WaitPanel.ActualHeight-below;

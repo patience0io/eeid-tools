@@ -7,7 +7,7 @@ Builds the app and runs every check.
 All checks use made-up tenants and a simulated Microsoft Graph. Nothing signs in, and no tenant is contacted.
 
 1. Desktop checks: Checks.exe drives the real window. It also writes the PowerShell scripts that step 3 runs.
-2. At the same time, in separate copies: the page check (nothing cut off at any size, every control has a name,
+2. At the same time, in separate copies: large files against a made-up tenant with Microsoft's limits, the page check (nothing cut off at any size, every control has a name,
    all text is readable), the message after an unexpected error, and real PowerShell tabs with a stand-in for the
    Microsoft Graph module. The close and reopen check runs separately after these finish.
 3. The PowerShell suites, side by side.
@@ -45,6 +45,8 @@ function Show-Result($name,$code,$lines,$seconds) {
 try {
     $desktop=@(
         @{ Name='Desktop'; Folder=$output; Arguments=@() }
+        @{ Name='Large files'; Folder="$work/bulk"; Arguments=@('--bulk') }
+        @{ Name='A file of 100,000'; Folder="$work/proof"; Arguments=@('--proof') }
         @{ Name='Pages'; Folder="$work/pages"; Arguments=@('--fits') }
         @{ Name='Unexpected error'; Folder="$work/problem"; Arguments=@('--problem') }
         @{ Name='PowerShell tabs'; Folder="$work/tabs"; Arguments=@('--tabs') }
@@ -53,7 +55,7 @@ try {
     foreach ($part in $desktop | Select-Object -Skip 1) { Copy-Item $output $part.Folder -Recurse }
     # Opening and closing a full window competes for layout time with the other WPF suites.
     # Give it its own turn so the initial terminal prompt is rendered at the final panel size.
-    $desktop | ForEach-Object -ThrottleLimit 4 -Parallel {
+    $desktop | ForEach-Object -ThrottleLimit 5 -Parallel {
         $time=[Diagnostics.Stopwatch]::StartNew()
         Set-Location $_.Folder
         $lines=& ./Checks.exe @($_.Arguments) 2>&1 | ForEach-Object { "$_" }

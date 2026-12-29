@@ -1,7 +1,6 @@
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Identity.Client;
@@ -35,7 +34,7 @@ public sealed partial class Graph(HttpClient http, Func<CancellationToken, Task<
 {
     // When a change was last sent, for the message after an unexpected error.
     internal static DateTimeOffset? LastChange { get; private set; }
-    internal sealed class Watch() : DelegatingHandler(new HttpClientHandler { AllowAutoRedirect = false })
+    internal sealed class Watch(HttpMessageHandler? inner = null) : Log.Wire(inner ?? new HttpClientHandler { AllowAutoRedirect = false })
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
@@ -54,7 +53,7 @@ public sealed partial class Graph(HttpClient http, Func<CancellationToken, Task<
     // A token for a PowerShell tab. It ends by itself after about an hour. The sign-in stays in this app.
     internal Func<string[],bool,CancellationToken,Task<ShellAnswer>>? Share {get;set;}
 
-    Func<string[], CancellationToken, Task>? authorize;
+    internal Func<string[], CancellationToken, Task>? authorize;
 
     // Delegated permissions Entra has reported in this session's tokens. Null when unknown, so nothing is called missing.
     IReadOnlySet<string>? granted;
@@ -78,11 +77,11 @@ public sealed partial class Graph(HttpClient http, Func<CancellationToken, Task<
         await VerifyTenant(ct);
     }
 
-    internal async Task ProvisioningAccess(Goal mode, bool apply, CancellationToken ct, UpdateField[]? more = null)
+    internal async Task ProvisioningAccess(Goal mode, bool apply, CancellationToken ct, UpdateField[]? more = null, bool later = false)
     {
         var tool = ScriptExport.For(mode);
         List<string> scopes = ["Organization.Read.All", ..tool.ReadScopes];
-        if (apply && mode == Goal.Provision) scopes.Add("User.Create");
+        if (apply && mode == Goal.Provision) scopes.AddRange(later ? ["User.Create", "User.ManageIdentities.All"] : ["User.Create"]);
         bool custom=more?.Any(f=>f.Extension)==true;
         if(custom)scopes.Add("Application.Read.All");
         if (authorize != null) await authorize(scopes.ToArray(),ct);
@@ -103,7 +102,18 @@ public sealed partial class Graph(HttpClient http, Func<CancellationToken, Task<
     {
         // The window gets the page first. Then it can still offer the link when no browser opens.
         var options=new SystemWebViewOptions{OpenBrowserAsync=page=>{Browser?.Invoke(page);OpenPage(page);return Task.CompletedTask;}};
-        try{return await request.WithUseEmbeddedWebView(false).WithSystemWebViewOptions(options).ExecuteAsync(ct);}
+        Log.Info("Sign-in","Waiting for the browser");
+        try
+        {
+            var answer=await request.WithUseEmbeddedWebView(false).WithSystemWebViewOptions(options).ExecuteAsync(ct);
+            Log.Info("Sign-in",$"Done in the browser, {answer.Scopes.Count()} permissions");
+            return answer;
+        }
+        catch(Exception e)
+        {
+            if(ct.IsCancellationRequested)Log.Info("Sign-in","Stopped");else Log.Warn("Sign-in","Not finished  "+Log.Why(e));
+            throw;
+        }
         finally{Browser?.Invoke(null);}
     }
 
@@ -176,6 +186,9 @@ public sealed partial class Graph(HttpClient http, Func<CancellationToken, Task<
 
     async Task<JsonElement> Send(string path, CancellationToken ct, object? body = null, HttpMethod? method = null, bool beta=false, string? locale=null)
     {
+        // During a large job, small requests travel together.
+        if (bulk is { } many && !beta && locale == null && path.StartsWith("users", StringComparison.Ordinal) | path.StartsWith("groups/", StringComparison.Ordinal) | path.StartsWith("servicePrincipals/", StringComparison.Ordinal) | path.StartsWith(Bin, StringComparison.Ordinal))
+            return await many.Send(path, method ?? (body == null ? HttpMethod.Get : HttpMethod.Post), body, ct);
         using var request = new HttpRequestMessage(method ?? (body == null ? HttpMethod.Get : HttpMethod.Post),
             "https://graph.microsoft.com/" + (beta ? "beta/" : "v1.0/") + path);
         if (path.Contains("$count=true",StringComparison.Ordinal))
@@ -203,25 +216,39 @@ public sealed partial class Graph(HttpClient http, Func<CancellationToken, Task<
     async Task<GraphError> Refusal(HttpRequestMessage request, HttpResponseMessage response, CancellationToken ct)
     {
         var retry = response.Headers.RetryAfter;
-        string code = "", said = "", trace = response.Headers.TryGetValues("request-id", out var ids) && Guid.TryParse(ids.FirstOrDefault(), out var id) ? id.ToString() : "";
+        string code = "", said = ""; string trace = response.Headers.TryGetValues("request-id", out var ids) && Guid.TryParse(ids.FirstOrDefault(), out var id) ? id.ToString() : "";
         try
         {
             using var problem = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
-            if (problem.RootElement.GetProperty("error").GetProperty("code").GetString() is { Length: > 0 and < 80 } text &&
-                text.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '-')) code = text;
-            if (problem.RootElement.GetProperty("error").TryGetProperty("message", out var words) && words.GetString() is { } sentence)
-            {
-                said = string.Concat(sentence.Replace(expected.ToString(), "(tenant)", StringComparison.OrdinalIgnoreCase).Select(c => char.IsControl(c) ? ' ' : c)).Trim();
-                if (said.Length > 300) said = said[..300] + "…";
-            }
+            (code, said) = Said(problem.RootElement);
         }
-        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException or HttpRequestException) { }
+        catch (Exception e) when (e is JsonException or HttpRequestException) { }
         string shown = request.RequestUri!.AbsolutePath.Split('/', 3)[^1];
         if (shown.StartsWith("organization/") && shown.Split('/', 3) is [_, _, var rest]) shown = rest;
         return new GraphError((int)response.StatusCode, retry?.Delta ?? (retry?.Date - DateTimeOffset.UtcNow), $"{request.Method} {shown}", code, said, trace);
     }
 
+    // The code and words of a refusal, from a single answer or from one in a group of answers.
+    (string Code, string Said) Said(JsonElement body)
+    {
+        string code = "", said = "";
+        try
+        {
+            var error = body.GetProperty("error");
+            if (error.GetProperty("code").GetString() is { Length: > 0 and < 80 } text &&
+                text.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '.' or '-')) code = text;
+            if (error.TryGetProperty("message", out var words) && words.GetString() is { } sentence)
+            {
+                said = string.Concat(sentence.Replace(expected.ToString(), "(tenant)", StringComparison.OrdinalIgnoreCase).Select(c => char.IsControl(c) ? ' ' : c)).Trim();
+                if (said.Length > 300) said = said[..300] + "…";
+            }
+        }
+        catch (Exception e) when (e is KeyNotFoundException or InvalidOperationException) { }
+        return (code, said);
+    }
+
     internal Task<JsonElement> Profile(Guid id, IEnumerable<string> fields, CancellationToken ct) =>
+        sweep?.Ask(Sweep.Id(id)) is { } seen ? seen.Count == 1 ? Task.FromResult(seen[0]) : Task.FromException<JsonElement>(new GraphError(404)) :
         Send($"users/{id}?$select=id,{string.Join(",", fields)}", ct);
 
     internal Task Patch(Guid id, Dictionary<string,object> changes, CancellationToken ct) =>
@@ -292,21 +319,25 @@ public sealed partial class Graph(HttpClient http, Func<CancellationToken, Task<
         return new(flow,goal,selected.Kind==SignInKind.EmailOtp,selected.Kind==SignInKind.Password);
     }
 
-    internal async Task<(string? Issue,bool SameId)> CheckSource(Person person,Goal goal,CancellationToken ct)
+    internal async Task<(string? Issue,(string Tag,string Detail) Outlook,bool NoContact)> CheckSource(Person person,Goal goal,CancellationToken ct)
     {
-        var user=await Profile(person.SourceObjectId!.Value,
-            ["identities","accountEnabled","userType","onPremisesSyncEnabled","mail","userPrincipalName","creationType"],ct);
-        return (SourceIssue(user,person,goal,Tenant.Issuer),KeepsId(user,goal));
+        var user=await Profile(person.SourceObjectId!.Value,SourceFields,ct);
+        return (SourceIssue(user,person,goal,Tenant.Issuer),Switcher.Outlook(user,goal),NoContact(user));
     }
 
-    // Entra can add a password sign-in only to an account that already has one. Everyone else gets a new account.
-    internal static bool KeepsId(JsonElement user,Goal goal)=>goal==Goal.ToOtp ||
+    internal static readonly string[] SourceFields=["identities","accountEnabled","userType","onPremisesSyncEnabled","mail","userPrincipalName","creationType"];
+
+    // Entra gives a password sign-in only to an account that was made with one, even when it was replaced since.
+    // Everyone else gets a new account. Tried in a real tenant on 27 December 2026.
+    internal static bool KeepsId(JsonElement user,Goal goal)=>goal==Goal.ToOtp || MadeLocal(user) ||
         user.GetProperty("identities").EnumerateArray().Any(i=>i.GetProperty("signInType").GetString() is "emailAddress" or "userName");
 
-    internal static string? SourceIssue(JsonElement user,Person person,Goal goal,string domain)
+    // Going back leaves a username where it was. Next to an email code it doesn't make Entra ask for a password.
+    internal static string? SourceIssue(JsonElement user,Person person,Goal goal,string domain,bool back=false)
     {
         static string? Field(JsonElement obj,string name)=>obj.TryGetProperty(name,out var field)?field.GetString():null;
         static bool Same(string? a,string? b)=>string.Equals(a,b,StringComparison.OrdinalIgnoreCase);
+        if(IsReplaced(user))return Switcher.Replaced;
         if(user.GetProperty("id").GetGuid()!=person.SourceObjectId || !user.GetProperty("accountEnabled").GetBoolean() ||
             Field(user,"userType")!="Member" || Field(user,"creationType") is "Invitation" or "EmailVerified" ||
             user.TryGetProperty("onPremisesSyncEnabled",out var sync) && sync.ValueKind==JsonValueKind.True)
@@ -315,9 +346,9 @@ public sealed partial class Graph(HttpClient http, Func<CancellationToken, Task<
         string? upn=Field(user,"userPrincipalName"),mail=Field(user,"mail");
         bool replace=goal==Goal.ToPassword;
         int Count(string type)=>ids.Count(i=>Field(i,"signInType")==type);
-        if(!replace && Count("userName")>0)return "Has a username. Change this person by hand";
+        if(!replace && !back && Count("userName")>0)return "Has a username. Change this person by hand";
         // Someone with an email code and a password sign-in for the same address can be changed in place.
-        int extra=replace?Count("emailAddress")+Count("userName"):0;
+        int extra=replace?Count("emailAddress")+Count("userName"):ids.Count(i=>IsCode(i) && Same(Field(i,"issuerAssignedId"),person.Email))+Count("userName");
         if(ids.Length!=2+extra || extra>0 && (Count("emailAddress")>1 || Count("userName")>1 ||
                 ids.Any(i=>Field(i,"signInType")=="emailAddress" && !Same(Field(i,"issuerAssignedId"),person.Email))) || string.IsNullOrEmpty(upn) ||
            ids.Count(i=>Field(i,"signInType")=="userPrincipalName" && Same(Field(i,"issuer"),domain) &&
@@ -333,27 +364,37 @@ public sealed partial class Graph(HttpClient http, Func<CancellationToken, Task<
     // Password and email code customers keep the same address in different places.
     internal async Task<Guid?> FindEmail(string email,CancellationToken ct)
     {
-        var local=await Find(email,ct);
-        var otp=await Lookup(email,"mail",ct);
+        var (local,otp)=await Both(email,ct);
         return local!=null && otp!=null && local!=otp?throw new GraphError(409):local??otp;
+    }
+
+    // Side by side in a large job. Otherwise one after the other.
+    async Task<(Guid? Local,Guid? Otp)> Both(string email,CancellationToken ct)
+    {
+        var local=Find(email,ct);
+        if(bulk==null)await local;
+        var otp=Lookup(email,"mail",ct);
+        await Task.WhenAll(local,otp);
+        return (local.Result,otp.Result);
     }
 
     public async Task<Guid?> Match(Person person,CancellationToken ct)
     {
-        var local=await Find(person.Email,ct);
-        var otp=await Lookup(person.Email,"mail",ct);
+        var (local,otp)=await Both(person.Email,ct);
         if(person.Username is {} username && await UsernameOwner(username,ct) is Guid holder && holder!=local)throw new GraphError(409);
         if (local!=null && otp!=null && local!=otp) throw new GraphError(409);
         if (person.AccountType=="Existing") return local ?? otp;
         if (local!=null || otp!=null) return local ?? otp;
         if (person.AccountType=="Federated" &&
             await Lookup(person.SourceObjectId.ToString()!,person.Issuer(Tenant),ct) is Guid linked) return linked;
+        if(sweep?.Ask(Sweep.Mail(person.Email)) is {} seen)return Only(seen);
         return await OneUser($"mail eq '{person.Email.Replace("'","''")}'",ct);
     }
 
     Task<Guid?> Lookup(string email,string issuer,CancellationToken ct)
     {
         static string Quote(string value) => value.Replace("'", "''");
+        if(sweep?.Ask(Sweep.Who(issuer,email)) is {} seen){try{return Task.FromResult(Only(seen));}catch(GraphError e){return Task.FromException<Guid?>(e);}}
         return OneUser($"identities/any(i:i/issuerAssignedId eq '{Quote(email)}' and i/issuer eq '{Quote(issuer)}')",ct);
     }
 
@@ -379,7 +420,7 @@ public sealed partial class Graph(HttpClient http, Func<CancellationToken, Task<
 
     public async Task<Guid> Create(Person p, CancellationToken ct)
     {
-        if (p.AccountType!="Password")
+        if (p.AccountType!="Password" && !p.Later)
         {
             var identity = new { signInType="federated", issuer=p.Issuer(Tenant),
                 issuerAssignedId=p.AccountType=="EmailOTP" ? p.Email : p.SourceObjectId.ToString() };
@@ -389,10 +430,6 @@ public sealed partial class Graph(HttpClient http, Func<CancellationToken, Task<
             var created=await Send("users",ct,account);
             return created.GetProperty("id").GetGuid();
         }
-        // Entra needs a password. This one is random and never stored: customers set their own with Forgot password.
-        string password;
-        do { password=RandomNumberGenerator.GetString("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!_%",24); }
-        while(!password.Any(char.IsUpper) || !password.Any(char.IsLower) || !password.Any(char.IsDigit) || !password.Any(c=>"!_%".Contains(c)));
         var identities=new List<object>{new { signInType="emailAddress",issuer=Tenant.Issuer,issuerAssignedId=p.Email }};
         if(p.Username is {} alias)
         {
@@ -401,8 +438,10 @@ public sealed partial class Graph(HttpClient http, Func<CancellationToken, Task<
         }
         var body=Account(p);
         body["identities"]=identities;
+        // The contact email is a field of its own. Don't rely on Entra to fill it in from the sign-in.
+        body["mail"]=p.Email;
         body["passwordPolicies"]="DisablePasswordExpiration";
-        body["passwordProfile"]=new{forceChangePasswordNextSignIn=false,password};
+        body["passwordProfile"]=new{forceChangePasswordNextSignIn=false,password=RandomPassword()};
         var result = await Send("users", ct, body);
         var id=result.GetProperty("id").GetGuid();
         if (id==Guid.Empty) throw new InvalidOperationException();

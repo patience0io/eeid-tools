@@ -4,6 +4,12 @@ The app needs an **app registration** in your external tenant. It signs you in t
 
 No tenant yet? Use the [New tenant wizard](new-tenant-wizard.md).
 
+## Choose what you see
+
+The first time, the app asks what you use it for: **Full administration** or **Help desk**. The [help desk](#the-help-desk) sees a shorter menu with only its own tools. You can change it at any time under **Preferences → Show tools for**, without signing in again.
+
+This only changes what you see. What you can do depends on the app registration and on your Entra role.
+
 ## Connect with an existing registration
 
 1. Choose **Connect a tenant**.
@@ -17,7 +23,7 @@ Only external tenants in the public cloud are accepted.
 
 ## Create the registration
 
-Choose **Connect a tenant → Guided setup**. Pick the tasks your team needs. The setup lists the permissions that come with them, and you can open a row to see why each one is needed. Start small: you can add more later.
+Choose **Connect a tenant → Guided setup**, and then who it is for: **Administrators**, **Help desk** or [**Both**](#set-up-both-teams). Pick the tasks your team needs. The setup lists the permissions that come with them, and you can open a row to see why each one is needed. Start small: you can add more later.
 
 **Select all** leaves out the permissions with the widest reach. Those need their own tick.
 
@@ -25,7 +31,7 @@ Choose **Connect a tenant → Guided setup**. Pick the tasks your team needs. Th
 
 You need PowerShell 7.4 or later and [Microsoft.Graph.Authentication](powershell.md#before-you-start).
 
-1. Choose **PowerShell (MgGraph)**, enter the tenant ID and choose **Run in PowerShell**. To read the script first, choose **Save script as**.
+1. Choose **PowerShell (MgGraph)**, enter the tenant ID and choose **Run in PowerShell**. It runs in a tab at the bottom of the window. To read the script first, choose **Save script as**.
 2. Sign in as an administrator. The script shows the tenant and everything it would change.
 3. Type the tenant's domain to approve, and sign in again with the same account.
 4. If you chose it, Microsoft's consent page opens. Read the permissions before you accept, because they apply to the whole tenant.
@@ -68,10 +74,57 @@ Choose **Microsoft Entra portal** in the setup for a step-by-step version. In sh
 | | Full administration | Help desk |
 | --- | --- | --- |
 | Meant for | People who run the tenant | People who help customers |
-| Shows | Everything | Users, group members, app access, sign-in tests and the user report |
+| Shows | Everything | [A shorter menu](#the-help-desk): people, group members, app access and sign-in tests |
 | Suggested name | EEID Tools - Full administration | EEID Tools - Help desk |
 
-Use a separate registration for each, with its own permissions and its own people. The choice only sets which pages you see. What someone can really do depends on the registration's permissions and on their Entra role.
+Use a separate registration for each, with its own permissions and its own people. What someone can really do depends on the registration's permissions and on their Entra role.
+
+### Set up both teams
+
+In the guided setup, choose **Both**. It uses PowerShell.
+
+1. Check the tasks for administrators, and then the tasks for the help desk. The usual ones are ticked.
+2. Choose **Run in PowerShell**. The script shows both registrations first. You confirm and sign in once for both.
+3. Approve the permissions in your browser. Microsoft asks once for each registration, so its page opens twice.
+4. The app connects you as an administrator. On the last page, **Add people to the group** and **Copy message for the help desk**.
+
+Each team gets its own registration and its own operator group, and both require assignment. If the second one fails, you can go on with the first.
+
+Are you already connected as an administrator? Choose **Configuration → Set up help desk access**. It does only the help desk's part, also when an earlier setup stopped halfway.
+
+## The help desk
+
+People who chose **Help desk** see Overview, Users, Groups and Apps. A tool that their registration has no permission for is left out.
+
+![The help desk's Overview with a search box, six tasks and the number of users, groups and apps](images/help-desk.png)
+
+| Task | What it does |
+| --- | --- |
+| Search | Finds people, groups and apps by name, address or ID, and offers what you can do with each one. <kbd>Ctrl</kbd>+<kbd>K</kbd> opens it. Administrators have it too, and also find user flows |
+| Find a person | Shows their details and groups |
+| Create users, Update users | One person, or a list from a CSV |
+| Add to a group, Remove from a group | One person, or a list. The groups that decide who can use this app can't be changed from the search |
+| Test a sign-in | Opens an app in a private window, the way a customer does |
+| Change how they sign in | Only when an administrator allowed it |
+| Turn sign-in on or off | For one person, on their page. Only when an administrator allowed it |
+
+### Ask for access
+
+Choose **Ask your administrator** on the start page or under **Connect a tenant**. Tick what your team needs. Then copy the message and save the script to go with it. The message explains the app, gives a reason for each permission, and offers three ways to set it up: with the app, with the script, or by hand.
+
+The administrator sends back a message with the name of the tenant and two IDs. Choose **Connect a tenant** and paste all of it. The app finds the IDs.
+
+Need more later? **Ask your administrator** at the end of Overview writes a request with only what is missing.
+
+### Which Entra role they need
+
+| Task | Role |
+| --- | --- |
+| Find people, see apps | [Directory Readers](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference#directory-readers) |
+| Create and update users, change group members, turn sign-in on or off | [User Administrator](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference#user-administrator) |
+| Change how someone signs in | User Administrator, and [External ID User Flow Administrator](https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference#external-id-user-flow-administrator) to read the user flows |
+
+The Helpdesk Administrator role isn't enough to create or update people. These roles come from Microsoft's documentation, so try them with one person before you rely on them.
 
 ## Saved profiles
 
@@ -85,7 +138,7 @@ A profile remembers the name, the two IDs and the kind of access. It is saved af
 
 ## Missing access
 
-When you are connected, the app compares the permissions of your app registration with what each tool needs:
+When you are connected, the app compares the permissions of your app registration with what each tool needs. The help desk doesn't see tools it can't use. Administrators see a mark:
 
 | Mark | What it means |
 | --- | --- |

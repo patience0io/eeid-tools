@@ -46,7 +46,7 @@ internal sealed class AzureFake:HttpMessageHandler,IAzureSignIn
     void IDisposable.Dispose()=>Disposed=true;
     protected override void Dispose(bool disposing){}
 
-    internal Azure Client(Func<Guid,CancellationToken,Task<string>> token)=>new(new HttpClient(this),token){Pace=TimeSpan.Zero};
+    internal Azure Client(Func<Guid,CancellationToken,Task<string>> token)=>new(new HttpClient(new Graph.Watch(this)),token){Pace=TimeSpan.Zero};
 
     static HttpResponseMessage Json(object value,HttpStatusCode code=HttpStatusCode.OK)=>new(code){Content=JsonContent.Create(value)};
     static HttpResponseMessage List(IEnumerable<object> rows)=>Json(new{value=rows});
@@ -167,7 +167,7 @@ internal sealed class JobTenant:HttpMessageHandler
 
     internal Graph Directory()
     {
-        var graph=new Graph(new HttpClient(this),_=>Task.FromResult("graph"),Tenant);
+        var graph=new Graph(new HttpClient(new Graph.Watch(this)),_=>Task.FromResult("graph"),Tenant);
         Task.Run(()=>graph.VerifyTenant(default)).GetAwaiter().GetResult();
         return graph;
     }

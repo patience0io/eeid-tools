@@ -79,14 +79,14 @@ sealed class LearningChecks:HttpMessageHandler,IMsalHttpClientFactory,ICustomWeb
         var broken=LearningStore.Open(path);
         broken.Save();
         check(broken.Unavailable && File.ReadAllText(path)=="{","Unreadable progress is preserved and the wizard works for the session only");
-        File.WriteAllText(path,"{\"Plans\":{\""+tenant+"\":{\"Step\":9}}}");
+        File.WriteAllText(path,"{\"Plans\":{\""+tenant+"\":{\"Step\":10}}}");
         check(LearningStore.Open(path).Unavailable,"Progress with an unknown step isn’t guessed at");
         File.Delete(path);
 
         check(LearningStore.Open(path) is {Unavailable:false,Plans.Count:0,Last:var last} && last==Guid.Empty,"Without saved progress the wizard starts fresh");
         directory.Delete(true);
 
-        var graph=new Graph(new HttpClient(this,false),_=>Task.FromResult("fixture"),tenant);
+        var graph=new Graph(new HttpClient(new Graph.Watch(this),false),_=>Task.FromResult("fixture"),tenant);
         await graph.VerifyTenant(default);
         var live=await graph.Discover(_=>{},default,helpDesk:true,labOnly:true);
         check(LearningReview.Assess(plan,tenant,live,null).Ready && !LearningReview.Assess(plan,tenant,live with{Items=[..live.Items.Select(x=>x with{LabRedirect=false})]},null).Ready,"Live Graph response supports lab preflight");

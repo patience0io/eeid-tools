@@ -5,4 +5,4 @@ if (!('Eeid.Archive.Snapshot' -as [type])) {
 '@
 }
 if (!$Areas.Count) { throw 'Choose at least one area.' }
-$Areas = @('branding','flows','authentication' | Where-Object { $Areas -contains $_ })
+$Areas = @('branding','flows','authentication','apps','attributes','providers','groups','extensions','themes','mfa','claims' | Where-Object { $Areas -contains $_ })

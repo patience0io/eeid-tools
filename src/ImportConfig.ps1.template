@@ -3,31 +3,102 @@ function Read-LivePlan {
     Get-SnapshotPlan $script:baseline
 }
 
-function Send-ConfigChange($Row) {
-    $op=$script:operations[$Row.Index]
-    $argsMap=@{Method=$op.Method; Uri="https://graph.microsoft.com/v1.0/"+$op.Path; OutputType='HttpResponseMessage'; SkipHttpErrorCheck=$true}
-    if ($op.Path -eq $brandPath) { $argsMap.Headers=@{'Accept-Language'='0'} }
+$made=[Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
+$gone=[Collections.Generic.HashSet[string]]::new()
+function Test-ConfigLink([string[]]$Link) {
+    $next='https://graph.microsoft.com/'+$(if ($Link[0].StartsWith('beta/')) { '' } else { 'v1.0/' })+$Link[0]
+    while ($next) {
+        $response=Invoke-MgGraphRequest -Method GET -Uri $next -OutputType HttpResponseMessage -SkipHttpErrorCheck
+        try {
+            if ([int]$response.StatusCode -ne 200) { return $false }
+            $page=$response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json
+        } finally { $response.Dispose() }
+        if (@($page.value).appId -contains $Link[1]) { return $true }
+        $next=$page.'@odata.nextLink'
+        if ($next -and !([string]$next).StartsWith('https://graph.microsoft.com/')) { return $false }
+    }
+    $false
+}
+# Nobody can sign in to an app without its flow, so every new link is looked up once more. One that Entra didn't keep is made again.
+function Confirm-ConfigLinks($Rows) {
+    foreach ($row in $Rows) {
+        if ($row.Result -ne 'Applied') { continue }
+        $link=[Eeid.Archive.Steps]::Link($script:operations[$row.Index],$made)
+        if (!$link) { continue }
+        for ($attempt=0;!(Test-ConfigLink $link);$attempt++) {
+            if ($attempt -ge 3) {
+                $row.Result='Not linked'
+                Write-Warning "$($row.Setting): Entra doesn't show this link. Choose it on the app's page."
+                break
+            }
+            Start-Sleep -Seconds (2*($attempt+1))
+            if ($attempt -ne 1) { continue }
+            $body=@{'@odata.type'='#microsoft.graph.authenticationConditionApplication';appId=$link[1]} | ConvertTo-Json -Compress
+            $uri='https://graph.microsoft.com/'+$(if ($link[0].StartsWith('beta/')) { '' } else { 'v1.0/' })+$link[0]
+            (Invoke-MgGraphRequest -Method POST -Uri $uri -Body $body -ContentType application/json -OutputType HttpResponseMessage -SkipHttpErrorCheck).Dispose()
+        }
+    }
+}
+function Send-ConfigPart($op) {
+    $path=[Eeid.Archive.Steps]::Fill($op.Path,$made,$false)
+    $argsMap=@{Method=$op.Method; Uri='https://graph.microsoft.com/'+$(if ($path.StartsWith('beta/')) { '' } else { 'v1.0/' })+$path; OutputType='HttpResponseMessage'; SkipHttpErrorCheck=$true}
+    if ($path -eq $brandPath) { $argsMap.Headers=@{'Accept-Language'='0'} }
+    elseif ($op.Language) { $argsMap.Headers=@{'Accept-Language'=$op.Language} }
     $temp=$null
     try {
-        if ($op.Method -eq 'PUT') {
+        if ($op.Method -eq 'PUT' -and $op.MediaType) {
             $temp=[IO.Path]::GetTempFileName()
             [IO.File]::WriteAllBytes($temp,[Convert]::FromBase64String($op.Payload))
             $argsMap.InputFilePath=$temp
             $argsMap.ContentType=$op.MediaType
-        } else {
-            $argsMap.Body=$op.Payload
+        } elseif ($op.Payload) {
+            $argsMap.Body=[Eeid.Archive.Steps]::Fill([Eeid.Archive.Steps]::Layout($op.Payload,$gone),$made,$true)
             $argsMap.ContentType='application/json'
         }
-        $response=Invoke-MgGraphRequest @argsMap
-        try {
-            $expected=if ($op.Method -eq 'POST' -and $op.Action -ne 'Add attribute') { 201 } else { 204 }
-            if ([int]$response.StatusCode -ne $expected) { throw 'Unconfirmed configuration write.' }
-        } finally { $response.Dispose() }
+        # A new object can take a while to show on every Graph server.
+        $young=[Eeid.Archive.Steps]::Needs($op,'new').Length -gt 0
+        $link=[Eeid.Archive.Steps]::Link($op,$made)
+        for ($attempt=0;;$attempt++) {
+            $response=Invoke-MgGraphRequest @argsMap
+            try {
+                $code=[int]$response.StatusCode
+                # A link is there or it isn't, so after a refusal or an unclear answer it can be looked up.
+                if ($link -and $code -ge 400 -and $code -notin 401,403,429 -and (Test-ConfigLink $link)) { return }
+                if ($code -eq 429 -and $attempt -lt 8 -or $young -and $code -in 400,404 -and $attempt -lt 5) { Start-Sleep -Seconds (2*($attempt+1)); continue }
+                # Entra said no, so nothing changed. Any other answer has to be checked.
+                if ($code -ge 400 -and $code -lt 500 -and $code -notin 401,408) { throw [InvalidOperationException]::new("Refused (HTTP $code)") }
+                if ($code -lt 200 -or $code -gt 299) { throw "Unconfirmed configuration write (HTTP $code)." }
+                if ($op.Key) {
+                    if ($op.Method -eq 'DELETE') { [void]$gone.Add($op.Key) }
+                    else {
+                        $id=[string](($response.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json).($op.Take))
+                        if (!$id) { throw 'Graph returned no ID.' }
+                        $made["new:$($op.Key)"]=$id
+                    }
+                }
+                return
+            } finally { $response.Dispose() }
+        }
     } finally { if ($temp) { [IO.File]::Delete($temp) } }
+}
+function Send-ConfigChange($Row) {
+    $op=$script:operations[$Row.Index]
+    # What this one needs was refused, so sending it would only fail as well.
+    if ([Eeid.Archive.Steps]::Needs($op,'new').Where({ !$made.ContainsKey("new:$_") })) { return 'Skipped' }
+    $result='Failed'
+    try {
+        Send-ConfigPart $op
+        $result='Partly'
+        foreach ($next in $op.Follow) { Send-ConfigPart $next }
+        return 'Applied'
+    } catch [InvalidOperationException] {
+        Write-Warning "$($Row.Setting): $($_.Exception.Message)"
+        return $result
+    }
 }
 
 $plan = @(Read-LivePlan)
-$changes = @($plan | Where-Object Action -in 'Update','Create basic','Upload','Create locale','Create flow','Add attribute')
+$changes = @($plan | Where-Object { $script:operations[$_.Index].Method -and ($RemoveExtras -or !$_.Optional) })
 if ($BackupPath) {
     $backup = $script:baseline
     $outPath=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BackupPath)
@@ -39,12 +110,20 @@ if ($BackupPath) {
 }
 if ($Apply -and $changes.Count) {
     $plan | Format-List Area,Setting,Before,After,Action | Out-Host
-    Write-Host "Destination | $($tenant.Name) | $TenantId | $($changes.Count) changes. New flows have no apps yet."
+    Write-Host "Destination | $($tenant.Name) | $TenantId | $($changes.Count) changes."
     $confirmed = Confirm-Domain $tenant.Domain 'import'
     if ($confirmed -and $changes.Area -contains 'authentication') {
         $confirmed = (Read-Host 'Type EMAIL POLICY to confirm tenant-wide email policy changes') -ceq 'EMAIL POLICY'
     }
     if ($confirmed) {
+        # Backups never hold secrets. They are asked for here and stay in memory.
+        foreach ($row in $changes) {
+            $op=$script:operations[$row.Index]
+            foreach ($key in [Eeid.Archive.Steps]::Needs($op,'secret')) {
+                if ($made.ContainsKey("secret:$key")) { continue }
+                $made["secret:$key"]=[Net.NetworkCredential]::new('',(Read-Host "Enter the $($op.Secret)" -AsSecureString)).Password
+            }
+        }
         $fresh = Get-VerifiedTenant
         if ($fresh.Domain -ne $tenant.Domain -or $fresh.Name -ne $tenant.Name) { throw 'Tenant changed.' }
         $again = @(Read-LivePlan)
@@ -52,13 +131,14 @@ if ($Apply -and $changes.Count) {
             (ConvertTo-Json -InputObject $again -Depth 8 -Compress),[StringComparison]::Ordinal)) { throw 'Destination changed.' }
         foreach ($row in $changes) { $row.Result = 'Not run' }
         foreach ($row in $changes) {
-            try { Send-ConfigChange $row; $row.Result = 'Applied' }
+            try { $row.Result = Send-ConfigChange $row }
             catch {
                 $row.Result='Unknown'
                 Write-Warning 'Stopped. Verify the destination and compare again before retrying.'
                 break
             }
         }
+        if ($changes.Result -notcontains 'Unknown') { Confirm-ConfigLinks $changes }
     } else { Write-Warning 'Confirmation did not match. No changes applied.' }
 }
 $plan

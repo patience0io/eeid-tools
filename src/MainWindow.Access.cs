@@ -278,6 +278,8 @@ public partial class MainWindow
             if(dialog.ShowDialog(this)!=true)return;
             File.WriteAllText(dialog.FileName,change.Script());
             AccessFeedback.Text="Saved "+dialog.FileName+" · Run without -Apply to preview.";
+            Status.Text="Script saved. It shows a preview first.";
+            ScriptSaved(dialog.FileName);
         }
         catch(Exception){AccessFeedback.Text="Unable to save the script. Check folder access.";}
     }

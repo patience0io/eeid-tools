@@ -7,8 +7,8 @@ namespace Eeid;
 // The New tenant wizard: decide, prepare the tenant, then build and test. Each step opens when the ones before it are done.
 public partial class MainWindow
 {
-    const int StepExperience=0,StepSecurity=1,StepCreate=2,StepProtect=3,StepConnect=4,StepFlow=5,StepApp=6,StepTry=7,StepResults=8;
-    static readonly string[] WizardSteps=["User experience","Secure access","Create the tenant","Protect admin access","Connect this app",
+    const int StepExperience=0,StepIdentity=1,StepSecurity=2,StepCreate=3,StepProtect=4,StepConnect=5,StepFlow=6,StepApp=7,StepTry=8,StepResults=9;
+    static readonly string[] WizardSteps=["User experience","Customer ID","Secure access","Create the tenant","Protect admin access","Connect this app",
         "Sign-in flow","Test app","Try it","Results"];
     static readonly Brush SelectedEntry=Frozen("#123C4A");
     const string Learn="https://learn.microsoft.com/en-us/entra/",Portal="https://entra.microsoft.com/";
@@ -20,6 +20,7 @@ public partial class MainWindow
 
     bool StepDone(int step)=>step switch{
         StepExperience=>Plan.Experience,
+        StepIdentity=>Plan.Identity,
         StepSecurity=>Plan.Security,
         StepCreate=>Plan.Created || LearningTenant!=Guid.Empty,
         StepProtect=>Plan.Protected,
@@ -83,11 +84,13 @@ public partial class MainWindow
     GuideScreen[] BuildWizard()
     {
         GuideScreen Step(int index,string group,string question,string hint,Action<StackPanel> draw,Func<GuideMove>? move,Func<string?>? needs,Func<string>? title,params string[] contains)=>
-            new(WizardSteps[index],question,hint,draw){Group=group,Contains=contains,Move=move,Needs=needs??(()=>null),Title=title,Done=()=>StepDone(index),
+            new(WizardSteps[index],question,hint,draw){Group=group,Contains=contains,Move=move,Needs=needs??(()=>null),Title=title,Done=()=>StepDone(index),Leave=index==StepIdentity?KeepDefaultIdentity:null,
                 Enter=()=>{if(guide?.Waiting(guide.Current)==null && !Offered){Plan.Step=index;SaveLearning();}}};
         return [
             Step(StepExperience,"Decide","How will customers get in?","These answers fill in the sign-in flow later. Nothing changes in Entra.",DrawExperience,null,
                 ()=>Plan.Experience?null:"Answer each question",null),
+            Step(StepIdentity,"Decide",IdentityQuestion,IdentityHint,body=>DrawIdentity(body,Plan),null,()=>Plan.Key==null?null:IdentityNeeds(Plan),null,
+                "See what a new address or a new account means for your apps","Choose what your apps recognize a customer by"),
             Step(StepSecurity,"Decide","How will you protect the tenant?","These answers decide what the checklist asks of you.",DrawSecurity,
                 ()=>new("Start checklist   →"),()=>Plan.Security?null:"Answer each question",null,
                 "Say if this is a lab or for real customers","Choose second factors for customers","Choose who holds the emergency accounts"),
@@ -241,6 +244,7 @@ public partial class MainWindow
         ["pilot"]=()=>new RequirementsGuide(this,null,null){Pages={SelectedIndex=2}}.ShowGuide(this),
         ["setup"]=()=>LeaveWizard(()=>_=OpenMfaGuide()),
         ["next"]=()=>FinishCreate(),
+        ["identity"]=()=>ShowScreen(guide!.Included[StepIdentity]),
         ["security"]=()=>ShowScreen(guide!.Included[StepSecurity]),
         ["users"]=()=>LeaveWizard(()=>{ShowPage(NavUsers);EnterProvisioning(Plan.Password==true);}),
         ["lookup"]=RetryCustomer,
@@ -271,7 +275,7 @@ public partial class MainWindow
                 "For a lab, use a trial if Microsoft offers you one. Otherwise have an Azure subscription and the **Tenant Creator** role ready.",
             $"In the [Entra admin center]({Portal}), go to **Entra ID → Overview → Manage tenants**. Choose **Create**, then **External**.",
             "Enter the details, check the region once more, and create the tenant.",
-            "Switch to the new tenant. Copy its **tenant ID** from Overview. You need it in step 5.");
+            $"Switch to the new tenant. Copy its **tenant ID** from Overview. You need it in step {StepConnect+1}.");
         Rich(body,$"[Microsoft Learn: create an external tenant]({Learn}external-id/customers/how-to-create-external-tenant-portal)",true,8);
     }
 
@@ -322,8 +326,9 @@ public partial class MainWindow
             }
             Words(body,"You answered these before connecting:",top:14);
             Rich(body,"**"+string.Join("   ·   ",new[]{Plan.Experience?Plan.Registration:"",Plan.Experience?Plan.Method:"",Plan.Experience?Plan.Form:"",
+                AppIdentity.Decided(Plan.Key)?"Apps use "+AppIdentity.Spoken(Plan.Key,Plan.KeyName):"",
                 Plan.Real==true?"Real customers":Plan.Real==false?"Lab":""}.Where(t=>t!=""))+"**");
-            if(learning.Plans.GetValueOrDefault(graph.Tenant.Id)?.Begun==true)Tip(body,"This tenant already has answers from earlier. Using these replaces them.",true);
+            if(learning.Plans.GetValueOrDefault(graph.Tenant.Id) is {} old && (old.Begun || old.Key!=null))Tip(body,"This tenant already has answers from earlier. Using these replaces them.",true);
             return;
         }
         if(LearningTenant!=Guid.Empty)
@@ -338,7 +343,7 @@ public partial class MainWindow
             "Register the app and choose who may use it.",
             "Sign in. The app checks that it’s the external tenant you created.");
         body.Children.Add(new Border{Height=6});
-        Option(body,"\uE8D7","Let this app create the sign-in flow","Adds one permission. Without it, you still connect here, then create the flow yourself in step 6.",
+        Option(body,"\uE8D7","Let this app create the sign-in flow",$"Adds one permission. Without it, you still connect here, then create the flow yourself in step {StepFlow+1}.",
             allowFlow,on=>allowFlow=on,"EventListener.ReadWrite.All");
     }
 
@@ -565,7 +570,8 @@ public partial class MainWindow
                 var row=new DockPanel{Margin=new Thickness(0,0,0,5)};
                 row.Children.Add(new TextBlock{Text=icon,FontFamily=Icons,FontSize=14,Width=26,Foreground=color,Margin=new Thickness(0,3,0,0)});
                 var words=new StackPanel();
-                Rich(words,detail.Contains("Start it in report-only")?detail+(graph!=null && !helpDesk?" [Set up MFA](setup)":" [How to test it](pilot)")+check:detail,links:links).Margin=new Thickness(0);
+                Rich(words,detail.Contains("Start it in report-only")?detail+(graph!=null && !helpDesk?" [Set up MFA](setup)":" [How to test it](pilot)")+check:
+                    detail.EndsWith("the username (UPN).") || detail.StartsWith("Create the attribute")?detail+" [See how](identity)":detail,links:links).Margin=new Thickness(0);
                 row.Children.Add(words);
                 body.Children.Add(row);
             }

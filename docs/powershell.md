@@ -19,7 +19,9 @@ Choose **PowerShell** at the bottom of the window, or press <kbd>Ctrl</kbd>+<kbd
 - **One tab for each tenant.** With **+** you open a tab for any saved profile, such as dev, QA and production. Each tab has its own sign-in and its own color, and stays in its tenant. The pages above can show another one. The tab then says **Not the tenant above**.
 - **Already signed in.** A tab uses the sign-in of the app, so commands and saved scripts need no IDs and no second sign-in: `./EEID-Provision.ps1 -Csv ./customers.csv`. It can do what your admin role and the app registration's permissions allow, and it changes the real tenant.
 - **Conversions run here,** in the tab that is already open for that tenant. While that one is busy, the script gets another tab. Afterwards you see the result and have the prompt back. A command you had only started typing is cleared.
-- **Other scripts, too.** Scripts for user flows and test apps run the same way if your registration has the permissions they need. Otherwise they open in their own window and ask you to sign in. The setup of the registration always does.
+- **Other scripts, too.** Scripts for user flows and test apps run the same way. If your registration doesn't have the permissions they need, Microsoft's sign-in opens from the tab.
+- **Setups have their own tab.** The registration, the app for sending email and [SSO Test App](apps.md#every-claim) sign in by themselves, because they need more than this app. Their tabs are named **Setup**, **Email setup** and **SSO Test App**, and never use the app's sign-in. The guide above stays open while you answer below.
+- **Saved a script?** Choose **Open in PowerShell** at the bottom of the window. The command waits at the prompt until you press <kbd>Enter</kbd>.
 - **The rest of the app stays usable.** Hide the panel with **Hide** and it still shows whether a script is running, waiting for you, finished or failed. Only a second change to someone who is being converted has to wait.
 
 | To | Do this |
@@ -58,16 +60,16 @@ Most scripts use the same switches. A few short ones have no `-ValidateOnly`.
 
 - A script saved while you are connected only works for that tenant.
 - Permission to write is requested only with `-Apply`.
-- If a change fails or its result is unclear, the script stops. Check the last item in Entra before you run it again.
+- If a result is unclear, the script stops. Check that item in Entra before you run it again. Creating and updating people works 20 at a time. These scripts look for a lost change themselves, list people that Entra refused, and go on with the rest.
 - Scripts never contain passwords, tokens or the rows of your CSV. They can contain tenant, group, app and user IDs, group names and rules, so keep them private.
 
 ## The scripts
 
 | Script | From | Extra input |
 | --- | --- | --- |
-| `EEID-Register.ps1`, `EEID-Register-HelpDesk.ps1` | Connect a tenant → Guided setup | `-TenantId`. Add `-Guided` to be asked at the end |
+| `EEID-Register.ps1`, `EEID-Register-HelpDesk.ps1`, `EEID-Register-Teams.ps1` | Connect a tenant → Guided setup. The one for the help desk also under **Ask your administrator** | `-TenantId`. Add `-Guided` to be asked at the end |
 | `EEID-Provision.ps1` | Users → Create users | `-Csv` |
-| `EEID-Update.ps1` | Users → Update profiles | `-Csv` |
+| `EEID-Update.ps1` | Users → Update users | `-Csv` |
 | `EEID-ToOtp.ps1`, `EEID-ToPassword.ps1` | Users → Convert users | `-Csv`, and `-Journal` with `-Apply`. The second also has [`-Finish` and `-Undo`](convert-users.md#run-the-script-yourself) |
 | `EEID-FederationCheck.ps1` | Users → Convert users | `-Csv`. Only reads |
 | `EEID-SignIn-On.ps1`, `EEID-SignIn-Off.ps1` | Users → Turn sign-in on or off | |
@@ -78,10 +80,10 @@ Most scripts use the same switches. A few short ones have no `-ValidateOnly`.
 | `EEID-SmartGroup.ps1`, `EEID-Reconcile.ps1` | Groups → Build a smart group, or its rule editor | `-Csv` when the rule is limited to a file |
 | `EEID-ApplicationAccess.ps1` | Apps → Manage access | |
 | `EEID-CreateFlow.ps1` | Sign-in → Flow templates | |
-| `EEID-UserSignIn.ps1`, `EEID-UserSignIn-Preview.ps1`, `EEID-CreateTestApp.ps1` | Test user sign-in, and the New tenant wizard | |
+| `EEID-UserSignIn-Preview.ps1`, `EEID-CreateTestApp.ps1` | Test user sign-in, and the New tenant wizard | |
 | `EEID-MailApp-….ps1` | Users → Email customers | `-TenantId` of your own organization |
-| `EEID-ExportConfig.ps1` | Configuration → Snapshots & recovery → Save | `-ExportPath` |
-| `EEID-ImportConfig.ps1` | Configuration → Snapshots & recovery → Recover | `-Template`, and `-BackupPath` |
+| `EEID-ExportConfig.ps1` | Configuration → Backup & restore → Export | `-ExportPath` |
+| `EEID-ImportConfig.ps1` | Configuration → Backup & restore → Import | `-Template`, and `-BackupPath`, `-AnswersPath` or `-RemoveExtras` |
 | `EEID-TenantDetails.ps1` | Overview → More | Only reads |
 
 The jobs for Azure Automation are different. They run without anyone signed in. See [Tenant automation](tenant-automation.md).
@@ -110,24 +112,27 @@ For profile updates, the output includes the old and new values of real people. 
     Export-Csv ./results.csv -NoTypeInformation -NoClobber
 ```
 
-## Example: snapshots
+## Example: back up and import
 
 ```powershell
-# Save a snapshot
-./EEID-ExportConfig.ps1 @connection -ExportPath ./snapshot.json
+# Save the setup
+./EEID-ExportConfig.ps1 @connection -ExportPath ./backup.json
 
-# Compare two snapshots, without signing in
-./EEID-ImportConfig.ps1 -Template ./snapshot.json -CompareWith ./newer.json
+# Compare two backups, without signing in
+./EEID-ImportConfig.ps1 -Template ./backup.json -CompareWith ./newer.json
 
-# Preview putting branding back, and save today's settings first
-./EEID-ImportConfig.ps1 @connection -Template ./snapshot.json -Areas branding -BackupPath ./before.json
+# Preview putting branding back
+./EEID-ImportConfig.ps1 @connection -Template ./backup.json -Areas branding
+
+# Preview an import into another tenant, with answers that the app saved
+./EEID-ImportConfig.ps1 @production -Template ./backup.json -AnswersPath ./answers.json
 ```
 
-Use a new file name for each snapshot. The scripts never overwrite a file.
+Add `-Apply` to make the changes, and `-BackupPath ./before.json` to save today's settings first. New secrets are asked for in the window. Links that the backup doesn't have stay, unless you add `-RemoveExtras`. Use a new file name each time: the scripts never overwrite a file. Customers can only be exported and imported in the app.
 
 ## Where scripts are saved
 
-**Tenant scripts** at the bottom of the window opens the folder for the connected tenant. Without a connection it is **Offline scripts**.
+**Files → Open this tenant’s scripts folder** at the bottom of the window opens the folder for the connected tenant. Without a connection it opens the one for offline scripts.
 
 ```text
 %LOCALAPPDATA%\Patience0\eeid-tools\<domain>\<tenant ID>\Scripts

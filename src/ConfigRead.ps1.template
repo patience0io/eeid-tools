@@ -5,18 +5,20 @@ function Get-SnapshotJson {
         $options=@{}
         if ($kind -eq 'default') { $options.Headers=@{'Accept-Language'='0'} }
         for ($attempt=0; $attempt -lt 5; $attempt++) {
-            $response=Invoke-MgGraphRequest -Method GET -Uri ("https://graph.microsoft.com/v1.0/"+$path) -OutputType HttpResponseMessage -SkipHttpErrorCheck @options
+            $response=Invoke-MgGraphRequest -Method GET -Uri ('https://graph.microsoft.com/'+$(if ($path.StartsWith('beta/')) { '' } else { 'v1.0/' })+$path) -OutputType HttpResponseMessage -SkipHttpErrorCheck @options
             try {
                 $code=[int]$response.StatusCode
                 if ($code -eq 404 -and $kind -eq 'default') { return [Threading.Tasks.Task]::FromResult('null') }
-                if ($code -eq 404 -and $kind -eq 'probe') { return [Threading.Tasks.Task]::FromResult([string]::Empty) }
+                if ($kind -eq 'probe' -and $code -eq 404 -or $kind -eq 'part' -and $code -in 400,404) { return [Threading.Tasks.Task]::FromResult([string]::Empty) }
                 if ($code -eq 200) {
-                    if ($kind -in 'asset','probe') {
+                    if ($kind -in 'asset','probe','part') {
                         $bytes=$response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
                         return [Threading.Tasks.Task]::FromResult([Convert]::ToBase64String($bytes))
                     }
                     return [Threading.Tasks.Task]::FromResult($response.Content.ReadAsStringAsync().GetAwaiter().GetResult())
                 }
+                # An optional part says why it can't be read, and the rest continues.
+                if ($kind -like 'try *' -and ($code -notin 408,429,500,502,503,504 -or $attempt -eq 4)) { return [Threading.Tasks.Task]::FromResult("!$code") }
                 if ($code -notin 408,429,500,502,503,504 -or $attempt -eq 4) { throw "Configuration read failed (HTTP $code)." }
                 $wait=$response.Headers.RetryAfter.Delta.TotalSeconds
                 if (!$wait) { $wait=[Math]::Pow(2,$attempt) }
@@ -24,5 +26,5 @@ function Get-SnapshotJson {
             } finally { $response.Dispose() }
         }
     }
-    return [Eeid.Archive.Snapshot]::Capture($TenantId,$tenant.Name,$Areas,$read).GetAwaiter().GetResult()
+    return [Eeid.Archive.Snapshot]::Capture($TenantId,$tenant.Name,$Areas,$read,$null,"$ClientId").GetAwaiter().GetResult()
 }

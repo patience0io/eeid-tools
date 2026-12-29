@@ -91,7 +91,10 @@ sealed class ConfigChecks : HttpMessageHandler
             return Json(new Dictionary<string,object>{{"value",new[]{Flow("Customers",FlowId)}},{"@odata.nextLink","https://graph.microsoft.com/v1.0/identity/authenticationEventsFlows?page=2"}});
         }
         if (path.EndsWith("/email")) return Json(new{state="disabled",allowExternalIdToUseEmailOtp="default",includeTargets=new[]{"all_users"}});
-        throw new Exception("Unknown path");
+        // Names that flows refer to. The other parts have a tenant of their own in SimTenant.
+        if (path=="applications") return Json(new{value=new[]{new{appId=FlowId,displayName="Customer portal"}}});
+        if (path is "identity/userFlowAttributes" or "identity/identityProviders") return Json(new{value=Array.Empty<object>()});
+        throw new Exception("Unknown path "+path);
     }
 
     internal static Graph Directory()
@@ -118,7 +121,7 @@ sealed class ConfigChecks : HttpMessageHandler
         check(list.Count==3 && !list.ToJsonString().Contains("hidden") && list[0]!["settings"]!["App roles"]!.ToString()=="Reader","The app list leaves out Microsoft and tool apps, credentials and role IDs");
         var before=WithApps(Destination,Apps);
         var after=WithApps(Destination,ChangedApps);
-        check(before.Included==Areas.Everything && before.Inventory.EndsWith("3 apps") && Destination.Included==Areas.All,"A snapshot says when it holds apps");
+        check(before.Included==(Areas.All|Areas.Apps) && before.Inventory.EndsWith("3 apps") && Destination.Included==Areas.All,"A snapshot says when it holds apps");
         var rows=ConfigPlan.Compare(before,after,Areas.Apps).Rows;
         check(rows.Single(r=>r.Setting=="Customer portal / Web redirects") is {Comparison:"Changed",Writable:false} && rows.Single(r=>r.Setting=="Loyalty pilot").Comparison=="Removed" &&
             rows.Single(r=>r.Setting=="Partner site").Comparison=="Added" && rows.Single(r=>r.Setting=="Orders").Comparison=="Same","Apps are compared by ID in one tenant");
@@ -226,7 +229,7 @@ sealed class ConfigChecks : HttpMessageHandler
         var otherWay=TenantConfig.Parse(live.Serialize().Replace("\"id\": \"EmailPassword-OAUTH\"","\"id\": \"EmailOtpSignup-OAUTH\""));
         check(otherWay.Serialize()!=live.Serialize() && !ConfigPlan.Compare(source,otherWay,Areas.Flows).Rows.Any(r=>r.Writable && r.Setting.StartsWith("Customers / on")),"A flow with another sign-in method is never patched");
         foreach (var invalid in new[]{"{\"version\": 1,\"tenantId\": \"22222222-2222-2222-2222-222222222222\",\"tenantName\": \"Other\",\"flows\": []}","[]","","{}",
-            Source.Serialize().Replace("\"version\":2","\"version\":3"),Source.Serialize().Replace("\"version\":2","\"version\":2,\"version\":2")})
+            Source.Serialize().Replace("\"version\":3","\"version\":4"),Source.Serialize().Replace("\"version\":3","\"version\":3,\"version\":3")})
         {
             try { TenantConfig.Parse(invalid); throw new Exception("Invalid snapshot accepted"); }
             catch (InvalidDataException) { check(true,"Refuse a snapshot in another format, a damaged one or an unclear one"); }
@@ -239,10 +242,14 @@ sealed class ConfigChecks : HttpMessageHandler
         check(fake.writes.Count==5 && fake.files.Count==1 && plan.Rows.Where(r=>r.Writable).All(r=>r.Result=="Applied"),"Apply reviewed configuration only");
         check(fake.writes.Single(w=>w.Method=="POST").Body is var made && !made.TryGetProperty("conditions",out _) && made.GetProperty("displayName").GetString()=="Registration","A flow is created without the other tenant's apps");
         check(fake.writes.Single(w=>w.Path.EndsWith("/authenticationEventsFlows/"+FlowId)).Body.GetProperty("onInteractiveAuthFlowStart").GetProperty("isSignUpAllowed").GetBoolean()==false,"A matching flow is updated by the destination's own ID");
-        check(fake.writes.Where(w=>w.Path.EndsWith("/branding")).All(w=>w.Body.EnumerateObject().Count()==1) && fake.writes.Last().Body.EnumerateObject().Count()==2,"Each update sends one setting");
+        check(fake.writes.Where(w=>w.Path.EndsWith("/branding")).All(w=>w.Body.EnumerateObject().Count()==1) && fake.writes.Single(w=>w.Path.EndsWith("/email")).Body.EnumerateObject().Count()==2,"Each update sends one setting");
         fake.absent=true;
         var noBrand=await graph.Capture(Areas.Branding,default);
-        check(ConfigPlan.Compare(source,noBrand,Areas.Branding).Writes==Areas.None,"Absent default branding requires manual setup");
+        check(ConfigPlan.Compare(source,noBrand,Areas.Branding).Rows.First(r=>r.Writable) is {Action:"Create locale",Setting:"fr-FR"},"Without any branding, adding a language comes first, because Entra makes the default with it");
+        var plain=System.Text.Json.Nodes.JsonNode.Parse(source.Json)!;
+        plain["branding"]!["localizations"]=new System.Text.Json.Nodes.JsonArray();
+        plain["branding"]!["assets"]=new System.Text.Json.Nodes.JsonArray([..plain["branding"]!["assets"]!.AsArray().Where(a=>a!["locale"]!.ToString()=="0").Select(a=>a!.DeepClone())]);
+        check(ConfigPlan.Compare(TenantConfig.Parse(plain.ToJsonString()),noBrand,Areas.Branding).Writes==Areas.None,"Without any branding and languages, the default is set up in Entra");
         fake.absent=false; fake.deny=true;
         try { await graph.Capture(Areas.Branding,default); throw new Exception("Missing access treated as absent"); }
         catch (GraphError e) { check(e.Status==403,"Denied reads stop capture"); }

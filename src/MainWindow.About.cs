@@ -9,7 +9,8 @@ namespace Eeid;
 public partial class MainWindow
 {
     // Raise this when the welcome changes enough that people should read it again.
-    internal const int WelcomeVersion=1;
+    // 2: the app asks GitHub for new versions.
+    internal const int WelcomeVersion=2;
     bool welcoming;
     IInputElement? beforeAbout;
 
@@ -22,8 +23,12 @@ public partial class MainWindow
 
     void Welcome()
     {
-        ProductFoot.Content=$"Version {Product.Version}  ·  Patience0";
-        if(display.Welcomed>=WelcomeVersion)return;
+        SetupVersion();
+        if(display.Welcomed>=WelcomeVersion)
+        {
+            if(display.Role==null)Loaded+=(_,_)=>{if(display.Role==null && AboutDialog.Visibility!=Visibility.Visible)AskRole();};
+            return;
+        }
         welcoming=true;
         OpenAbout();
         Loaded+=(_,_)=>AboutDone.Focus();
@@ -44,6 +49,8 @@ public partial class MainWindow
         AboutTerms.Visibility=LeaveApp.Visibility=welcoming?Visibility.Visible:Visibility.Collapsed;
         ShowNotices.Visibility=welcoming?Visibility.Collapsed:Visibility.Visible;
         AboutDone.Content=welcoming?"Continue":"Close";
+        VersionAnswer.Visibility=Visibility.Collapsed;
+        DrawVersion();
         ShowDocument(null);
         Shell.IsEnabled=false;
         AboutDialog.Visibility=Visibility.Visible;
@@ -55,7 +62,8 @@ public partial class MainWindow
     {
         AboutPoints.Visibility=file==null?Visibility.Visible:Visibility.Collapsed;
         AboutText.Visibility=AboutBack.Visibility=file==null?Visibility.Collapsed:Visibility.Visible;
-        AboutLinks.Visibility=AboutPoints.Visibility;
+        AboutLinks.Visibility=NotifyPane.Visibility=AboutPoints.Visibility;
+        NewsCard.Visibility=file==null && !welcoming && Versions.Newer(Own)!=null?Visibility.Visible:Visibility.Collapsed;
         if(file!=null)
         {
             using var reader=new StreamReader(typeof(MainWindow).Assembly.GetManifestResourceStream(file)!);
@@ -72,15 +80,19 @@ public partial class MainWindow
 
     void DismissAbout(object sender,RoutedEventArgs e)
     {
+        bool first=welcoming;
         if(welcoming)
         {
             welcoming=false;
             display.Welcomed=WelcomeVersion;
             display.Save();
+            DrawVersion();
+            if(watching)_=LookForVersion();
         }
         AboutDialog.Visibility=Visibility.Collapsed;
         Shell.IsEnabled=true;
         beforeAbout?.Focus();
+        if(first && display.Role==null)AskRole();
     }
 
     void AboutKeys(object sender,KeyEventArgs e)

@@ -109,6 +109,13 @@ function Invoke-MgGraphRequest($Method,$Uri,$Body,$ContentType) {
     $request=$Body | ConvertFrom-Json
     if ($Uri -like '*/servicePrincipals' -and $state.rejectEnterprise -gt 0) { $state.rejectEnterprise--; throw 'appId does not reference a valid application object' }
     $state.writes+=@($request)
+    if ($state.teams) {
+        if ($Uri -like '*/applications') {
+            $state.made++
+            if ($state.made -eq $state.failTeam) { throw 'Synthetic second failure' }
+            return @{appId=$state.teams[$state.made-1];id=$state.newApp}
+        }
+    }
     switch ($Uri.Split('/')[-1]) {
         'applications' { return @{appId=$state.client;id=$state.newApp} }
         'servicePrincipals' { return @{id=$state.sp;appId=$request.appId;appRoleAssignmentRequired=$request.appRoleAssignmentRequired} }
@@ -120,7 +127,11 @@ function Invoke-MgGraphRequest($Method,$Uri,$Body,$ContentType) {
 if ($ProbePipe) {
     $tenant=$ProbeTenant
     $state.client=$ProbeClient.ToString()
-    if ($Mode -in 'New','Partial') {
+    if ($Mode -like 'Both*') {
+        $state.teams=@($ProbeClient.ToString(),[guid]::NewGuid().ToString())
+        if ($Mode -eq 'BothPartial') { $state.failTeam=2 }
+        & "$folder/RegisterTeams.ps1" -TenantId $tenant -Guided -ResultPipe $ProbePipe
+    } elseif ($Mode -in 'New','Partial') {
         try { & "$folder/RegisterGroup.ps1" -TenantId $tenant -Guided -ResultPipe $ProbePipe }
         catch { if ($Mode -ne 'Partial' -or $_.Exception.Message -notlike 'Verify the group assignment*') { throw } }
     } else {
@@ -400,3 +411,45 @@ $state.drift=$true
 try { & "$folder/Register.ps1" -TenantId $tenant -Guided; throw 'Missing registration safeguard' }
 catch { if ($_.Exception.Message -notlike 'Registration, permissions or assignment changed*') { throw } }
 Verify-Setup (!$state.writes.Count) 'Concurrent permission changes stop reuse before patching'
+
+# Both teams in one run: one preview, one confirmation, one more sign-in.
+function Read-Output($script) { & $script 6>&1 3>&1 | ForEach-Object { if ($_ -is [Management.Automation.InformationRecord] -or $_ -is [Management.Automation.WarningRecord]) { "$_" } else { $_ } } }
+$state.drift=$false
+$state.app=$null
+$state.existing=$null
+$state.duplicate=$false
+$state.teams=@([guid]::NewGuid().ToString(),[guid]::NewGuid().ToString())
+function Start-Teams { $state.made=0; $state.writes=@(); $state.sessions=@(); $state.pauses=0 }
+Start-Teams
+& "$folder/RegisterTeams.ps1" -TenantId $tenant
+Verify-Setup (!$state.writes.Count -and $state.sessions.Count -eq 1 -and !($state.scopes -match 'Write')) 'Preview for both teams changes nothing'
+Start-Teams
+$output=@(Read-Output { & "$folder/RegisterTeams.ps1" -TenantId $tenant -Guided })
+$results=@($output | Where-Object { $_ -isnot [string] -and $_.ClientId })
+$apps=@($state.writes | Where-Object signInAudience)
+Verify-Setup ($state.sessions.Count -eq 2 -and $results.Count -eq 2 -and ($results.ClientId -join ' ') -eq ($state.teams -join ' ')) 'Both teams need one preview and one more sign-in'
+Verify-Setup (($apps.displayName -join '|') -eq 'EEID Tools - Full administration|EEID Tools - Help desk' -and
+    $apps[0].requiredResourceAccess[0].resourceAccess.Count -eq 3 -and $apps[1].requiredResourceAccess[0].resourceAccess.Count -eq 2) 'Each team gets its own registration with its own permissions'
+$made=@($state.writes | Where-Object { $_.PSObject.Properties.Name -contains 'securityEnabled' })
+Verify-Setup (($made.displayName -join '|') -eq 'EEID Tools - Full administration Operators|EEID Tools - Help desk Operators' -and
+    @($state.writes | Where-Object appRoleAssignmentRequired).Count -eq 2) 'Each team gets its own group, and both apps require assignment'
+$text=$output -join "`n"
+Verify-Setup ($text -like "*Client ID: $($state.teams[0])*Client ID: $($state.teams[1])*" -and $text -like "*Tenant: Pilot*Tenant ID: $tenant*") 'The script prints what to send to each team'
+Start-Teams
+$state.failTeam=2
+$output=@(Read-Output { & "$folder/RegisterTeams.ps1" -TenantId $tenant -Guided })
+$results=@($output | Where-Object { $_ -isnot [string] -and $_.ClientId })
+$text=$output -join "`n"
+Verify-Setup ($results.Count -eq 1 -and $results[0].ClientId -eq $state.teams[0] -and $text -like '*EEID Tools - Help desk was not finished*' -and $text -notlike "*Client ID: $($state.teams[1])*") 'The first team can go on when the second one fails'
+Start-Teams
+$state.failTeam=1
+try { & "$folder/RegisterTeams.ps1" -TenantId $tenant -Guided; throw 'Missing first failure' }
+catch { if ($_.Exception.Message -like 'Missing*') { throw } }
+Verify-Setup ($state.made -eq 1) 'When the first team fails, the second one is not started'
+$state.failTeam=0
+Start-Teams
+$state.answer=''
+& "$folder/RegisterTeams.ps1" -TenantId $tenant -Guided
+Verify-Setup (!$state.writes.Count -and $state.sessions.Count -eq 1) 'Stopping at the confirmation changes nothing for either team'
+$state.answer='pilot.example'
+$state.teams=$null

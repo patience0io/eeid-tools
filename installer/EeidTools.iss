@@ -60,6 +60,8 @@ WelcomeLabel2=Setup includes the .NET 10 desktop runtime. PowerShell tasks need 
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 #endif
 Name: "retain"; Description: "Keep the previous version for rollback"; Check: CanRetain
+; The app reads this from versions.ini. Later it can be changed on its About page.
+Name: "updates"; Description: "Let me know when a newer version is available (asks GitHub once a day)"
 
 [Files]
 Source: "{#Payload}\*"; DestDir: "{app}\{#Version}"; Flags: ignoreversion recursesubdirs
@@ -315,7 +317,8 @@ begin
     if Current = '{#Version}' then Keep := Previous else Keep := Current;
   end;
   if not SetIniString('Versions', 'Current', '{#Version}', State) or
-     not SetIniString('Versions', 'Previous', Keep, State) then
+     not SetIniString('Versions', 'Previous', Keep, State) or
+     not SetIniString('Updates', 'Notify', IntToStr(Ord(WizardIsTaskSelected('updates'))), State) then
     RaiseException('Unable to save the installed version record.');
   if Previous <> Keep then Retire(Previous);
   if Current <> Keep then Retire(Current);

@@ -35,10 +35,11 @@ public partial class MainWindow
         if(Home.Visibility==Visibility.Visible)
         {
             if(currentPage==NavApplications)return new("Apps",["Application.Read.All"],[]);
-            if(currentPage==NavAuthentication)return new("Sign-in",helpDesk?["EventListener.Read.All","Application.Read.All"]:
+            if(currentPage==NavAuthentication)return new("Sign-in",
                 ["EventListener.Read.All","IdentityProvider.Read.All","Application.Read.All"],[]);
             if(currentPage==NavBranding)return new("Branding",["OrganizationalBranding.Read.All"],[]);
-            if(currentPage==NavOverview)return new("Overview",["User.ReadBasic.All","Group.ReadBasic.All","Application.Read.All",
+            // Whatever the help desk registration can't read is left out there.
+            if(currentPage==NavOverview && !helpDesk)return new("Overview",["User.ReadBasic.All","Group.ReadBasic.All","Application.Read.All",
                 "EventListener.Read.All","IdentityProvider.Read.All"],[]);
             return null;
         }
@@ -57,7 +58,7 @@ public partial class MainWindow
     {
         var chosen=bindings.Select(b=>b.Field.SelectedItem as string).ToArray();
         bool custom=chosen.Any(name=>name=="Directory extension" || name!=null && customFields.ContainsKey(name));
-        return new("Update profiles",custom?["User.Read.All","Application.Read.All"]:["User.Read.All"],
+        return new("Update users",custom?["User.Read.All","Application.Read.All"]:["User.Read.All"],
             [chosen.Contains("Username")?"User.ManageIdentities.All":"User.ReadUpdate.All"]);
     }
 
@@ -86,8 +87,8 @@ public partial class MainWindow
         ShowAccessNeed(AppAccessPrompt,AppNeed());
         ShowAccessNeed(FlowAccess,FlowDialog.Visibility==Visibility.Visible?new("User flow",["EventListener.Read.All"],["EventListener.ReadWrite.All"]):null);
         ShowAccessNeed(ThemeAccess,ThemeDialog.Visibility==Visibility.Visible?new("Theme",ThemeRead,["EventListener.ReadWrite.All"]):null);
-        ShowAccessNeed(ModernAccess,ModernDialog.Visibility==Visibility.Visible && ModernSwitch.Visibility==Visibility.Visible?
-            new(SignInDesign.Preview,[],["Organization.ReadWrite.All"]):null);
+        ShowAccessNeed(ModernAccess,ModernDialog.Visibility==Visibility.Visible && ModernSwitch.Visibility==Visibility.Visible && ModernState!=null?
+            new(SignInDesign.Preview,[],Graph.ModernWrites):null);
         MarkTools();
     }
 
@@ -97,18 +98,21 @@ public partial class MainWindow
         (CreateUsers,AccessNeed.For(Goal.Provision)),(UpdateProfiles,new("",["User.Read.All"],["User.ReadUpdate.All"])),
         (OpenConversion,AccessNeed.For(Goal.ToOtp)),(FindUsers,AccessNeed.For(Goal.TenantUsers)),
         (OpenSwitch,new("",["User.Read.All","GroupMember.Read.All"],[SignInSwitch.Permission])),
+        (UndeleteUsers,Undelete(DeletedKind.Users)),(UndeleteGroups,Undelete(DeletedKind.Groups)),
         (OpenGroups,AccessNeed.For(Goal.CreateGroup)),(OpenMembership,AccessNeed.For(Goal.AddMembers)),
         (OpenRemoval,AccessNeed.For(Goal.RemoveMembers)),(OpenSmartGroup,AccessNeed.For(Goal.Reconcile)),
         (OpenRemovalTag,new("",["GroupMember.Read.All"],["Group.ReadWrite.All"])),
-        (OpenReports,AccessNeed.For(Goal.TenantUsers)),(OpenAutomation,new("",["User.Read.All"],[])),
+        (OpenReports,AccessNeed.For(Goal.TenantUsers)),(OpenAutomation,new("",["User.Read.All"],[])),(OpenReset,new("",["User.Read.All"],["User.DeleteRestore.All","Application.ReadWrite.All"])),
         (TaskCreate,AccessNeed.For(Goal.Provision)),(TaskUpdate,new("",["User.Read.All"],["User.ReadUpdate.All"])),
-        (TaskConvert,AccessNeed.For(Goal.ToOtp)),(TaskGroups,new("",["GroupMember.Read.All"],[])),
-        (TaskTest,new("",["EventListener.Read.All"],[])),(TaskBrand,Theme),
+        (TaskConvert,AccessNeed.For(Goal.ToOtp)),(TaskFind,new("",["User.Read.All"],[])),
+        (TaskAdd,AccessNeed.For(Goal.AddMembers)),(TaskRemove,AccessNeed.For(Goal.RemoveMembers)),(TaskGroups,new("",["GroupMember.Read.All"],[])),
+        (TaskTest,new("",["Application.Read.All","EventListener.Read.All"],[])),(TaskBrand,Theme),
         (TemplateGallery,Theme),(FlowGallery,new("",["EventListener.Read.All"],["EventListener.ReadWrite.All"])),
         (OpenMfaReview,new("",["Policy.Read.All"],[])),(OpenMfaSetup,new("",["Policy.Read.All"],["Policy.ReadWrite.ConditionalAccess"])),
         (ManageAccess,new("",["Application.Read.All","GroupMember.Read.All"],["AppRoleAssignment.ReadWrite.All"])),
         (ChangeFlow,new("",["EventListener.Read.All"],["EventListener.ReadWrite.All"])),(CheckMfa,new("",["Policy.Read.All"],[])),
         (ChangeTheme,new("",ThemeRead,["EventListener.ReadWrite.All"])),(AssignTheme,new("",ThemeRead,["EventListener.ReadWrite.All"]))];
+    static AccessNeed Undelete(DeletedKind kind){var (read,write)=Graph.DeletedScopes(kind);return new("",read,write);}
     static string[] ThemeRead=>["OrganizationalBranding.Read.All","EventListener.Read.All"];
     static AccessNeed Theme=>new("",["OrganizationalBranding.Read.All","Application.Read.All"],["OrganizationalBranding.ReadWrite.All"]);
 
@@ -116,8 +120,9 @@ public partial class MainWindow
     // Unknown access is never shown as missing.
     void MarkTools()
     {
-        foreach(var (tool,need) in ToolNeeds)
+        foreach(var (tool,usual) in ToolNeeds)
         {
+            var need=HelpNeed(tool)??usual;
             string[] read=graph?.Missing(need.Read)??[],write=graph?.Missing(need.Write)??[];
             var access=!tool.IsEnabled?ToolAccess.Full:read.Length>0?ToolAccess.Missing:write.Length>0?ToolAccess.ReadOnly:ToolAccess.Full;
             static string Named(string[] scopes)=>(scopes.Length==1?"permission ":"permissions ")+string.Join(", ",scopes);
@@ -133,7 +138,7 @@ public partial class MainWindow
         HideTools();
     }
 
-    bool Unusable(Button tool)=>graph!=null && (AccessPrompt.GetAccess(tool)!=ToolAccess.Full || !tool.IsEnabled && Equals(tool.ToolTip,NeedsFull));
+    bool Unusable(Button tool)=>graph!=null && AccessPrompt.GetAccess(tool)!=ToolAccess.Full;
 
     // Only the lists of tools get shorter. Menu areas and buttons beside an app's details always stay.
     void HideTools()
@@ -142,21 +147,24 @@ public partial class MainWindow
         void Show(FrameworkElement item,bool shown)=>item.Visibility=shown?Visibility.Visible:Visibility.Collapsed;
         int Fit(params Button[] tools)
         {
-            foreach(var tool in tools)Show(tool==OpenReports?ReportsCard:tool==OpenAutomation?AutomationCard:(FrameworkElement)tool,!(hide && Unusable(tool)));
-            return tools.Count(t=>hide && Unusable(t));
+            foreach(var tool in tools)Show(tool==OpenReports?ReportsCard:tool==OpenAutomation?AutomationCard:tool==OpenReset?ResetCard:(FrameworkElement)tool,!Gone(tool));
+            return helpDesk?0:tools.Count(t=>!HelpOnly.Contains(t) && Gone(t));
         }
-        Button[] byHand=[OpenGroups,OpenMembership,OpenRemoval],smartOnes=[OpenSmartGroup,OpenRemovalTag],settings=[OpenReports,OpenAutomation],
-            users=[CreateUsers,UpdateProfiles,OpenConversion,FindUsers,UsernameGuide,OpenSwitch],quick=[TaskCreate,TaskUpdate,TaskConvert,TaskGroups,TaskTest,TaskBrand];
+        Button[] byHand=[OpenGroups,OpenMembership,OpenRemoval,UndeleteGroups],smartOnes=[OpenSmartGroup,OpenRemovalTag],settings=[OpenReports,OpenAutomation,OpenReset],
+            users=[CreateUsers,UpdateProfiles,OpenConversion,FindUsers,UsernameGuide,OpenSwitch,UndeleteUsers],quick=[TaskFind,TaskCreate,TaskUpdate,TaskAdd,TaskRemove,TaskConvert,TaskGroups,TaskTest,TaskBrand];
         int hidden=Fit(users),hands=Fit(byHand),smartHidden=Fit(smartOnes),set=Fit(settings);
-        Show(HandGroups,hands<byHand.Length);
-        Show(SmartGroups,smartHidden<smartOnes.Length);
+        Show(HandGroups,!byHand.All(Gone));
+        Show(SmartGroups,!smartOnes.All(Gone));
         Fit(OpenMfaReview,OpenMfaSetup);
+        // A page without a single tool isn't worth a place in the menu.
+        Show(NavGroups,!helpDesk || !byHand.All(Gone));
+        Show(NavApplications,!helpDesk || graph==null || graph.Missing(["Application.Read.All"]).Length==0);
         HiddenLine(HiddenTools,currentPage==NavGroups?hands+smartHidden:currentPage==NavConfig?set:currentPage==NavUsers?hidden:0);
         HiddenLine(HiddenTasks,Fit(quick));
         Show(TemplateGallery,currentPage==NavBranding && !(hide && Unusable(TemplateGallery)));
         Show(FlowGallery,currentPage==NavAuthentication && !helpDesk && !(hide && Unusable(FlowGallery)));
         int missing=users.Concat(byHand).Concat(smartOnes).Concat(settings).Concat([TemplateGallery,FlowGallery,OpenMfaReview,OpenMfaSetup]).Count(Unusable);
-        Show(HideUnusable,missing>0);
+        Show(HideUnusable,missing>0 && !helpDesk);
         HideUnusable.IsChecked=hide;
         HideUnusable.ToolTip=$"{(missing==1?"1 tool needs":$"{missing} tools need")} more access than this app registration has. This only changes what you see here.";
     }
@@ -248,11 +256,6 @@ public partial class MainWindow
     void CopyAccessRequest(AccessPrompt prompt)
     {
         if(graph==null || prompt.Missing.Length==0)return;
-        try
-        {
-            Clipboard.SetText(AccessRequest(graph.Tenant,graph.ConnectedClient,prompt.Missing).Replace("\n",Environment.NewLine));
-            Status.Text="Request copied. It contains the tenant and client IDs and the permission names.";
-        }
-        catch(System.Runtime.InteropServices.ExternalException){Status.Text="Clipboard unavailable. Try copying again.";}
+        CopyText(AccessRequest(graph.Tenant,graph.ConnectedClient,prompt.Missing),"Request copied. It contains the tenant and client IDs and the permission names.");
     }
 }

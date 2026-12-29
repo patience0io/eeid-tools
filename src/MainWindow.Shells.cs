@@ -3,7 +3,6 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -56,14 +55,38 @@ public partial class MainWindow
             e.Handled=true;
             ToggleShell(this,e);
         };
+        // What was offered belongs to the last message.
+        System.ComponentModel.DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty,typeof(TextBlock)).AddValueChanged(Status,(_,_)=>OfferScript(null));
+        foreach(var popup in ScriptPopups)
+        {
+            CompactView.SetPlaced(popup,true);
+            System.ComponentModel.DependencyPropertyDescriptor.FromProperty(VisibilityProperty,typeof(Grid)).AddValueChanged(popup,(_,_)=>PlacePopups());
+        }
         DrawShells();
+    }
+
+    // These start scripts, so they stay above the panel and leave it usable. All others cover it.
+    Grid[] ScriptPopups=>[Login,DesignPanel];
+
+    void PlacePopups()
+    {
+        bool apart=shells.Count>0 && ScriptPopups.Any(p=>p.Visibility==Visibility.Visible);
+        if(ShellPanel.Apart!=apart)
+        {
+            ShellPanel.Apart=apart;
+            if(shellOpen)SizeShell(display.ShellHeight);
+            DrawShells();
+        }
+        double below=apart?Foot.ActualHeight+(UpdateAsk.Visibility==Visibility.Visible?UpdateAsk.ActualHeight:0)+ShellPanel.ActualHeight:0;
+        foreach(var popup in ScriptPopups)popup.Margin=new Thickness(0,0,0,below);
     }
 
     void SizeShell(double height)
     {
         // The page above always keeps enough room to work in: its header, menu, footer and at least one row of cards.
         double all=Shell.ActualHeight>0?Shell.ActualHeight:SmallestHeight;
-        ShellArea.Height=Math.Clamp(height,120,Math.Clamp(all-420,120,all*.6));
+        // A pop-up above the panel needs a little more.
+        ShellArea.Height=Math.Clamp(height,120,Math.Clamp(all-(ShellPanel.Apart?520:420),120,all*.6));
     }
 
     // ---- Which tenants ----
@@ -96,7 +119,7 @@ public partial class MainWindow
             var key=(directory.Tenant.Id,directory.ConnectedClient);
             if(places.Any(p=>(p.Tenant,p.Client)==key))return;
             var profile=saved.FirstOrDefault(p=>(p.TenantId,p.ClientId)==key);
-            places.Add(new(profile?.Name??directory.Tenant.Name,directory.Tenant.Issuer,key.Id,key.ConnectedClient,profile?.HelpDesk??(directory==graph && helpDesk),true));
+            places.Add(new(profile?.Name??directory.Tenant.Name,directory.Tenant.Issuer,key.Id,key.ConnectedClient,profile?.HelpDesk??(directory==graph && helpConnection),true));
         }
         if(graph!=null)Add(graph);
         foreach(var directory in connections.Values.OrderBy(g=>g.Tenant.Name))Add(directory);
@@ -172,7 +195,7 @@ public partial class MainWindow
     {
         if(connections.TryGetValue((place.Tenant,place.Client),out var directory))return directory;
         if(running!=null){Status.Text="Wait until the app has finished what it is doing.";return null;}
-        bool good=await Busy($"Signing in to {place.Name}…",async ct=>{
+        bool good=await Busy(log:"Signing in for PowerShell",message:$"Signing in to {place.Name}…",action:async ct=>{
             BrowseToSignIn(place.Name);
             directory=await Connecting(place.Tenant,place.Client,ct);
             Status.Text=$"Signed in to {place.Name}.";
@@ -205,18 +228,44 @@ public partial class MainWindow
     string PlaceName(Graph directory)=>
         SavedProfiles().FirstOrDefault(p=>p.TenantId==directory.Tenant.Id && p.ClientId==directory.ConnectedClient)?.Name??directory.Tenant.Name;
 
+    bool CanOpenShell()
+    {
+        if(TooManyShells())return false;
+        if(StartShell!=null || PowerShellHost.Available().Any())return true;
+        Status.Text=PowerShellHost.Help;
+        return false;
+    }
+
     internal async Task<ShellTab?> OpenShell(Graph directory,string? name=null,ShellJob? job=null)
     {
-        if(TooManyShells())return null;
-        if(!PowerShellHost.Available().Any() && StartShell==null){Status.Text=PowerShellHost.Help;return null;}
+        if(!CanOpenShell())return null;
         connections[(directory.Tenant.Id,directory.ConnectedClient)]=directory;
+        return await OpenShell(new ShellSpec(name??PlaceName(directory),directory.Tenant.Id,directory.Tenant.Name,directory.Tenant.Issuer,directory.ConnectedClient,directory.Person.Id??"",directory.Person.Name??"",
+            Scripts.Ensure(directory.Tenant)){Job=job});
+    }
+
+    // A setup signs in by itself, with an account that may do more than the app. It gets a tab of its own, and uses it again when it is free.
+    async Task<ShellTab?> OpenSetupTab(string name,Guid tenant,ShellJob? job=null)
+    {
+        if(shells.LastOrDefault(s=>s.Free && s.Spec.Own && s.Spec.Tenant==tenant && s.Spec.Name==name) is {} free)
+        {
+            if(job!=null)_=free.Run(job);
+            ShowShell(free,true);
+            return free;
+        }
+        if(!CanOpenShell())return null;
+        var known=graph?.Tenant.Id==tenant?graph.Tenant:null;
+        return await OpenShell(new ShellSpec(name,tenant,known?.Name??name,known?.Issuer??"",Guid.Empty,"","",Scripts.Ensure(null)){Own=true,Job=job});
+    }
+
+    async Task<ShellTab?> OpenShell(ShellSpec spec)
+    {
         shellOpen=true;
         SizeShell(display.ShellHeight);
         DrawShells();
         UpdateLayout();
         var (columns,rows)=terminal.View.Fits;
-        ShellSpec spec=new(name??PlaceName(directory),directory.Tenant.Id,directory.Tenant.Name,directory.Tenant.Issuer,directory.ConnectedClient,directory.Person.Id??"",directory.Person.Name??"",
-            Scripts.Ensure(directory.Tenant)){Columns=columns,Rows=rows,Job=job};
+        spec=spec with{Columns=columns,Rows=rows};
         ShellAdd.IsEnabled=false;
         try
         {
@@ -238,6 +287,14 @@ public partial class MainWindow
     {
         tab.Access=GiveAccess;
         tab.Changed+=()=>ShellChanged(tab);
+        // What a script did, but not what it showed or who it was for.
+        var before=tab.State;
+        Log.Info("PowerShell",$"Tab opened, {before}");
+        tab.Changed+=()=>{
+            if(tab.State==before)return;
+            before=tab.State;
+            if(before==ShellState.Failed)Log.Warn("PowerShell","Failed");else Log.Info("PowerShell",before.ToString());
+        };
         shells.Add(tab);
     }
 
@@ -299,13 +356,44 @@ public partial class MainWindow
         return await over;
     }
 
-    // A script that was saved first. It opens in a tab when this sign-in covers it, otherwise in its own window with Microsoft's sign-in.
-    internal async Task<bool> RunSaved(string path,string title,params string[] scopes)
+    // A script that was saved first. When the app's own access isn't enough, Microsoft's sign-in opens from the tab.
+    // Null when it didn't start. The inner task ends with the script.
+    internal async Task<Task<ShellState>?> RunSaved(string path,string title)=>
+        graph is {} directory?await StartJob(directory,new(title){File=path,Parameters=new(){["Apply"]=null}}):null;
+
+    // The setup of an app registration, in a tab of its own. It sends the IDs back by itself.
+    async Task<SetupRun> RunSetup(string name,Guid tenant,string title,string path,string pipe)
     {
-        if(graph is {Share:not null} directory && directory.Missing(scopes).Length==0 && (FreeShell(directory)!=null || !TooManyShells()))
-            return await StartJob(directory,new(title){File=path,Parameters=new(){["Apply"]=null}})!=null;
-        using var process=PowerShellHost.Start(path,"-Apply");
-        return true;
+        var tab=await OpenSetupTab(name,tenant,new(title){File=path,Parameters=new(){["TenantId"]=tenant.ToString(),["Guided"]=null,["ResultPipe"]=pipe}})??throw new InvalidDataException(Status.Text);
+        return new(()=>tab.Process,tab.Over);
+    }
+
+    // ---- A script that was just saved ----
+
+    (Guid Tenant,string Command)? savedScript;
+
+    void OfferScript((Guid Tenant,string Command)? script)
+    {
+        savedScript=script;
+        ScriptHere.Visibility=script==null?Visibility.Collapsed:Visibility.Visible;
+    }
+
+    // Offers to go on in the app. Called last, because every new message takes the offer away.
+    internal void ScriptSaved(string path,params (string Name,string? Value)[] files)
+    {
+        if(graph!=null)OfferScript((graph.Tenant.Id,"& "+PowerShellHost.Quote(path)+string.Concat(files.Where(f=>f.Value!=null).Select(f=>$" -{f.Name} {PowerShellHost.Quote(f.Value!)}"))));
+    }
+
+    // Only puts the command at the prompt. Whoever saved it wanted to read it first.
+    async void OpenSavedScript(object sender,RoutedEventArgs e)
+    {
+        if(graph is not {} directory || savedScript is not {} script || script.Tenant!=directory.Tenant.Id)return;
+        OfferScript(null);
+        var tab=FreeShell(directory);
+        if(tab!=null)ShowShell(tab,true);
+        else tab=await OpenShell(directory);
+        if(tab==null)return;
+        Status.Text=await tab.Command(script.Command,false)?"Press Enter in PowerShell below to run it. A script that makes changes only shows a preview, unless you add -Apply.":"PowerShell didn’t get ready. Try again.";
     }
 
     // Two changes to the same person at once can undo each other.
@@ -390,13 +478,13 @@ public partial class MainWindow
             if(!ShellTabs.Items.Contains(head.Item))ShellTabs.Items.Add(head.Item);
             string label=tab.Spec.Name;
             // Two tenants can have the same name. Then the domain tells them apart.
-            if(shells.Any(s=>s.Spec.Name==label && s.Spec.Tenant!=tab.Spec.Tenant))label+=$" ({tab.Spec.Domain.Split('.')[0]})";
+            if(shells.Any(s=>s.Spec.Name==label && s.Spec.Tenant!=tab.Spec.Tenant && tab.Spec.Domain!=""))label+=$" ({tab.Spec.Domain.Split('.')[0]})";
             int n=numbers[label]=numbers.GetValueOrDefault(label)+1;
             if(n>1)label+=" "+n;
             head.Name.Text=label;
             head.Detail.Text=tab.Job?.Title??"";
             head.Dot.Fill=Dots[Face(tab)];
-            head.Item.ToolTip=$"{tab.Spec.TenantName}\n{tab.Spec.Domain}\n{tab.Spec.Tenant}{(tab.Spec.User==""?"":"\nSigned in as "+tab.Spec.User)}";
+            head.Item.ToolTip=string.Join('\n',new[]{tab.Spec.TenantName,tab.Spec.Domain,tab.Spec.Tenant.ToString(),tab.Spec.Own?"Scripts here sign in by themselves":tab.Spec.User==""?"":"Signed in as "+tab.Spec.User}.Where(t=>t!=""));
             AutomationProperties.SetName(head.Item,$"{label} {head.Detail.Text}. {Said(tab).Text}");
         }
         if(shownShell==null || !shells.Contains(shownShell))shownShell=shells.LastOrDefault();
@@ -409,10 +497,11 @@ public partial class MainWindow
         bool any=shells.Count>0;
         ShellArea.Visibility=ShellGrip.Visibility=shellOpen?Visibility.Visible:Visibility.Collapsed;
         ShellTabs.Visibility=any?Visibility.Visible:Visibility.Collapsed;
-        ShellAdd.Visibility=any?Visibility.Visible:Visibility.Collapsed;
+        // A pop-up is about one task, so it doesn't open other tenants.
+        ShellAdd.Visibility=any && !ShellPanel.Apart?Visibility.Visible:Visibility.Collapsed;
         // Nothing open yet: a button in the footer is enough, and the page keeps its room.
         ShellPanel.Visibility=any || shellOpen?Visibility.Visible:Visibility.Collapsed;
-        ShellOpen.Visibility=any || shellOpen?Visibility.Collapsed:Visibility.Visible;
+        ShellOpen.Visibility=any || shellOpen || helpDesk?Visibility.Collapsed:Visibility.Visible;
         ShellToggle.Content=shellOpen?"Hide   ↓":"Show   ↑";
         AutomationProperties.SetName(ShellToggle,shellOpen?"Hide PowerShell":"Show PowerShell");
 
@@ -425,7 +514,7 @@ public partial class MainWindow
                 other.Margin=new Thickness(0,0,8,0);
                 ShellChips.Children.Add(other);
             }
-            if(shown.Live && !connections.ContainsKey((shown.Spec.Tenant,shown.Spec.Client)))
+            if(shown.Live && !shown.Spec.Own && !connections.ContainsKey((shown.Spec.Tenant,shown.Spec.Client)))
             {
                 var again=new Button{Style=(Style)Resources["ShellButton"],Content="Sign in",Margin=new Thickness(0,0,8,0),ToolTip=$"The app isn’t connected to {shown.Spec.Name} now. This tab loses its access within an hour of the last sign-in."};
                 AutomationProperties.SetName(again,"Sign in to "+shown.Spec.Name);
@@ -439,6 +528,7 @@ public partial class MainWindow
         ShellStop.Content=stubborn==shownShell && stubborn!=null?"Force stop…":"Stop";
         DrawEmptyShell();
         FitShellTabs();
+        PlacePopups();
     }
 
     // What an open panel shows before the first tab: one choice per tenant.
@@ -516,7 +606,7 @@ public partial class MainWindow
 
     internal void ToggleShell(object sender,RoutedEventArgs e)
     {
-        if(!Shell.IsEnabled)return;
+        if(!ShellPanel.IsEnabled)return;
         shellOpen=!shellOpen;
         if(shellOpen)SizeShell(display.ShellHeight);
         DrawShells();
@@ -561,7 +651,8 @@ public partial class MainWindow
     // Disconnecting signs out everything of that tenant, so its tabs close with it.
     internal async Task<bool> LeaveTenant(Graph directory)
     {
-        var tabs=shells.Where(s=>s.Spec.Tenant==directory.Tenant.Id && s.Spec.Client==directory.ConnectedClient).ToArray();
+        // Setups of this tenant, too. They can still be signed in.
+        var tabs=shells.Where(s=>s.Spec.Tenant==directory.Tenant.Id && (s.Spec.Own || s.Spec.Client==directory.ConnectedClient)).ToArray();
         var busy=tabs.Where(t=>t.Working).ToArray();
         if(busy.Length>0 && !Ask($"Disconnect from {PlaceName(directory)}?",$"{(busy.Length==1?"This script is":"These scripts are")} still running and will be stopped:\n\n{string.Join('\n',busy.Select(b=>b.Job?.Title??"PowerShell"))}","Stop and disconnect"))return false;
         foreach(var tab in tabs)await RemoveShell(tab);
@@ -617,7 +708,7 @@ public partial class MainWindow
             DockPanel.SetDock(chip,Dock.Right);
             var words=new StackPanel();
             words.Children.Add(new TextBlock{Text=tab.Job?.Title??"PowerShell",FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis});
-            words.Children.Add(new TextBlock{Text=$"{tab.Spec.Name}  ·  {tab.Spec.Domain}",FontSize=13,Foreground=Muted,TextTrimming=TextTrimming.CharacterEllipsis});
+            words.Children.Add(new TextBlock{Text=$"{tab.Spec.Name}  ·  {(tab.Spec.Domain==""?tab.Spec.Tenant:tab.Spec.Domain)}",FontSize=13,Foreground=Muted,TextTrimming=TextTrimming.CharacterEllipsis});
             var line=new DockPanel();
             line.Children.Add(new Rectangle{Width=4,RadiusX=2,RadiusY=2,Fill=new SolidColorBrush(TenantColor(tab.Spec.Tenant)),Margin=new Thickness(0,2,12,2)});
             line.Children.Add(chip);
@@ -629,7 +720,7 @@ public partial class MainWindow
         bool waiting=busy.All(b=>b.State==ShellState.Waiting);
         Say(waiting?$"{(one?"It waits":"They wait")} for your answer. You can close the app and answer when you open it again.":
             $"{(one?"It can":"They can")} go on without the app. Open the app again to see how {(one?"it":"they")} did.");
-        if(!waiting)Say($"The app renews the sign-in, so without it a script stops after about an hour.{(busy.Any(b=>b.Job?.Conversion==true)?" The journal of a conversion shows how far it got.":"")}");
+        if(!waiting && busy.Any(b=>!b.Spec.Own))Say($"The app renews the sign-in, so without it a script stops after about an hour.{(busy.Any(b=>b.Job?.Conversion==true)?" The journal of a conversion shows how far it got.":"")}");
         var buttons=new DockPanel{Margin=new Thickness(0,20,0,0),LastChildFill=false};
         Button Add(string text,object style,Dock side,Action run)
         {

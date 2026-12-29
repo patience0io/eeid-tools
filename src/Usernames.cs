@@ -4,7 +4,6 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
-using Microsoft.Win32;
 
 namespace Eeid;
 
@@ -16,10 +15,12 @@ internal static class Username
         var ids=profile.GetProperty("identities").EnumerateArray().ToArray();
         string Field(JsonElement i,string field)=>i.GetProperty(field).GetString()??"";
         var aliases=ids.Where(i=>Field(i,"signInType").Equals("userName",StringComparison.OrdinalIgnoreCase)).ToArray();
-        if(!Valid(username) || aliases.Length>1 || ids.Length!=aliases.Length+2 ||
+        // An email code next to the password doesn't matter for a username.
+        var codes=ids.Where(i=>Field(i,"signInType")=="federated" && Field(i,"issuer")=="mail").ToArray();
+        if(!Valid(username) || aliases.Length>1 || codes.Length>1 || ids.Length!=aliases.Length+codes.Length+2 ||
             ids.Count(i=>Field(i,"signInType")=="emailAddress")!=1 ||
             ids.Count(i=>Field(i,"signInType")=="userPrincipalName")!=1 ||
-            ids.Any(i=>!Field(i,"issuer").Equals(domain,StringComparison.OrdinalIgnoreCase) || Field(i,"issuerAssignedId")==""))
+            ids.Except(codes).Any(i=>!Field(i,"issuer").Equals(domain,StringComparison.OrdinalIgnoreCase) || Field(i,"issuerAssignedId")==""))
             throw new InvalidDataException("Requires a local password account without additional providers.");
         return (aliases.Length==0?null:Field(aliases[0],"issuerAssignedId"),
             [..ids.Except(aliases).Cast<object>(),new{signInType="userName",issuer=domain,issuerAssignedId=username}]);
@@ -169,7 +170,8 @@ public partial class MainWindow
         try
         {
             File.WriteAllText(picker.FileName,ScriptExport.Template("UsernamePolicy").Replace("__TENANT__",directory.Tenant.Id.ToString()));
-            Status.Text="Saved "+picker.FileName;
+            Status.Text="Script saved. It shows a preview first.";
+            ScriptSaved(picker.FileName);
             return "Saved. Run without flags to preview. Enabling requires -Apply and tenant confirmation.";
         }
         catch(Exception){return "Cannot write the policy script. Check folder permissions.";}
@@ -207,7 +209,7 @@ public partial class RequirementsGuide
         Heading3.Text="Assign usernames under Users";
         Pilot.ItemsSource=new GuideStep[]{
             new("\uE8FA","New customers","Choose Create users, then Email and password. Tick Username on the Details step to add its column."),
-            new("\uE70F","Existing customers","Choose Update profiles. Match by ID or email and map Username separately. Leave a cell blank to preserve the existing username."),
+            new("\uE70F","Existing customers","Choose Update users. Match by ID or email and map Username separately. Leave a cell blank to preserve the existing username."),
             new("\uE73E","Check for conflicts","Review duplicates before applying. Use Find users to confirm the saved values, for one person or in a report.")
         };
         Tip3.Text="CSV example   ·   alex_1     Use 1–64 letters or digits. Hyphens and underscores are allowed after the first character. Tenant rules may be stricter.";

@@ -1,9 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Windows;
-using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 
@@ -26,6 +24,8 @@ public partial class MainWindow
         internal bool? One;
         internal Goal? Report;
         internal PersonProfile? Person;
+        // The account that took over from a replaced one.
+        internal Guid? Other;
         internal readonly Dictionary<string,string> Edits=[];
         internal readonly HashSet<Guid> Leave=[];
         internal readonly List<DirectoryChoice> Join=[];
@@ -48,9 +48,9 @@ public partial class MainWindow
         var plan=new GuidePlan("Users","Find users",[
             new("Start","What do you want to do?","",body=>{
                 Choice(body,"\uE77B","Inspect one user","See everything about one person, including custom attributes and groups. Change what you need to.",find.One==true,()=>{find.One=true;UpdateAccess();});
-                Choice(body,"\uE9F9","Pull a report","List many users at once, and export the list as a CSV or a PowerShell script.",find.One==false,()=>{find.One=false;UpdateAccess();});
-                if(graph==null)Tip(body,"You need a connected tenant to inspect a user or run a report. Without one, you can still save a report as a PowerShell script.");
-            }){Needs=()=>find.One==null?"Choose an option":find.One==true && graph==null?"Connect a tenant to continue":null},
+                Choice(body,"\uE9F9","Pull a report","List many users at once, and export the list as a CSV"+(helpDesk?".":" or a PowerShell script."),find.One==false,()=>{find.One=false;if(helpDesk)find.Report=Goal.TenantUsers;UpdateAccess();});
+                if(graph==null)Tip(body,"You need a connected tenant to inspect a user or run a report."+(helpDesk?"":" Without one, you can still save a report as a PowerShell script."));
+            }){Needs=()=>find.One==null?"Choose an option":find.One==false && helpDesk && graph==null?"Connect a tenant to continue":find.One==true && graph==null?"Connect a tenant to continue":null},
             ..PersonScreens(()=>find.One==true),
             ..ReportScreens()
         ]){Need=FindNeed,Closed=()=>find=new(),TenantChanged=ForgetFound};
@@ -58,7 +58,7 @@ public partial class MainWindow
         OpenGuide(plan);
     }
 
-    // Find, change and save one person. Update profiles uses the same steps.
+    // Find, change and save one person. Update users uses the same steps.
     GuideScreen[] PersonScreens(Func<bool> included)=>[
         new("Find","Who are you looking for?","",body=>DrawPersonSearch(body,find)){Included=included,Leave=OpenPerson,Needs=()=>find.Chosen==null?find.Found is {Length:>0}?"Choose a person":"Search for a person":null},
         new("Details","","",DrawPerson){Included=included,Title=()=>find.Person?.Name??"This user couldn’t be opened",Needs=()=>PersonEdits().Issue,Move=PersonMove},
@@ -73,8 +73,8 @@ public partial class MainWindow
     }
 
     GuideScreen[] ReportScreens()=>[
-        new("Report","Which report do you need?","Reports only read the tenant.",DrawReportChoice){Included=()=>find.One==false,Needs=()=>find.Report==null?"Choose a report":null},
-        new("Results","","Run the report to see the results here, or save it as a PowerShell script."){Included=()=>find.One==false,Page=ReportPage,Enter=ShowReportStep,Next="Finish"}];
+        new("Report","Which report do you need?","Reports only read the tenant.",DrawReportChoice){Included=()=>find.One==false && !helpDesk,Needs=()=>find.Report==null?"Choose a report":null},
+        new("Results","","Run the report to see the results here."){Included=()=>find.One==false,Page=ReportPage,Enter=ShowReportStep,Next="Finish"}];
 
     void StartReports(object sender,RoutedEventArgs e)=>OpenReportGuide(null);
 
@@ -102,8 +102,7 @@ public partial class MainWindow
     void DrawReportChoice(StackPanel body)
     {
         Choice(body,"\uE716","Everyone in the tenant","All accounts, including guests and disabled ones. You can include usernames.",find.Report==Goal.TenantUsers,()=>find.Report=Goal.TenantUsers);
-        Choice(body,"\uE72E","People who signed in to an app","Successful sign-ins to one app, for up to 30 days.",find.Report==Goal.AppSignIns,()=>find.Report=Goal.AppSignIns,
-            helpDesk?"Needs Full administration access":"",offered:!helpDesk);
+        Choice(body,"\uE72E","People who signed in to an app","Successful sign-ins to one app, for up to 30 days.",find.Report==Goal.AppSignIns,()=>find.Report=Goal.AppSignIns);
     }
 
     void ShowReportStep()
@@ -144,7 +143,7 @@ public partial class MainWindow
         Heading(body,people.Length==1?"1 person":$"{people.Length} people");
         var grid=CardGrid(body,2);
         foreach(var person in people)
-            Choice(grid,"\uE77B",person.Name,person.SignIn,search.Chosen?.Id==person.Id,()=>search.Chosen=person,person.Enabled?person.Kind:"Sign-in is off",!person.Enabled);
+            Choice(grid,"\uE77B",person.Name,person.Replaced && person.SignIn==Graph.SetAsideAddress(person.Id)?"Nobody can sign in":person.SignIn,search.Chosen?.Id==person.Id,()=>search.Chosen=person,person.Replaced?"Replaced":person.Enabled?person.Kind:"Sign-in is off",person.Replaced || !person.Enabled);
     }
 
     async Task SearchPerson(PersonSearch plan)
@@ -177,13 +176,15 @@ public partial class MainWindow
         if(graph is not {} directory || running!=null)return;
         var plan=find;
         plan.Person=null;
+        plan.Other=null;
         plan.Forget();
         await Busy("Reading this user…",async ct=>{
             if(customFields.Count==0)await ReadAttributes(ct,true);
             string note=customFields.Count==0?Status.Text:"";
             var person=await directory.ReadPerson(id,[..customFields.Values],ct);
+            var other=person is {Replaced:true,Contact:{Length:>0} address}?await directory.ReplacedBy(id,address,ct):null;
             if(find!=plan || graph!=directory)return;
-            plan.Person=person;
+            (plan.Person,plan.Other)=(person,other);
             Status.Text=person==null?"This user no longer exists.":note;
         });
     }
@@ -303,6 +304,7 @@ public partial class MainWindow
         if(find.Person is not {} person){Tip(body,Status.Text==""?"Go back and search again.":Status.Text,true);return;}
         bool locked=person.Locked!=null;
         DrawPersonHeader(body,person);
+        if(person.Replaced)DrawReplaced(body,person);
         if(find.Saved is {} saved)
         {
             var failed=saved.Where(s=>s.Problem!=null).ToArray();
@@ -344,11 +346,36 @@ public partial class MainWindow
         FoldAll(page);
     }
 
+    void DrawReplaced(StackPanel body,PersonProfile person)
+    {
+        var inside=new StackPanel();
+        string text="**Another account replaced this one** when the person’s way to sign in changed. Nobody can sign in to this account.";
+        // Only an account that kept the real address leads to the other one. Names aren't proof, so without it the page points to the logs.
+        // Our own script and the portal's support script turn the account off. The portal itself can't.
+        if(find.Other!=null)text+=" It still holds the contact email, so the other account may have none."+(person.Enabled?" Account Portal probably made the change.":"")+" [Open the other account](other)";
+        else text+=" This page can’t tell which account that is. "+(person.Enabled?"Account Portal probably made the change. The **password_converted** event in its log has both object IDs.":
+            "If Account Portal made the change, the **password_converted** event in its log has both object IDs. The conversion script of this app keeps them in its journal.");
+        Rich(inside,text,links:new(){["other"]=()=>_=OpenOther()}).Margin=new Thickness(0);
+        body.Children.Add(new Border{Background=AmberFill,CornerRadius=new CornerRadius(8),Padding=new Thickness(14,10,14,10),Margin=new Thickness(0,14,0,0),Child=inside});
+    }
+
+    async Task OpenOther()
+    {
+        if(find is not {Other:{} other,Person:{} from} || running!=null)return;
+        var (edits,groups,issue)=PersonEdits();
+        if(edits.Length+groups.Length>0 || issue!=null){Status.Text="Save or discard your changes first.";return;}
+        find.Chosen=new(other,from.Name,from.Contact,"",true);
+        await LoadPerson(other);
+        if(guide!=null)DrawScreen();
+    }
+
     void DrawPersonHeader(StackPanel body,PersonProfile person)
     {
         var tags=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
+        if(person.Replaced)tags.Children.Add(Pill("Replaced",0,AmberFill,Amber,AmberFill));
         if(person.Administrator)tags.Children.Add(Pill("Administrator",0,AmberFill,Amber,AmberFill));
-        tags.Children.Add(Pill(person.Kind,0,Brushes.White,Muted,Frozen("#C3D0DA")));
+        // A replaced account still has a sign-in, but to an address that nobody can open.
+        if(!person.Replaced)tags.Children.Add(Pill(person.Kind,0,Brushes.White,Muted,Frozen("#C3D0DA")));
         tags.Children.Add(person.Enabled?Pill("Sign-in on",0,Frozen("#DBF0EC"),Frozen("#0E5654"),Frozen("#DBF0EC")):Pill("Sign-in off",0,Frozen("#FCE8E6"),Frozen("#8C2318"),Frozen("#FCE8E6")));
         var card=FileSummary(person.SignIn==""?person.Name:person.SignIn,"Object ID   "+person.Id,"\uE77B");
         DockPanel.SetDock(tags,Dock.Right);
@@ -384,13 +411,12 @@ public partial class MainWindow
         }
         var actions=Actions(body,2);
         if(find.Facts==null)Action(actions,"Show second factors and last sign-in",()=>_=LoadFacts());
-        if(person.Locked!=null || person.Kind=="Work account")return;
-        var change=Action(actions,person.Enabled?"Turn off sign-in…":"Turn on sign-in…",()=>_=SwitchPerson(person));
-        if(!helpDesk)return;
-        change.IsEnabled=false;
-        change.ToolTip=NeedsFull;
-        ToolTipService.SetShowOnDisabled(change,true);
+        if(person.Locked!=null || person.Kind=="Work account" || !CanSwitch)return;
+        Action(actions,person.Enabled?"Turn off sign-in…":"Turn on sign-in…",()=>_=SwitchPerson(person));
     }
+
+    // The help desk only sees this when its registration has the permission.
+    bool CanSwitch=>!helpDesk || graph?.Missing([SignInSwitch.Permission]).Length==0;
 
     async Task LoadFacts()
     {

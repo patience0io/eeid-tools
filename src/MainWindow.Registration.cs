@@ -12,10 +12,8 @@ public partial class MainWindow
 
     internal static string RegistrationCommands(string path)
     {
-        // PowerShell treats typographic single quotes as delimiters too.
-        static string Quote(string text)=>"'"+System.Text.RegularExpressions.Regex.Replace(text,"['\u2018-\u201B]","'$0")+"'";
-        return "Set-Location -LiteralPath "+Quote(Path.GetDirectoryName(path)!)+Environment.NewLine+
-            "& "+Quote(@".\"+Path.GetFileName(path))+" -TenantId (Read-Host 'External tenant ID') -Guided";
+        return "Set-Location -LiteralPath "+PowerShellHost.Quote(Path.GetDirectoryName(path)!)+Environment.NewLine+
+            "& "+PowerShellHost.Quote(@".\"+Path.GetFileName(path))+" -TenantId (Read-Host 'External tenant ID') -Guided";
     }
 
     void ShowRegistrationFile()
@@ -92,7 +90,7 @@ public partial class MainWindow
     {
         pendingSetup?.Cancel();
         pendingSetup=null;
-        LaunchSetup.Content="Run in PowerShell   ↗";
+        LaunchSetup.Content="Run in PowerShell";
         ConsentChoice.IsEnabled=Existing.IsEnabled=DialogNext.IsEnabled=LaunchSetup.IsEnabled=ExportSetup.IsEnabled=SetupTenant.IsEnabled=true;
     }
 
@@ -113,7 +111,7 @@ public partial class MainWindow
 
     void ReviewAccess(object sender,RoutedEventArgs e)
     {
-        if(registered!=null)ShowConnection(Array.IndexOf(scriptSteps,Stage.Protect));
+        if(registered!=null)ShowConnection(Array.IndexOf(teamSetup==TeamSetup.One?scriptSteps:Steps,Stage.Protect));
     }
 
     async void RequestConsent(object sender,RoutedEventArgs e)
@@ -134,21 +132,29 @@ public partial class MainWindow
         DialogNext.IsEnabled=Existing.IsEnabled=false;
         DialogBack.Content="Use manual setup";
         DialogScroll.ScrollToTop();
-        RegistrationMessage.Text="Review tenant-wide consent in your browser as a Global Administrator. Sign-in will start after approval.";
+        RegistrationMessage.Text=teamHelp is {CanPrompt:true} && teamSetup==TeamSetup.Both?"1 of 2: approve the permissions for administrators in your browser. The page for the help desk opens after that.":"Review tenant-wide consent in your browser as a Global Administrator. Sign-in will start after approval.";
         bool approved=false;
         try
         {
             approved=await result.Prompt(Requested,uri=>
             {
                 using var browser=System.Diagnostics.Process.Start(new ProcessStartInfo(uri.AbsoluteUri){UseShellExecute=true});
-            },waiting.Token);
+            },waiting.Token,teamSetup==TeamSetup.Both?"Return to the app. The page for the help desk is next.":"Return to the app. Microsoft sign-in will open for your operator account.");
         }
         catch(OperationCanceledException) { }
         catch(Exception) { /* A blocked browser or unavailable loopback listener can use the portal path. */ }
         if(pendingSetup!=waiting)return;
         StopWaiting();
         DialogBack.Content="Cancel";
-        if(approved)await ConnectEnteredIds();
+        if(approved)
+        {
+            if(teamSetup==TeamSetup.Both)
+            {
+                await ApproveHelp();
+                if(registered==null)return;
+            }
+            await ConnectEnteredIds();
+        }
         else RegistrationMessage.Text="Consent was not confirmed. Retry the prompt or review access and grant consent manually in Entra. Keep this registration.";
     }
 
@@ -177,9 +183,8 @@ public partial class MainWindow
                 WriteRegistration(Path.Combine(Scripts.Ensure(null),name),true);
             }
             using var locked=LockRegistration();
-            LaunchSetup.Content="Waiting for PowerShell…";
-            result=await RegistrationResult.Run(id,name=>PowerShellHost.Start(registrationPath!,
-                "-TenantId",id.ToString(),"-Guided","-ResultPipe",name),waiting.Token);
+            LaunchSetup.Content="Go on in PowerShell below…";
+            result=await RegistrationResult.Run(id,pipe=>RunSetup("Setup",id,"App registration",registrationPath!,pipe),waiting.Token,teamSetup==TeamSetup.Both?2:1);
             if(waiting.IsCancellationRequested)return;
             if(result==null)
             {
@@ -194,15 +199,24 @@ public partial class MainWindow
             LoginError.Text=ex switch
             {
                 InvalidDataException => ex.Message,
-                System.ComponentModel.Win32Exception => PowerShellHost.Help+" You can also run the saved commands below.",
                 _ => "Could not finish setup. Check PowerShell and Entra before retrying. If created, enter the two IDs manually."
             };
             return;
         }
         finally { if(pendingSetup==waiting)StopWaiting(); }
 
+        if(teamSetup==TeamSetup.HelpLater){await FinishHelpLater(result,prompt);return;}
+        (teamHelp,teamApproved)=(result.Help,result.Help?.Consent==RegistrationConsent.Granted);
         ReadyToConnect(result,"Registration ready. Verify operator access before signing in.");
-        if(prompt && result.Consent==RegistrationConsent.Granted)await ConnectEnteredIds();
+        if(prompt && result.Consent==RegistrationConsent.Granted)
+        {
+            if(teamSetup==TeamSetup.Both)
+            {
+                await ApproveHelp();
+                if(registered==null)return;
+            }
+            await ConnectEnteredIds();
+        }
         else if(prompt && result.CanPrompt)await PromptAndConnect(result);
         else ReviewAccess(sender,e);
     }

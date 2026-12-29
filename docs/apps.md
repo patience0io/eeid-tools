@@ -12,6 +12,7 @@
 | User flow | The sign-up or sign-in flow that is linked |
 | Theme | The [theme](branding.md) of its sign-in pages. **Default** or **Company branding** means it has none of its own |
 | MFA | Whether customers need MFA, after you choose **Check MFA**. See [what the answers mean](sign-in.md#check-mfa-for-one-app) |
+| Customer ID | What the app recognizes a customer by. See [Customer ID](#customer-id) |
 | Certificates and secrets | Only when one has expired or expires within 30 days |
 
 Below that are sections for API permissions, authentication, certificates and secrets, app roles, events and IDs. The app remembers which ones you keep open.
@@ -47,7 +48,7 @@ Choose **Manage access** on an app to decide who can sign in.
 
 You review each change and type the tenant's domain. **Save PowerShell** gives you a script for this tenant instead.
 
-With **Help desk** access, the page shows which groups give access to an app, and lets you change their members. To change the assignment itself, ask someone with Full administration access.
+For the [help desk](connect.md#the-help-desk), the page shows which groups give access to an app, and lets you change their members. To change the assignment itself, ask someone with Full administration access.
 
 ## Change the user flow
 
@@ -63,6 +64,20 @@ An app can have one theme. During a switch it has none for a moment. If the new 
 
 Microsoft doesn't document this Graph call yet, so it's marked as a preview. If the theme says **Couldn't be read**, assign it in Entra under **Custom branding**.
 
+## Customer ID
+
+This line shows what you decided for the tenant: an ID of your own, the object ID or the email address. Choose **Decide** if there is no decision yet. The [New tenant wizard](new-tenant-wizard.md#2-customer-id) asks the same question and compares the choices.
+
+| Color | Meaning |
+| --- | --- |
+| Green | The app gets what you decided, as its NameID or in a claim |
+| Amber | The app gets something else, or doesn't get your own ID |
+| Gray | This is your decision. The app's setting wasn't checked, or there is nothing to set |
+
+**Show details** has the steps in Entra. Reading a NameID or an added claim needs Policy.ReadWrite.ApplicationConfiguration, because Microsoft has no permission that only reads it. The app asks for it only when you choose **Let the app check it**, and never changes this setting here.
+
+Changing the NameID of an app that people already use can give them a new, empty profile. Update the profiles in the app first.
+
 ## Turn sign-in off
 
 **… → Turn off sign-in** stops new sign-ins to one app for everyone, including administrators. Settings, assignments and secrets stay. People who are already signed in can stay in until their token or the app's own session ends. **Turn on sign-in** on the app's page reverses it.
@@ -76,35 +91,34 @@ Microsoft doesn't document this Graph call yet, so it's marked as a preview. If 
 | File | For |
 | --- | --- |
 | `.html` | A report to read, print or attach to a change request |
-| `.json` | A [snapshot](configuration.md) of this one app. Compare it later to see what changed |
+| `.json` | A [backup](configuration.md#compare) of this one app. Compare it later to see what changed |
 
 Both hold its status, assigned groups and roles, user flow and methods, theme, addresses, token settings, API permissions, app roles, events and IDs, and the names and end dates of secrets. You choose if they also include MFA and the consent that people gave.
 
 - **Never included:** secret values, certificates, people's names or anything about customers. People who are assigned directly are only counted.
 - The part of an address after `?` or `#` is left out, because it can hold secrets. The report says where.
 - If a part can't be read, both files say which and why.
-- A snapshot can't recreate an app. It shows what to change by hand.
+- This file describes the app and can be compared. To put an app back, use [Backup & restore](configuration.md).
 
 ## Set up a test app
 
 Choose **Test user sign-in** on an app or a user flow. If the app has no safe way to test it yet, the page offers a test app that uses the same user flow. **Set up a test app** starts it directly. It asks one thing per page, and the first page is what you want to see:
 
-| | Only the sign-in pages | Every claim, OIDC | Every claim, SAML |
-| --- | --- | --- | --- |
-| Choose it for | A look at the user flow and theme | Most apps you build: websites, single-page and mobile apps | Mostly software you buy |
-| Shows | What a customer sees | The same, and every claim that an app gets | The whole SAML answer |
-| Needs | A browser | [SSO Test App](#sso-test-app) and Node.js | [SSO Test App](#sso-test-app) and Node.js |
+| | Only the sign-in pages | Every claim |
+| --- | --- | --- |
+| Choose it for | A look at the user flow and theme | Everything that an app gets, with OIDC or SAML |
+| Needs | A browser | [SSO Test App](#sso-test-app), on your PC or on the web |
 
-All test apps have names that start with `EEID Tools - User Sign-In`, so you can find and delete them together. Apps from earlier versions keep their names and still work.
+Test apps have names that start with `EEID Tools - User Sign-In` or `EEID Tools - SSO Test App`, so you can find them together. Apps from earlier versions keep their names.
 
-To create a test app and sign in with it in one go, use the [New tenant wizard](new-tenant-wizard.md#7-test-app).
+To create a test app and sign in with it in one go, use the [New tenant wizard](new-tenant-wizard.md#8-test-app).
 
 ### Only the sign-in pages
 
 The setup makes one small app per user flow, named `EEID Tools - User Sign-In (Preview) - <flow>`. It ends at `https://localhost`, where nothing runs. It has no secret and never gets a token.
 
 1. **User flow:** pick one. This page is skipped if the tenant has only one, or if you started from a flow.
-2. **Preview app:** choose **Save & run setup**. PowerShell shows the steps and asks for the tenant's domain. Then choose **Check again**. Once the app exists, this page is skipped.
+2. **Preview app:** choose **Save & run setup**. PowerShell opens below, shows the steps and asks for the tenant's domain. When it's done, the guide goes on. If not, choose **Check again**. Once the app exists, this page is skipped.
 3. **Theme:** keep the current one, or pick another and choose **Use this theme**. Only the preview app changes.
 4. **Sign in:** choose **Open in a private window**, or **Copy link** for another browser.
 
@@ -116,52 +130,46 @@ Your own apps never get this address. For those, use [Test user sign-in](sign-in
 
 ### Every claim
 
-This registers [SSO Test App](#sso-test-app) as `EEID Tools - User Sign-In (OIDC) - <flow>`, so you can sign in as a customer and read every claim. It runs on your own computer at `http://localhost:3000/`. If you host a copy, enter its `https` address instead.
+This uses [SSO Test App](#sso-test-app), which signs in through your user flow and explains every claim. It has its own setup, and this app fills in the command for your tenant and user flow:
 
-The script previews first. With **Save & run setup** or `-Apply`, it:
+1. **Where it runs:** on this PC, or on the web to share it with your team. The web needs an Azure subscription, and the free plan is enough.
+2. **Set it up:** install what it needs. **Choose folder…** downloads it with Git, or uses the copy that is there. **Run** then starts the setup in a [PowerShell tab](powershell.md#in-the-app) of its own. On a PC, that is:
 
-1. Creates a single-tenant app that asks for `openid`, `profile` and `email`.
-2. Requires assignment, and assigns a new, empty group named `EEID Testers - User Sign-In - <flow>`, or only you.
-3. Links the app to the flow.
-4. Saves a profile beside the script, named `SSO-Test-App-<client ID>.json`. It holds IDs and addresses, and no secrets.
+   ```powershell
+   .\scripts\Start-TestAppLocally.ps1 -TenantId <tenant ID> -UserFlowName "<user flow>" -Apply
+   ```
 
-Then:
+3. **Sign in:** choose **Sign in with OIDC** or **Sign in with SAML 2.0**, and use a test customer.
 
-1. Add test customers to the group, and grant admin consent in Entra.
-2. Start SSO Test App and open **Tools → Custom Sign-in Builder**. Choose **Import JSON**, pick the profile, load it and launch the sign-in.
-3. Delete the app and the group when you are done.
+The command asks who may sign in: people you name, a security group you have, or a new one. It then shows its plan and waits for you. It creates one OIDC and one SAML app for the tenant, links both to the user flow, grants consent and saves the settings. On a PC it also makes a certificate for `localhost` and opens https://localhost:3000. If it stops, fix the problem and run it again. It continues with what is missing.
 
-Your PowerShell session asks for Application.ReadWrite.All, AppRoleAssignment.ReadWrite.All and EventListener.ReadWrite.All, plus Group.ReadWrite.All for a new group. They aren't added to this app.
+Sign in as a **Global Administrator**. A **Privileged Role Administrator** who is also **Application Administrator** and **External ID User Flow Administrator** should work too. The [permissions](permissions.md#scripts-that-ask-for-more) are for that PowerShell session only.
 
-**If linking the flow failed**, the app exists but isn't connected to the flow yet. New apps can take a minute to be recognized. Run the script again with the client ID it printed. It only adds the missing link:
+The last page starts it again, lets someone else in and removes it. On a PC, SSO Test App stops when you close its tab. You can also copy every command and run it in your own PowerShell window.
 
-```powershell
-./EEID-UserSignIn.ps1 -ResumeClientId <client ID> -Apply
-```
+**Testing another user flow?** An app can have only one, so don't set it up again. [Change the user flow](#change-the-user-flow) of both `EEID Tools - SSO Test App` apps. The setup page tells you when this is needed.
+
+**Testing another tenant?** SSO Test App remembers one tenant per folder, so download it into a second folder.
+
+**Made a test app with version 1.1 or earlier?** Those use `http://localhost:3000`, and SSO Test App now needs `https`. Set it up as above, then delete the old `EEID Tools - User Sign-In (OIDC)` app and its `EEID Testers` group.
 
 ## Test a SAML app
 
 This app doesn't create SAML apps. [Register it in Entra](https://learn.microsoft.com/en-us/entra/external-id/customers/how-to-register-saml-app) and start the test from the service itself, so you see what a customer sees. The test button in Entra uses your administrator account.
 
-To see what a SAML app would receive, use [SSO Test App](#sso-test-app). Choose **Every claim, SAML** under **Set up a test app**, and the last page shows these commands with your tenant filled in. SAML needs an `https` address, also on your own computer. Run these in its folder. The first creates a certificate for `localhost`, and the second previews the registration until you add `-Apply`:
-
-```powershell
-.\scripts\New-LocalTestAppCert.ps1 -TrustCertificate
-```
-
-```powershell
-.\scripts\Register-TestAppSaml.ps1 -TenantId <tenant ID> -ReplyUrl "https://localhost:3000/api/sso" -LogoutUrl "https://localhost:3000/api/slo" -GrantConsent
-```
+To see what a SAML app would receive, use **Sign in with SAML 2.0** in [SSO Test App](#every-claim).
 
 ## SSO Test App
 
 [SSO Test App](https://github.com/patience0io/eeid-tools-sso-test-app) is a companion project, also open source. It signs in with OIDC or SAML and shows the result in plain words: who signed in, whether MFA was used, custom attributes, groups and every other claim. Tokens are read in your browser and aren't sent to a viewer on someone else's website.
 
-You need Node.js 22.12 or later. In its folder, run `npm install` and then `npm start`. Use test customers only.
+[Every claim](#every-claim) sets it up for one of your user flows. Its own guide also covers Mac, Linux, Docker and tenants for employees. Use test customers only, and remove it when you're done.
 
-## Compare apps between tenants
+## Bring an app to another tenant
 
-**Compare** opens [Snapshots & recovery](configuration.md), which compares addresses, assigned groups, themes, roles and permissions. Apps can be compared, but not copied.
+**More → Backup & restore** exports your apps, compares them and brings one or all of them to another tenant, with their user flow, groups, theme and claims. A new app gets a new client ID and needs new secrets. See [Import a setup](configuration.md#import-a-setup).
+
+**More → Restore deleted apps** brings back an app that was deleted less than 30 days ago, with the same client ID and secrets.
 
 ## Permissions
 

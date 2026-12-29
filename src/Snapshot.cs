@@ -21,7 +21,11 @@ public static class Snapshot
     public static readonly string[] Streams={"backgroundImage","bannerLogo","squareLogo","squareLogoDark","headerLogo","favicon","customCSS"};
     static readonly string[] Secrets={"clientSecret","secret","secretText","password","token","accessToken","refreshToken","privateKey","keyCredentials","passwordCredentials","authorization","apiKey","clientAssertion","privateKeyData","clientCertificatePrivateKey"};
     public static string Hash(byte[] data)=>Convert.ToHexString(SHA256.HashData(data));
-    public static string Value(JsonNode? node)=>node?.GetValue<string>() ?? "";
+    public static string Value(JsonNode? node)
+    {
+        Require(node is null or JsonValue,"A value has an unexpected type.");
+        return node is JsonValue value?value.TryGetValue<string>(out var text)?text:value.ToString():"";
+    }
     public static void Require(bool condition,string error)
     {
         if (!condition) throw new InvalidDataException(error);
@@ -62,9 +66,9 @@ public static class Snapshot
         throw new InvalidDataException("Unexpected image format for "+field+".");
     }
 
-    public static async Task<string> Capture(Guid tenant,string name,string[] areas,Func<string,string,Task<string>> read,JsonArray? appList=null)
+    public static async Task<string> Capture(Guid tenant,string name,string[] areas,Func<string,string,Task<string>> read,JsonArray? appList=null,string client="")
     {
-        var doc=new JsonObject {["version"]=2,["tenantId"]=tenant.ToString(),["tenantName"]=name,
+        var doc=new JsonObject {["version"]=3,["tenantId"]=tenant.ToString(),["tenantName"]=name,
             ["capturedUtc"]=DateTimeOffset.UtcNow.ToString("O"),["graphVersion"]="v1.0"};
         async Task<JsonObject> Get(string path)
         {
@@ -160,6 +164,7 @@ public static class Snapshot
         }
         if (areas.Contains("authentication",StringComparer.OrdinalIgnoreCase))
             doc["authentication"]=(await Get(Email)).DeepClone();
+        await Setup.Capture(doc,areas,read,client);
         Clean(doc);
         if (appList!=null) doc["apps"]=appList;
         Validate(doc);
@@ -175,11 +180,14 @@ public static class Snapshot
 
     static void Validate(JsonObject doc)
     {
-        Require(doc["version"]?.GetValue<int>()==2 && doc["graphVersion"]?.ToString()=="v1.0" &&
+        Require(doc["version"]?.GetValue<int>() is 2 or 3 && doc["graphVersion"]?.ToString()=="v1.0" &&
             Guid.TryParse(Value(doc["tenantId"]),out var tenant) && tenant!=Guid.Empty &&
             !string.IsNullOrWhiteSpace(Value(doc["tenantName"])) && !Value(doc["tenantName"]).Any(char.IsControl) &&
             DateTimeOffset.TryParse(Value(doc["capturedUtc"]),out _) &&
-            (doc["branding"]!=null || doc["flows"]!=null || doc["authentication"]!=null || doc["apps"]!=null),"Not a snapshot this tool can read. Save a new one.");
+            (doc["branding"]!=null || doc["flows"]!=null || doc["authentication"]!=null || doc["apps"]!=null || doc["setup"]!=null),"Not a backup this tool can read. Save a new one.");
+        // A plan marks what it fills in later like this. A file must never bring such a mark along.
+        Require(!Regex.IsMatch(doc.ToJsonString(),@"\{\{(new|secret|unless):"),"This backup holds text that isn’t allowed.");
+        Setup.Validate(doc);
         if (doc["branding"] is JsonNode brand)
         {
             var locales=Locales(brand);

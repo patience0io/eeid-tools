@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using Microsoft.Win32;
@@ -9,6 +8,11 @@ internal sealed class ScriptStore(string root)
 {
     internal static readonly string LocalRoot=Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Patience0","eeid-tools");
+
+    internal string Root=>root;
+
+    // What large runs already did. Row numbers and object IDs only.
+    internal string Runs=>Path.Combine(root,"Runs");
 
     internal string Folder(Tenant? tenant)
     {
@@ -41,19 +45,15 @@ public partial class MainWindow
 
     void UpdateScriptFolder()
     {
-        ScriptFolder.Content=graph==null?"Offline scripts":"Tenant scripts";
-        try { ScriptFolder.ToolTip=Scripts.Ensure(graph?.Tenant); }
-        catch(Exception) { ScriptFolder.ToolTip="Could not create the scripts folder. Check Local AppData access."; }
+        try { FilesScripts.ToolTip=Scripts.Ensure(graph?.Tenant); }
+        catch(Exception) { FilesScripts.ToolTip="Could not create the scripts folder. Check Local AppData access."; }
     }
 
     void OpenScriptFolder(object sender,RoutedEventArgs args)
     {
-        try
-        {
-            var folder=Scripts.Ensure(graph?.Tenant);
-            using var process=System.Diagnostics.Process.Start(new ProcessStartInfo("explorer.exe"){ArgumentList={folder}});
-        }
-        catch(Exception){Status.Text="Could not open the scripts folder. Check Local AppData access.";}
+        try{if(Files.Open(Scripts.Ensure(graph?.Tenant)))return;}
+        catch(Exception e) when(e is IOException or UnauthorizedAccessException or InvalidDataException){}
+        Status.Text="Could not open the scripts folder. Check Local AppData access.";
     }
 
     SaveFileDialog ScriptDialog(string name,bool unbound=false)

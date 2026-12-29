@@ -33,6 +33,7 @@ cd tests/bin/Release/net10.0-windows
 ./Checks.exe --problem                    # unexpected error
 ./Checks.exe --tabs                       # PowerShell tabs
 ./Checks.exe --reopen                     # close and reopen
+./Checks.exe --helpdesk                   # only the help desk: its pages, the search and the setup for both teams
 ./Checks.exe --panel                      # only the PowerShell panel and the waiting card, also with --render or --fits
 ./Checks.exe --render --only=overview     # pictures of pages whose name starts with this
 ```
@@ -54,7 +55,7 @@ What the checks can't show is how a real tenant behaves. Anything that changes a
 
 ## Texts
 
-Use plain words and short sentences. Name the thing on the button. Say what will happen, and what won't. Grey out what isn't available and say why, instead of hiding it.
+Use plain words and short sentences. Name the thing on the button. Say what will happen, and what won't. For administrators, grey out what isn't available and say why, instead of hiding it. The help desk doesn't see what it can't use.
 
 ## Dependencies
 

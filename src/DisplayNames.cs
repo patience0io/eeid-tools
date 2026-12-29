@@ -1,5 +1,4 @@
 using System.IO;
-using System.Text.Json;
 
 namespace Eeid;
 
@@ -30,7 +29,7 @@ public sealed partial class Graph
         return [..people];
     }
 
-    // A file for Update profiles. Names a spreadsheet would run as a formula are left out.
+    // A file for Update users. Names a spreadsheet would run as a formula are left out.
     internal static (string Text,int Count) NameFile(IEnumerable<UnknownPerson> people,bool lastFirst,bool partial)
     {
         using var text=new StringWriter();
@@ -109,7 +108,7 @@ internal sealed record NameHandoff(Guid Tenant,string TenantName,bool LastFirst,
 
             1. **Stop:** unlink the schedule from the runbook. A run that already started can be stopped under **Jobs**.
             2. **See what changed:** open the job's output. Every change is logged as `Named <user ID>`. Names are never logged.
-            3. **Undo:** set the display name for those IDs with a CSV, under **Users > Update profiles** in {Product.Name}.
+            3. **Undo:** set the display name for those IDs with a CSV, under **Users > Update users** in {Product.Name}.
             4. **Retire it:** delete the runbook, the certificate and the app registration.
             """
     };

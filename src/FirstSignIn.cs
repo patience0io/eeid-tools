@@ -10,12 +10,15 @@ internal enum SecondFactor { None=0, Sms=1, Email=2, Authenticator=4, All=Sms|Em
 // Answers and confirmations for one tenant. Results of live checks keep only a date, never customer details.
 internal sealed class LearningPlan
 {
-    internal const int LastStep=8;
+    internal const int LastStep=9;
     public int Step {get;set;}
     // Null means not answered yet.
     public bool? Managed {get;set;}
     public bool? Password {get;set;}
     public bool? Names {get;set;}
+    // What apps recognize a customer by, and the custom attribute when it's an ID of their own.
+    public PersonKey? Key {get;set;}
+    public string KeyName {get;set;}="";
     public bool? Real {get;set;}
     public SecondFactor? Factor {get;set;}
     public bool? TwoHolders {get;set;}
@@ -41,6 +44,7 @@ internal sealed class LearningPlan
         Created || Admins || Emergency || Recovery || RecoveryLater || Attested || Flow!=Guid.Empty || App!=Guid.Empty || TestedAt!=null;
     // Sign-up questions only matter when customers fill in a form.
     internal bool Experience=>Managed!=null && Password!=null && (Managed==true || Names!=null);
+    internal bool Identity=>Key is {} key && (key!=PersonKey.OwnId || AppIdentity.ValidName(KeyName));
     internal bool Security=>Real!=null && Factor!=null && TwoHolders!=null;
     internal bool Protected=>Admins && Emergency && (Recovery || Real==false && RecoveryLater);
     internal string Method=>Password==true?"Email and password":"Email code";
@@ -108,7 +112,7 @@ internal sealed class LearningStore
         {
             var store=JsonSerializer.Deserialize<LearningStore>(File.ReadAllText(path),Format);
             if(store?.Plans==null || store.Plans.Values.Any(p=>p==null || p.Step is <0 or >LearningPlan.LastStep ||
-                p.Factor is {} factor && (factor&~SecondFactor.All)!=0))throw new InvalidDataException();
+                p.KeyName==null || p.Key is {} key && (key==PersonKey.None || !Enum.IsDefined(key)) || p.Factor is {} factor && (factor&~SecondFactor.All)!=0))throw new InvalidDataException();
             store.path=path;
             return store;
         }
@@ -192,6 +196,10 @@ internal sealed record LearningReview(InventoryItem? Flow,InventoryItem? Client,
         }
         Add(plan.Experience,Outcome.Manual,string.Join(" · ",new[]{plan.Registration,plan.Method,plan.Form}.Where(t=>t!="")),"Answer the questions in User experience.");
         if(plan.Password==false)list.Add((Outcome.Manual,"Email codes: no passkeys yet, and a change to passwords later needs new accounts for most customers"));
+        if(!plan.Identity)list.Add((Outcome.Open,"Answer the question in Customer ID."));
+        else if(!AppIdentity.Decided(plan.Key))list.Add((Outcome.Open,"Decide what your apps recognize a customer by, before customers use them."));
+        else list.AddRange([(Outcome.Manual,"Your apps recognize a customer by "+AppIdentity.Spoken(plan.Key,plan.KeyName)),(Outcome.Open,plan.Key==PersonKey.OwnId?
+            $"Create the attribute {plan.KeyName}, give everyone an ID, and send it to each app.":$"In SAML apps, choose {AppIdentity.Spoken(plan.Key,"")} as the NameID. Otherwise they get the username (UPN).")]);
         if(plan.Real!=null)list.Add((Outcome.Manual,plan.Real==true?"This tenant is for real customers":"This tenant is a lab"));
         Add(plan.Admins,Outcome.Manual,"Everyday administrators are set up","Set up everyday administrators.");
         Add(plan.Emergency,Outcome.Manual,"Two emergency accounts exist","Create two emergency accounts.");

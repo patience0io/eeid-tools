@@ -49,6 +49,16 @@ function Invoke-MgGraphRequest {
     if ($simulation.groups -and $Uri -notlike '*/organization?*') {
         return Invoke-GroupFake $Method $Uri $Body
     }
+    if ($Uri -like '*/$batch') {
+        $data=@{responses=@(foreach ($part in ($Body | ConvertFrom-Json -Depth 9).requests) {
+            try {
+                $one=Invoke-MgGraphRequest -Method $part.method -Uri ('https://graph.microsoft.com/v1.0'+$part.url) -Body ($part.body | ConvertTo-Json -Depth 9)
+                @{id=$part.id;status=[int]$one.StatusCode;body=if($one.Content){$one.Content.ReadAsStringAsync().Result | ConvertFrom-Json}}
+            } catch { if ($_.Exception.Message -ne 'Lost response') { throw } }
+        })}
+        $response.Content = [Net.Http.StringContent]::new(($data | ConvertTo-Json -Depth 9))
+        return $response
+    }
     if ($Method -eq 'PATCH') {
         $simulation.patches++
         $simulation.payload = $Body | ConvertFrom-Json
@@ -134,7 +144,7 @@ Assert-Check ($result[0].Status -eq 'Review' -and $simulation.posts -eq 1) 'Emai
 $simulation.exists = $false
 $simulation.loseResponse = $true
 $result = & $provision @params -Apply
-Assert-Check ($result[0].Status -eq 'Unknown' -and $simulation.posts -eq 2) 'No replay after uncertain response'
+Assert-Check ($result[0].Status -eq 'Created' -and $result[0].UserId -eq $clientGuid -and $simulation.posts -eq 2) 'An uncertain creation is looked up, not repeated'
 Assert-Check ($simulation.retry -eq 3 -and !$simulation.session) 'Session cleanup'
 $simulation.loseResponse = $false
 $simulation.exists = $false
@@ -375,7 +385,7 @@ function Invoke-ConfigurationFake($Method,$Uri,$Body,$Headers,$InputFilePath) {
         return $response
     } elseif ($Method -ne 'GET') {
         $simulation.changes.Add(@{Path=$Uri;Body=($Body | ConvertFrom-Json)})
-        if ($Method -eq 'POST' -and !$Uri.EndsWith('/$ref')) { $response.StatusCode=201 }
+        if ($Method -eq 'POST' -and !$Uri.EndsWith('/$ref')) { $response.StatusCode=201; $response.Content=[Net.Http.StringContent]::new((@{id=[string][guid]::NewGuid()} | ConvertTo-Json)) }
         else { $response.StatusCode=204 }
         return $response
     } elseif ($Uri.EndsWith('/branding')) {
@@ -392,7 +402,10 @@ function Invoke-ConfigurationFake($Method,$Uri,$Body,$Headers,$InputFilePath) {
     } elseif ($Uri.Contains('/branding/localizations/')) {
         $response.StatusCode=404
         return $response
-    } elseif ($Uri.EndsWith('/includeApplications') -or $Uri.EndsWith('/attributes')) {
+    } elseif ($Uri.EndsWith('/includeApplications')) {
+        # An import looks up the links it made.
+        $data=@{value=@($simulation.changes | Where-Object Path -eq $Uri | ForEach-Object { @{appId=$_.Body.appId} })}
+    } elseif ($Uri.EndsWith('/attributes')) {
         $data=@{value=@()}
     } elseif ($Uri.EndsWith('/authenticationEventsFlows') -or $Uri.EndsWith('/55555555-5555-5555-5555-555555555555')) {
         $data = @{value=@(@{
@@ -406,7 +419,11 @@ function Invoke-ConfigurationFake($Method,$Uri,$Body,$Headers,$InputFilePath) {
         if (!$Uri.EndsWith('/authenticationEventsFlows')) { $data=$data.value[0]; $data.onAttributeCollection=@{custom='retained'} }
     } elseif ($Uri.EndsWith('/email')) {
         $data = @{state='disabled';allowExternalIdToUseEmailOtp='default';includeTargets=@('all_users')}
-    } else { throw 'Unexpected read' }
+    } elseif ($Uri -like '*/v1.0/applications[?]*') {
+        $data = @{value=@(@{appId='55555555-5555-5555-5555-555555555555';displayName='Customer portal'})}
+    } elseif ($Uri -like '*/identity/userFlowAttributes*' -or $Uri -like '*/identity/identityProviders*') {
+        $data = @{value=@()}
+    } else { throw "Unexpected read $Uri" }
     $response.Content = [Net.Http.StringContent]::new(($data | ConvertTo-Json -Depth 8))
     return $response
 }
@@ -418,14 +435,14 @@ $targetFile = Join-Path $folder destination.json
 $export = Join-Path $folder ExportConfig.ps1
 $import = Join-Path $folder ImportConfig.ps1
 $beforeReads = $simulation.requests
-$writable='Update','Create basic','Upload','Create locale','Create flow','Add attribute'
+$writable='Update','Create','Create basic','Upload','Create locale','Create flow','Add attribute','Add'
 $result = & $import -Template $sourceFile -CompareWith $targetFile
 Assert-Check ((@($result | Where-Object Action -in $writable | ForEach-Object Setting | Sort-Object) -join '|') -eq
     'Customers / onInteractiveAuthFlowStart|Default / backgroundColor|Default / usernameHintText|Registration|state' -and $simulation.requests -eq $beforeReads) 'Offline cross-tenant comparison'
 $other=Join-Path $folder 'other-format.json'
 '{"version":1,"tenantId":"22222222-2222-2222-2222-222222222222","tenantName":"Other","flows":[]}' | Set-Content $other
 try { & $import -Template $other -CompareWith $targetFile; throw 'Other format accepted' }
-catch { Assert-Check ($_.Exception.Message -like 'Not a snapshot*' -or $_.Exception.InnerException.Message -like 'Not a snapshot*') 'A snapshot in another format is refused' }
+catch { Assert-Check ($_.Exception.Message -like 'Not a backup*' -or $_.Exception.InnerException.Message -like 'Not a backup*') 'A snapshot in another format is refused' }
 $testPath = Join-Path $folder ("capture-"+[guid]::NewGuid()+".json")
 & $export @baseArgs -ExportPath $testPath
 $raw=Get-Content $testPath -Raw
@@ -444,7 +461,7 @@ $simulation.stale=$false
 $result = & $import @baseArgs -Template $sourceFile -Apply
 Assert-Check ($simulation.changes.Count -eq @($planned | Where-Object Action -ne 'Upload').Count -and @($result | Where-Object Result -eq 'Applied').Count -eq $planned.Count) 'Apply the reviewed settings'
 $created=@($simulation.changes | Where-Object { $_.Path.EndsWith('/authenticationEventsFlows') })
-Assert-Check (@($simulation.changes | Where-Object { $_.Path.EndsWith('/55555555-5555-5555-5555-555555555555') }).Count -eq 1 -and $created.Count -eq 1 -and $created[0].Body.displayName -eq 'Registration' -and !$created[0].Body.conditions) 'Flow writes use target IDs and no app bindings'
+Assert-Check (@($simulation.changes | Where-Object { $_.Path.EndsWith('/55555555-5555-5555-5555-555555555555') }).Count -eq 2 -and $created.Count -eq 1 -and $created[0].Body.displayName -eq 'Registration' -and !$created[0].Body.conditions) 'Flow writes use target IDs and no app bindings'
 $result = & $import @baseArgs -Template $sourceFile -Areas branding
 Assert-Check (!@($result | Where-Object Area -ne 'Branding').Count -and ($simulation.lastScopes -join ',') -eq 'Organization.Read.All') 'Selective capture minimizes consent'
 $result = & $import @baseArgs -Template $testPath

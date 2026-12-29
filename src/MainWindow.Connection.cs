@@ -1,28 +1,28 @@
-using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using Microsoft.Win32;
 
 namespace Eeid;
 
 public partial class MainWindow
 {
-    // helpDesk describes the live connection. registerHelpDesk is the registration being set up or signed in to.
+    // helpDesk is what the pages show. registerHelpDesk is the registration being set up or signed in to.
     bool helpDesk,registerHelpDesk;
     Button? requestedPage;
     static string AccessName(bool help)=>help?Product.Help:Product.Full;
     string WorkspaceName=>AccessName(registerHelpDesk);
     string RegistrationName=>"EEID Tools - "+WorkspaceName;
-    string RegistrationFile=>registerHelpDesk?"EEID-Register-HelpDesk.ps1":"EEID-Register.ps1";
+    string RegistrationFile=>registerHelpDesk?HelpMessages.Script:teamSetup==TeamSetup.Both?"EEID-Register-Teams.ps1":"EEID-Register.ps1";
 
     void ChooseRegistration(object sender,RoutedEventArgs e)
     {
         bool help=sender==HelpDeskAccess;
-        if(registerHelpDesk==help)return;
+        teamSetup=sender==BothAccess?TeamSetup.Both:TeamSetup.One;
+        if(registerHelpDesk==help){TeamChosen();return;}
         registerHelpDesk=help;
         SetupConnection();
         OperatorGroup.IsChecked=false;
+        TeamChosen();
     }
 
     void SetRegistration(bool help)
@@ -31,28 +31,10 @@ public partial class MainWindow
         (help?HelpDeskAccess:FullAccess).IsChecked=true;
     }
 
-    const string NeedsFull="Needs a Full administration registration. Use Switch tenant to change it.";
-
-    // Limits the screens to what the connected registration is meant for. Entra still decides every request.
-    bool SetAccess(bool help)
-    {
-        if(helpDesk==help)return false;
-        helpDesk=help;
-        LimitedAccess.Visibility=help?Visibility.Visible:Visibility.Collapsed;
-        foreach(var button in new[]{NavOverview,NavBranding,NavConfig,UsernameGuide,OpenSwitch,OpenGroups,OpenSmartGroup,OpenRemovalTag})
-        {
-            button.IsEnabled=!help;
-            button.ToolTip=help?NeedsFull:null;
-        }
-        ReportKind.ItemsSource=ScriptExport.Tools.Where(t=>t.Input==ScriptInput.Report && (!help || t.Id!=Goal.AppSignIns)).ToArray();
-        ReportKind.SelectedIndex=0;
-        return true;
-    }
-
     void BeginWork(object sender,RoutedEventArgs e)
     {
         if(graph==null)ShowConnection(0);
-        else Navigate(helpDesk?NavUsers:NavOverview,e);
+        else Navigate(NavOverview,e);
     }
 
     int connectionStep;
@@ -84,13 +66,13 @@ public partial class MainWindow
 
         AddTool("Create users",
             Operation(Goal.Provision,"Create customer accounts","Check for existing users before creating new accounts."));
-        AddTool("Update profiles",
+        AddTool("Update users",
             Operation(Goal.Update,"Update customer profiles","Read current values and write the mapped profile changes."),
             new("Use extension attributes","Read application definitions to validate custom fields.","Application.Read.All"));
         AddTool("Convert users",
             new("Review sign-in changes","Check providers, user flows and identities before conversion.","User.Read.All","EventListener.Read.All","IdentityProvider.Read.All"),
-            new("Change password to email code","Change how existing accounts sign in. They keep their ID.",
-                "User.Read.All","EventListener.Read.All","IdentityProvider.Read.All","User.ManageIdentities.All"),
+            new("Change password to email code","Change how existing accounts sign in, and fill in a missing contact email. They keep their ID.",
+                "User.Read.All","EventListener.Read.All","IdentityProvider.Read.All","User.ManageIdentities.All","User.ReadUpdate.All"),
             new("Change email code to password","Disable the original accounts, create new ones and reset who can sign in. This grants broad access to users.",
                 [..ConversionReads,"User.ReadWrite.All","User.ManageIdentities.All","User.EnableDisableAccount.All","User.RevokeSessions.All","UserAuthenticationMethod.ReadWrite.All"]),
             new("Finish an email code conversion","Check that people have a second factor, then add their groups.",
@@ -98,6 +80,8 @@ public partial class MainWindow
         if(registerHelpDesk)
         {
             AddTool("Group membership",Operation(Goal.AddMembers,"Manage members","Find users and add or remove direct members of existing groups."));
+            AddTool("Turn sign-in on or off",
+                new PermissionTask("Turn sign-in on or off","For one customer at a time. The app refuses administrators.","User.Read.All","GroupMember.Read.All",SignInSwitch.Permission));
             AddTool("App access and testing",
                 new("Review password recovery","Check email and SMS policy targeting before discarding passwords.","Policy.Read.AuthenticationMethod"),
                 new("Find assigned groups","Read enterprise applications and existing group assignments. Membership changes require Group membership.", "Application.Read.All"),
@@ -122,14 +106,25 @@ public partial class MainWindow
             Operation(Goal.TenantUsers,"Tenant users","Read basic user profiles for the directory report."),
             Operation(Goal.AppSignIns,"Application sign-ins","Read sign-in logs to identify users of an application."),
             new("Search applications for reports","Find applications by name instead of entering a client ID.",Graph.LookupScope(LookupKind.Applications)));
-        AddTool("Branding, user flows and snapshots",
+        AddTool("Branding and user flows",
             new("Export user flows","Read flow details, app associations, provider references and attribute forms.","EventListener.Read.All"),
             new("Export email policy","Read the email authentication settings for export and comparison.","Policy.Read.AuthenticationMethod"),
             new("Apply or restore branding","Set up company branding, apply templates, restore assets or create a non-default theme in a lab.","OrganizationalBranding.ReadWrite.All"),
-            new("Turn the modernized UX on or off (preview)","Change the tenant-wide sign-in preview. This grants broad organization settings access.","Organization.ReadWrite.All"),
+            new("Turn the modernized UX on or off (preview)","Change the tenant-wide sign-in preview. This grants broad organization settings access. The switch itself also asks for Directory.AccessAsUser.All.","Organization.ReadWrite.All"),
             new("Create, import or assign user flows","Create flows from templates, import supported settings or change which flow an app uses.","EventListener.Read.All","EventListener.ReadWrite.All"),
             new("Assign themes to apps (preview)","See which apps use a theme and change it.","OrganizationalBranding.Read.All","EventListener.Read.All","EventListener.ReadWrite.All"),
             new("Import email policy","Compare and update email authentication settings.","Policy.Read.AuthenticationMethod","Policy.ReadWrite.AuthenticationMethod"));
+        AddTool("Backup & restore",
+            new("Export or compare the setup","Read apps, user flows, groups, branding, themes, providers, extensions and policies.",[..SnapshotScopes.Where(p=>p.Key!=Areas.Claims).SelectMany(p=>p.Value.Read).Distinct()]),
+            new("Export claims and NameID","Read what each app is told about a customer. Microsoft has no permission that only reads this, so it can also change it.","Application.Read.All","Policy.ReadWrite.ApplicationConfiguration"),
+            new("Import a setup","Create and change all of these in this tenant. This is a highly privileged set.",[..SnapshotScopes.Values.SelectMany(p=>p.Read.Concat(p.Write)).Distinct()]),
+            new("Export customers","Read who customers are, how they sign in, their groups and app roles, for an encrypted file.",Graph.PeopleScopes(false)),
+            new("Import customers","Create, update and bring back customers from an encrypted file, with their groups and app roles.",
+                [..Graph.PeopleScopes(false),"User.Create","User.ReadUpdate.All","User.DeleteRestore.All",SignInSwitch.Permission,"GroupMember.ReadWrite.All","AppRoleAssignment.ReadWrite.All"]),
+            Undeleted(DeletedKind.Users,"Restore deleted users","Find people who were deleted in the last 30 days and bring them back."),
+            Undeleted(DeletedKind.Groups,"Restore deleted groups","Bring groups back with their members."),
+            Undeleted(DeletedKind.Apps,"Restore deleted apps","Bring apps back with the same client ID and secrets."),
+            new("Reset a tenant","Delete the setup and the customers of a dev or test tenant. This is a highly privileged set.",[..ResetScan.ReadsOf(ResetGoal.Everything).Concat(ResetScan.WritesOf(ResetGoal.Everything)).Except([Graph.AsUser]).Distinct()]));
         AddTool("Overview, Apps, Sign-in and MFA",
             new("Verify a lab account","Look up the returned user object ID after a customer sign-in. No profile fields are shown.","User.ReadBasic.All"),
             new("Count users and groups","Read directory totals for Overview.","User.ReadBasic.All","Group.ReadBasic.All"),
@@ -143,6 +138,12 @@ public partial class MainWindow
             new("Inspect email policy","Read email authentication status.","Policy.Read.AuthenticationMethod"),
             new("Inspect branding themes (preview)","Read themes and their Legacy or Modern UX design with Microsoft Graph beta.","OrganizationalBranding.Read.All"));
         UpdatePermissionSummary();
+    }
+
+    static PermissionTask Undeleted(DeletedKind kind,string name,string reason)
+    {
+        var (read,write)=Graph.DeletedScopes(kind);
+        return new(name,reason,[..read,..write]);
     }
 
     void AddTool(string name,params PermissionTask[] tasks)
@@ -186,7 +187,7 @@ public partial class MainWindow
     }
 
     bool StandardTask(CheckBox box)=>!((PermissionTask)box.Content).Scopes.Any(s=>
-        s is "Policy.Read.All" or "SignInIdentifier.Read.All" or "Application.ReadWrite.All" or "Organization.ReadWrite.All" or "AppRoleAssignment.ReadWrite.All" or "Directory.Read.All" or Graph.MfaScope || registerHelpDesk && s=="User.ManageIdentities.All");
+        s is "Policy.Read.All" or "SignInIdentifier.Read.All" or "Application.ReadWrite.All" or "Organization.ReadWrite.All" or "AppRoleAssignment.ReadWrite.All" or "Directory.Read.All" or "Policy.ReadWrite.ApplicationConfiguration" or "User.DeleteRestore.All" or Graph.MfaScope || registerHelpDesk && s is "User.ManageIdentities.All" or SignInSwitch.Permission && registerHelpDesk);
     void ChooseAllTools(object sender,RoutedEventArgs e)=>SetPermissions(
         permissionTasks.Where(box=>sender!=SelectTools || StandardTask(box)),sender==SelectTools);
 
@@ -200,15 +201,17 @@ public partial class MainWindow
         AllToolsNotice.Visibility=SelectTools.IsEnabled ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    internal string[] Requested => permissionTasks.Where(box=>box.IsChecked==true)
+    internal string[] Requested => teamSetup==TeamSetup.HelpLater?HelpScopes:permissionTasks.Where(box=>box.IsChecked==true)
         .SelectMany(box=>((PermissionTask)box.Content).Scopes).Prepend("Organization.Read.All").Distinct().ToArray();
 
-    enum Stage { Connect, Choose, Register, Desktop, Permissions, Export, Run, Protect, Assign, Consent, Test }
+    enum Stage { Connect, Choose, Team, Register, Desktop, Permissions, Export, Run, Protect, Assign, Consent, Test }
     static readonly Stage[] portalSteps=[Stage.Connect,Stage.Choose,Stage.Register,Stage.Desktop,Stage.Permissions,
         Stage.Protect,Stage.Assign,Stage.Consent,Stage.Test];
     static readonly Stage[] scriptSteps=[Stage.Connect,Stage.Choose,Stage.Export,Stage.Run,
         Stage.Protect,Stage.Assign,Stage.Consent,Stage.Test];
-    Stage[] Steps=>UseMgGraph.IsChecked==true ? scriptSteps : portalSteps;
+    static readonly Stage[] bothSteps=[Stage.Connect,Stage.Choose,Stage.Team,Stage.Run,Stage.Protect,Stage.Assign,Stage.Consent,Stage.Test];
+    static readonly Stage[] laterSteps=[Stage.Connect,Stage.Team,Stage.Run,Stage.Protect,Stage.Assign,Stage.Consent];
+    Stage[] Steps=>teamSetup==TeamSetup.Both?bothSteps:teamSetup==TeamSetup.HelpLater?laterSteps:UseMgGraph.IsChecked==true ? scriptSteps : portalSteps;
 
     sealed record Direction(string Heading,string Detail,string? Value=null)
     {
@@ -217,12 +220,21 @@ public partial class MainWindow
         public string CopyLabel=>"Copy "+Value;
     }
 
-    void ShowConnection(int step)
+    internal void ShowConnection(int step)
     {
         StopWaiting();
+        // Signing in is always for one of the two.
+        if(step==0 && registered==null && teamSetup==TeamSetup.Both)FullAccess.IsChecked=true;
         RegistrationActions.Visibility=registered==null?Visibility.Collapsed:Visibility.Visible;
-        AccessChoice.Visibility=step<2 && registered==null?Visibility.Visible:Visibility.Collapsed;
-        ProfileHint.Visibility=NewRegistration.Visibility=registered==null?Visibility.Visible:Visibility.Collapsed;
+        // The help desk signs in with what it was sent. It doesn't make registrations.
+        bool helper=ChoseHelp && registered==null && step==0;
+        AccessChoice.Visibility=step<2 && registered==null && !helper && teamSetup!=TeamSetup.HelpLater?Visibility.Visible:Visibility.Collapsed;
+        AccessQuestion.Text=step==1?"Who is this for?":"Registration access";
+        BothAccess.Visibility=step==1?Visibility.Visible:Visibility.Collapsed;
+        FullAccess.Content=step==1?"Administrators":Product.Full;
+        ProfileHint.Visibility=NewRegistration.Visibility=registered==null && !helper?Visibility.Visible:Visibility.Collapsed;
+        HelpPaste.Visibility=HelpAsk.Visibility=helper?Visibility.Visible:Visibility.Collapsed;
+        SetupMethod.Visibility=teamSetup==TeamSetup.One?Visibility.Visible:Visibility.Collapsed;
         bool opening = Login.Visibility != Visibility.Visible;
         connectionStep=step;
         var stage=Steps[step];
@@ -234,20 +246,26 @@ public partial class MainWindow
         SetupProgress.Value=step;
         LoginLabel.Text=step==0 ? "MICROSOFT ENTRA EXTERNAL ID" : $"APP REGISTRATION     /     {step} OF {Steps.Length-1}";
         Existing.Visibility=step==0 ? Visibility.Visible : Visibility.Collapsed;
-        PermissionsStep.Visibility=step==1 ? Visibility.Visible : Visibility.Collapsed;
-        Walkthrough.Visibility=step>=2 ? Visibility.Visible : Visibility.Collapsed;
+        PermissionsStep.Visibility=stage==Stage.Choose ? Visibility.Visible : Visibility.Collapsed;
+        TeamStep.Visibility=stage==Stage.Team ? Visibility.Visible : Visibility.Collapsed;
+        bool pages=stage is not (Stage.Connect or Stage.Choose or Stage.Team);
+        Walkthrough.Visibility=pages ? Visibility.Visible : Visibility.Collapsed;
+        if(stage==Stage.Team)DrawHelpTasks(TeamTasks,helpPicked,()=>DialogNext.IsEnabled=helpPicked.Count>0);
+        SetupTenant.IsReadOnly=teamSetup==TeamSetup.HelpLater;
         DialogBack.Content=step==0 ? "Cancel" : "←  Back";
-        if (step<2)
+        if (!pages)
         {
-            LoginTitle.Text=step==1 ? "Choose delegated permissions" : graph==null ? "Connect tenant" : "Switch tenant";
+            LoginTitle.Text=stage==Stage.Team ? "What can the help desk do?" : step==1 ? teamSetup==TeamSetup.Both ? "What can administrators do?" : "Choose delegated permissions" : graph==null ? "Connect tenant" : "Switch tenant";
             SwitchNotice.Visibility=graph==null ? Visibility.Collapsed : Visibility.Visible;
             SwitchNotice.Text=graph==null ? "" : $"Connected to {graph.Tenant.Name}  ·  {graph.Tenant.Id}\nSwitching clears previews, results and directory selections. Local inputs stay loaded. Cancel to keep this session.";
-            DialogNext.Content=step==0 ? "Sign in with Microsoft   →" : "Start walkthrough   →";
+            DialogNext.Content=step==0 ? "Sign in with Microsoft   →" : teamSetup!=TeamSetup.One ? "Continue   →" : "Start walkthrough   →";
         }
         else ShowGuide(stage);
+        if(stage==Stage.Team)DialogNext.IsEnabled=helpPicked.Count>0;
         DialogScroll.ScrollToTop();
         if (opening) LoadProfiles();
         if (step!=0) DialogBack.Focus();
+        else if (helper && Profiles.Items.Count<2) PasteDetails.Focus();
         else if (Profiles.Items.Count>1) Profiles.Focus();
         else Target.Focus();
     }
@@ -276,7 +294,7 @@ public partial class MainWindow
     void ShowGuide(Stage stage)
     {
         bool script=UseMgGraph.IsChecked==true;
-        bool group=script && OperatorGroup.IsChecked==true;
+        bool group=script && (OperatorGroup.IsChecked==true || teamSetup!=TeamSetup.One);
         ScriptSave.Visibility=stage==Stage.Export ? Visibility.Visible : Visibility.Collapsed;
         ScriptRun.Visibility=stage==Stage.Run ? Visibility.Visible : Visibility.Collapsed;
         ShellSource.Visibility=ScriptRun.Visibility;
@@ -291,8 +309,8 @@ public partial class MainWindow
             LoginTitle.Text=title;
             GuideArea.Text=area;
             GuidePath.Text=registered==null ? path : $"{path}\nTenant   {registered.Tenant}\nClient     {registered.Client}";
-            DialogNext.Content=next+"   →";
-            Checkpoint.Text=checkpoint;
+            DialogNext.Content=stage==Steps[^1] && teamSetup==TeamSetup.HelpLater?"Finish":next+"   →";
+            Checkpoint.Text=checkpoint+(teamSetup==TeamSetup.Both && stage!=Stage.Run && stage!=Stage.Test?$" Do the same for {HelpMessages.App}.":"");
             Directions.ItemsSource=directions.Select((d,i)=>d with {Number=i+1}).ToArray();
         }
         const string registration="ENTRA ID   /   APP REGISTRATIONS";
@@ -329,10 +347,11 @@ public partial class MainWindow
                     new("Install the Graph module if needed","In PowerShell 7.4 or later, run this once for your account. Creation requires Application.ReadWrite.All for the setup account.","Install-Module -Name Microsoft.Graph.Authentication -Scope CurrentUser"));
                 break;
             case Stage.Run:
-                Page("Run or save the setup script","POWERSHELL   /   GUIDED SETUP",RegistrationName,"Verify access",
+                Page(teamSetup==TeamSetup.Both?"Set up both teams":"Run or save the setup script","POWERSHELL   /   GUIDED SETUP",teamSetup==TeamSetup.Both?$"{RegistrationName}\n{HelpMessages.App}":RegistrationName,"Verify access",
                     "Continue after creation. If setup stops partway through, inspect the registration and assignments in Entra before retrying.",
                     new("Review the read-only preview","Sign in as an authorized administrator. For an invited guest, check the guest object ID in the external tenant. Verify the tenant, domain, permissions and group choice."),
                     new("Confirm only if everything matches","Type USE APP to reuse the verified client. CHECK optionally requests Directory.Read.All for the setup session to inspect consent. Changes require the tenant domain and a second sign-in."),
+                    teamSetup!=TeamSetup.One ? new("Approve the permissions",teamSetup==TeamSetup.Both?"Microsoft asks once for each app, so its page opens twice. Then you are connected as an administrator.":"Microsoft’s page opens in your browser. Then you get a message to send to the help desk.") :
                     new("Finish connecting","Keep this page open. The app fills in both IDs after creation. If running separately, copy TenantId and ClientId and continue to Verify access."));
                 ShowRegistrationFile();
                 break;
@@ -388,6 +407,13 @@ public partial class MainWindow
         registered=null;
         requestedPage=null;
         resumeBranding=false;
+        PasteDetails.Clear();
+        if(teamSetup==TeamSetup.Both)FullAccess.IsChecked=true;
+        else if(teamSetup==TeamSetup.HelpLater)
+        {
+            teamSetup=TeamSetup.One;
+            SetRegistration(graph==null?ChoseHelp:helpConnection);
+        }
         Login.Visibility=Visibility.Collapsed;
         Shell.IsEnabled=true;
         Connection.Focus();
@@ -406,7 +432,7 @@ public partial class MainWindow
     void PreviousConnection(object sender,RoutedEventArgs e)
     {
         if(pendingSetup!=null && registered!=null)ReviewAccess(sender,e);
-        else if (connectionStep==0) CloseConnection(sender,e);
+        else if (connectionStep==0 || connectionStep==1 && teamSetup==TeamSetup.HelpLater) CloseConnection(sender,e);
         else if(registered is {} result && Steps[connectionStep]==Stage.Protect)
             ReadyToConnect(result,"Verify access and grant admin consent before signing in.");
         else ShowConnection(connectionStep-1);
@@ -418,6 +444,12 @@ public partial class MainWindow
         if (connectionStep!=0)
         {
             if (connectionStep<Steps.Length-1) ShowConnection(connectionStep+1);
+            else if(teamSetup==TeamSetup.HelpLater)
+            {
+                // Without an answer from the script there is nothing to hand over.
+                CloseConnection(sender,e);
+                if(teamHelp is {} help)ShowTeams(help,teamApproved,false);
+            }
             else if(registered is {} result)
             {
                 ReadyToConnect(result,"Sign in with an assigned operator account.");
@@ -446,7 +478,7 @@ public partial class MainWindow
         var previous=graph;
         bool resume=resumeBranding;
         var page=requestedPage;
-        bool help=registerHelpDesk;
+        bool help=registerHelpDesk,both=teamSetup==TeamSetup.Both && result!=null;
         CloseConnection(DialogNext,new RoutedEventArgs());
         async Task Go()
         {
@@ -461,8 +493,10 @@ public partial class MainWindow
             resumeBranding=resume;
             ReadyToConnect(result,"Sign-in didn’t finish. Verify operator assignment and admin consent, allow time for propagation, then try signing in again.");
             LoginError.Text=Status.Text;
+            if(both)teamSetup=TeamSetup.Both;
             return;
         }
+        if(both && graph!=null && graph!=previous)ShowTeams(teamHelp,teamApproved,true);
         if(resume && !helpDesk)
         {
             ShowPage(NavBranding);
@@ -481,10 +515,8 @@ public partial class MainWindow
 
     internal string RegistrationScript()
     {
-        using var stream=typeof(MainWindow).Assembly.GetManifestResourceStream("Register.ps1.template")!;
-        using var reader=new StreamReader(stream);
-        return reader.ReadToEnd().Replace("EEID-Register.ps1",RegistrationFile).Replace("__APP_NAME__",RegistrationName).Replace("__SCOPES__",string.Join(", ",Requested.Select(scope=> $"'{scope}'")))
-            .Replace("__GROUP__",OperatorGroup.IsChecked==true ? "$true" : "$false");
+        if(teamSetup==TeamSetup.Both)return SetupScript(RegistrationFile,RegistrationName,Requested,true,HelpMessages.App,HelpScopes);
+        return SetupScript(RegistrationFile,RegistrationName,Requested,OperatorGroup.IsChecked==true || teamSetup==TeamSetup.HelpLater);
     }
 
 }

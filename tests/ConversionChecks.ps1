@@ -25,6 +25,14 @@ function Assert-Migration($ok,$label) { if (!$ok) { throw $label }; Write-Host "
 function Invoke-MgGraphRequest($Method,$Uri,$Body,$ContentType,$OutputType,[switch]$SkipHttpErrorCheck) {
     $p=[uri]::UnescapeDataString($Uri.Split('?')[0].Replace('https://graph.microsoft.com/v1.0/',''))
     $r=[Net.Http.HttpResponseMessage]::new()
+    if ($p -eq '$batch') {
+        $data=@{responses=@(foreach ($part in ($Body | ConvertFrom-Json -Depth 9).requests) {
+            $one=Invoke-MgGraphRequest -Method $part.method -Uri ('https://graph.microsoft.com/v1.0'+$part.url) -Body ($part.body | ConvertTo-Json -Depth 9)
+            @{id=$part.id;status=[int]$one.StatusCode;body=if ($one.Content) { $one.Content.ReadAsStringAsync().Result | ConvertFrom-Json }}
+        })}
+        $r.Content=[Net.Http.StringContent]::new(($data | ConvertTo-Json -Depth 9))
+        return $r
+    }
     if ($Method -eq 'GET') {
         if ($p -eq 'organization') { $data=@{value=@(@{id=$tenantId;displayName='Test';tenantType='CIAM';verifiedDomains=@(@{name='example.onmicrosoft.com';isDefault=$true})})} }
         elseif ($p -like '*/identityProviders' -and $simulation.pilot) {
@@ -56,6 +64,9 @@ function Invoke-MgGraphRequest($Method,$Uri,$Body,$ContentType,$OutputType,[swit
             $r.StatusCode=201
             $simulation.bodies+=@($payload)
             $data=@{id=$newId}
+        } elseif ($Method -eq 'PATCH' -and $payload.mail -and $simulation.holdMail) {
+            $simulation.mailTries++
+            $r.StatusCode=$simulation.holdMail
         } elseif ($Method -eq 'PATCH') {
             $entry=$simulation.users[$p.Split('/')[1]]
             foreach ($field in $payload.Keys) { $entry[$field]=$payload[$field] }
@@ -89,6 +100,24 @@ Assert-Migration ($rejected -and !$simulation.writes) 'Tenant provider ID must m
 $simulation.mismatch=$false
 $result=& "$folder/MigrateToOtp.ps1" @params -Apply -Journal $pilot
 Assert-Migration ($result.Status -like 'Identity updated*' -and $simulation.users[$oldId].identities[1].issuer -eq 'mail') 'In-place pilot retains source ID'
+Assert-Migration ($simulation.writes -eq 1 -and $simulation.users[$oldId].mail -eq 'alex@example.org') 'A contact email that is there is not written again'
+function Reset-Alex {
+    $simulation.users[$oldId].mail=$null
+    $simulation.users[$oldId].identities=@(@{signInType='userPrincipalName';issuer=$domain;issuerAssignedId='original@example.onmicrosoft.com'},@{signInType='emailAddress';issuer=$domain;issuerAssignedId='alex@example.org'})
+}
+Reset-Alex
+$result=& "$folder/MigrateToOtp.ps1" @params
+Assert-Migration ($result.Status -like 'Preview*' -and !$simulation.users[$oldId].mail) 'The preview leaves an empty contact email alone'
+$pilot=New-JournalPath
+$result=& "$folder/MigrateToOtp.ps1" @params -Apply -Journal $pilot
+Assert-Migration ($result.Status -like 'Identity updated*' -and $simulation.users[$oldId].mail -eq 'alex@example.org' -and $simulation.users[$oldId].identities[1].issuer -eq 'mail' -and
+    (Get-Content $pilot -Raw) -match 'Contact email added' -and (Get-Content $pilot -Raw) -notmatch 'alex@') 'An empty contact email is filled in, and the journal has no address'
+Reset-Alex
+$simulation.holdMail=400; $simulation.mailTries=0
+$result=& "$folder/MigrateToOtp.ps1" @params -Apply -Journal (New-JournalPath)
+Assert-Migration ($result.Status -like 'Identity updated*' -and $simulation.mailTries -eq 1 -and !$simulation.users[$oldId].mail -and $simulation.users[$oldId].identities[1].issuer -eq 'mail') 'A refused contact email does not stop the conversion'
+$simulation.holdMail=0
+Assert-Migration ((Get-Content "$folder/MigrateToOtp.ps1" -Raw) -match "if \(\`$Apply\) \{ \`$scopes \+= @\('User.ManageIdentities.All','User.ReadUpdate.All'\)") 'Access to the contact email is asked for with -Apply only'
 $simulation.pilot=$true
 $writes=$simulation.writes
 foreach ($kind in 'Workforce','CustomOidc') {

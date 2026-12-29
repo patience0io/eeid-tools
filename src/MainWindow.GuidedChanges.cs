@@ -7,7 +7,7 @@ namespace Eeid;
 
 public partial class MainWindow
 {
-    // ---- Update profiles ----
+    // ---- Update users ----
 
     sealed class ChangePlan
     {
@@ -37,7 +37,7 @@ public partial class MainWindow
         find=new();
         LearnUsernames();
         void From(bool one,bool? own){change.One=one;change.Own=own;find=new(){One=one?true:null};UpdateAccess();}
-        OpenGuide(new("Users","Update profiles",[
+        OpenGuide(new("Users","Update users",[
             new("Start","Who do you want to change?","Nothing changes until you approve it.",body=>{
                 Choice(body,"\uE77B","One person","Search for them, see their details and change what you need. You can change their groups too.",change.One,()=>{if(!change.One)From(true,null);});
                 Heading(body,"Several people, from a CSV",10);
@@ -63,7 +63,7 @@ public partial class MainWindow
             TenantChanged=cleared=>{change.Fields.RemoveAll(f=>!UpdateTargets().Contains(f));if(change.One)ForgetFound(cleared);}});
     }
 
-    // Tick boxes for a set of details. Create users and Update profiles share these.
+    // Tick boxes for a set of details. Create users and Update users share these.
     void FieldBoxes(StackPanel body,string title,IEnumerable<string> names,List<string> chosen,Func<string,bool>? blocked=null)
     {
         var all=names.ToArray();
@@ -247,7 +247,7 @@ public partial class MainWindow
         internal string Subject="";
         internal EligibleFile? Eligible;
         internal string? Saved;
-        internal bool AppsReady,ResetReady,OneWay;
+        internal bool ResetReady;
         // Picking up an earlier conversion.
         internal bool Resume;
         internal ConversionJournal? Journal;
@@ -274,11 +274,13 @@ public partial class MainWindow
             convert.Resume=false;
         }
         OpenGuide(new("Users","Change how people sign in",[
-            new("Start","Who do you want to convert?","Start with one test customer. Conversions run in PowerShell, after the app has checked everyone.",body=>{
+            new("Start","Who do you want to convert?","Start with one test customer. The app checks everyone before anything changes.",body=>{
                 Choice(body,"\uE77B","One person","Search for them. You don’t need a file.",convert.One,()=>From(true,null));
                 Heading(body,"Several people, from a CSV",10);
                 Choice(body,"\uE9D5","Help me prepare a CSV","Choose the change you want. The app finds the people it can convert and fills in their IDs.",convert.Own==false,()=>From(false,false));
                 Choice(body,"\uE8E5","I already have a CSV","Choose your file. The app checks whether each person can be converted.",convert.Own==true,()=>From(false,true));
+                // Both run in PowerShell.
+                if(helpDesk)return;
                 Heading(body,"Already started",10);
                 Choice(body,"\uE777","Finish or undo a conversion","For people you moved from an email code to a password. Give them their groups, or go back.",convert.Resume,()=>{From(false,null);convert.Resume=true;});
             }){Needs=()=>convert.Resume?graph==null?"Connect a tenant to continue":null:convert.One?graph==null?"Connect a tenant to continue":null:convert.Own==null?"Choose an option":null},
@@ -288,15 +290,16 @@ public partial class MainWindow
             new("Change","What should change?","Try one test customer before you convert a group.",body=>{
                 void Pick(int index,string icon,string title,string detail,string note,bool warn)=>
                     Choice(body,icon,title,detail,Operation.SelectedIndex==index,()=>{if(Operation.SelectedIndex==index)return;Operation.SelectedIndex=index;convert.Eligible=null;convert.Saved=null;},note,warn);
-                Pick(1,"\uE715","From password to email code","The account and its ID stay the same. The person gets a code by email instead.","No passkeys · Hard to reverse",true);
-                Pick(0,"\uE72E","From email code to password","Needed for passkeys. Most people get a new account, because Entra can’t add a password to one that only uses codes.","New ID · Check apps that store the old one",true);
+                Pick(1,"\uE715","From password to email code","The account and its ID stay the same. The person gets a code by email instead.","No passkeys",true);
+                Pick(0,"\uE72E","From email code to password","Needed for passkeys. People who had a password before keep their account. Others need a new one.","Some people may get a new ID",true);
+                if(helpDesk)return;
                 Pick(2,"\uE821","To a work account","For employees with an account in another Entra tenant.","Check only",false);
                 Pick(3,"\uE774","To another identity provider","For a provider connected with OpenID Connect.","Check only",false);
             }){Included=()=>!convert.Resume,Needs=()=>SignInPreset==null?"Choose a change":null},
             new("What to expect","What will change for them?","",DrawConsequences){Included=()=>!convert.Resume && SignInPreset is {Migration:not null},Needs=ConsequencesNeed},
             new("User flow","Which user flow will they use?","The flow must already offer the new sign-in method. Check providers finds the ones that match.",body=>{
                 Borrow(FlowPanel,body);
-                if(graph==null)Tip(body,"You are not connected. Enter the user flow’s object ID, or leave it blank and add it to the script later.");
+                if(graph==null)Tip(body,"You are not connected. Enter the user flow’s object ID"+(helpDesk?".":", or leave it blank and add it to the script later."));
             }){Included=()=>!convert.Resume,Needs=()=>graph==null?null:Federating && TargetFlow.SelectedItem==null?"Check providers and choose a flow":!Guid.TryParse(FlowId.Text,out var flow) || flow==Guid.Empty?"Choose a user flow":null},
             new("Person","Who should be converted?","",DrawConvertPerson){Included=()=>convert.One,Leave=UseConvertPerson,
                 Needs=()=>graph==null?"Connect a tenant to continue":convert.Chosen==null?convert.Found is {Length:>0}?"Choose a person":"Search for a person":SignInPreset?.Subject!=null && convert.Subject==""?"Enter their other ID":null},
@@ -308,7 +311,7 @@ public partial class MainWindow
                 bool ids=file!.Column("ObjectId")>=0;
                 Row(body,"ObjectId",ids?"Found":"Not in this file",new TextBlock{Text=ids?"Each person can be checked and converted.":"People can be checked but not converted.",Foreground=Muted},ids);
             }){Included=()=>!convert.Resume && !convert.One && file!=null && (Email.SelectedIndex<=0 || file.Column("ObjectId")<0),Needs=()=>Email.SelectedIndex<=0?"Choose the email column":null},
-            new("Check and convert","","Everyone must pass before the conversion can start.")
+            new("Check and convert","","Nothing changes until you approve it. People who can’t be converted are left out.")
                 {Included=()=>!convert.Resume,Page=Workflow,Enter=()=>Check(this,new())}
         ]){Need=()=>AccessNeed.For(Goal.ToOtp),Closed=()=>convert=new(),TenantChanged=_=>{convert.Eligible=null;convert.Saved=null;convert.Found=null;convert.Chosen=null;convert.Note="";}});
     }
@@ -340,8 +343,14 @@ public partial class MainWindow
             Action(Actions(body,2),convert.Eligible==null?"Find eligible people":"Look again",()=>FindEligible(goal),convert.Eligible!=null);
             if(convert.Eligible is {} found)
             {
-                Tip(body,$"{found.Included:N0} people can be converted."+(found.LeftOut.Length==0?"":"\nLeft out:\n"+string.Join("\n",found.LeftOut.Take(6).Select(r=>$"   {r.Count:N0}   {r.Reason}"))));
-                if(found.Included>0)Action(Actions(body,12),"Save the list…",SaveEligible,convert.Saved!=null);
+                Tip(body,$"{found.Included:N0} people can be converted."+(goal==Goal.ToPassword && found.Included>0?$"\n   {found.Keeping:N0}   keep their ID\n   {found.Included-found.Keeping:N0}   need a new account":"")+(found.LeftOut.Length==0?"":"\nLeft out:\n"+string.Join("\n",found.LeftOut.Take(6).Select(r=>$"   {r.Count:N0}   {r.Reason}"))));
+                if(found.Included>0)
+                {
+                    var save=Actions(body,12);
+                    bool some=found.Keeping>0 && found.Keeping<found.Included;
+                    if(some)Action(save,"Save only those who keep their ID…",()=>SaveEligible(true),convert.Saved!=null);
+                    Action(save,some?"Save everyone…":"Save the list…",()=>SaveEligible(false),some || convert.Saved!=null);
+                }
             }
         }
         else
@@ -370,11 +379,11 @@ public partial class MainWindow
         DrawScreen();
     }
 
-    void SaveEligible()
+    void SaveEligible(bool same)
     {
         var dialog=new SaveFileDialog{FileName="people-to-convert.csv",Filter="CSV|*.csv"};
         if(convert.Eligible==null || dialog.ShowDialog(this)!=true)return;
-        try{File.WriteAllText(dialog.FileName,convert.Eligible.Text);}
+        try{File.WriteAllText(dialog.FileName,same?convert.Eligible.Same:convert.Eligible.Text);}
         catch(Exception){Status.Text="Cannot save the list. Check folder permissions.";return;}
         convert.Saved=$"Saved {dialog.SafeFileName} and loaded it below. To convert only some people, delete the other rows and choose the file again.";
         LoadUsers(dialog.FileName);

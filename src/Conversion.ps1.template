@@ -1,5 +1,5 @@
 # Moves customers from a password to emailed codes. The account and its ID stay the same.
-# Keep the CSV and journal private. Going back later needs a new account with a new ID.
+# Keep the CSV and journal private. Accounts that were made with a password can go back later and keep the ID.
 $root = 'https://graph.microsoft.com/v1.0/'
 $fields = 'id,identities,accountEnabled,userType,creationType,onPremisesSyncEnabled,mail,userPrincipalName'
 function Assert-Flow {
@@ -18,7 +18,20 @@ function Get-Plan($row) {
         $user.accountEnabled -ne $true -or $user.identities.Count -ne 2 -or $upn.Count -ne 1 -or $upn[0].issuerAssignedId -ne $user.userPrincipalName) { throw 'Unexpected account.' }
     if ($login.Count -ne 1 -or $login[0].signInType -ne 'emailAddress' -or $login[0].issuer -ne $tenant.Domain -or $login[0].issuerAssignedId -ne $email -or
         ($user.mail -and $user.mail -ne $email) -or (Find-EmailIdentity $email) -ne $id) { throw 'Source identity mismatch.' }
-    [pscustomobject]@{Email=$email;Identities=@($upn[0],[ordered]@{signInType='federated';issuer='mail';issuerAssignedId=$email})}
+    [pscustomobject]@{Email=$email;Mail="$($user.mail)";Identities=@($upn[0],[ordered]@{signInType='federated';issuer='mail';issuerAssignedId=$email})}
+}
+# The same change twice gives the same result, so it is safe to send again.
+function Set-ContactEmail($row,[string]$Email) {
+    foreach ($pause in 2,4,8,0) {
+        $status=0
+        try {
+            $response=Invoke-MgGraphRequest -Method PATCH -Uri ($root+"users/$($row.UserId)") -Body (@{mail=$Email} | ConvertTo-Json -Compress) -ContentType 'application/json' -OutputType HttpResponseMessage -SkipHttpErrorCheck
+            try { $status=[int]$response.StatusCode } finally { $response.Dispose() }
+        } catch { $status=0 }
+        if ($status -eq 204) { return }
+        if (!$pause -or ($status -ge 400 -and $status -lt 500 -and $status -notin 404,408,409,429)) { throw 'Contact email unconfirmed.' }
+        Start-Sleep -Seconds $pause
+    }
 }
 function Write-Stage($row,$stage) {
     $row.Status=$stage
@@ -28,19 +41,20 @@ function Write-Stage($row,$stage) {
 }
 function Show-Plan { $records | Select-Object Record,Status,UserId }
 Assert-Flow
-Write-Warning 'These customers lose their password and any passkey. Email code customers cannot use passkeys today, and going back needs a new account with a new ID.'
+Write-Warning 'These customers lose their password and any passkey. Email code customers cannot use passkeys today. Only accounts that were made with a password can go back later with the same ID.'
 $plans=@{}
 foreach ($row in $records) {
     $row.UserId=[guid]$row.Fields[$objectIndex]
     try {
         $plans[$row.Record]=Get-Plan $row
         $row.Status='Preview in-place OTP'
+        if (!$plans[$row.Record].Mail) { Write-Host "Record $($row.Record) has no contact email. Converting fills in the sign-in email." }
     } catch { $row.Status='Blocked - verify the account and its identities' }
 }
 if (!$Apply) { Show-Plan; return }
 Show-Plan | Format-List | Out-Host
 if (!$Journal -or $plans.Count -ne $records.Count) { Write-Warning 'Supply a fresh journal and resolve all blocked rows. No changes made.'; Show-Plan; return }
-Write-Host 'Try this with one test customer first. There is no automatic way back.'
+Write-Host 'Try this with one test customer first.'
 if (!(Confirm-Domain $tenant.Domain 'continue') -or (Read-Host 'Type OTP PILOT') -cne 'OTP PILOT') { throw 'Not confirmed.' }
 $fresh = Get-VerifiedTenant
 if ($fresh.Name -ne $tenant.Name -or $fresh.Domain -ne $tenant.Domain) { throw 'Changed tenant.' }
@@ -62,6 +76,12 @@ try {
                 $login=Get-Login (Read-Directory ('users/'+$row.UserId+'?$select='+$fields))
                 if ($login.signInType -eq 'federated' -and $login.issuer -eq 'mail' -and $login.issuerAssignedId -eq $plan.Email) { $login }
             } 'Verify identity.'
+            # Last, because the new sign-in counts even if Entra refuses this.
+            if (!$plan.Mail) {
+                Write-Stage $row 'Pending contact email'
+                try { Set-ContactEmail $row $plan.Email; Write-Stage $row 'Contact email added' }
+                catch { Write-Warning "Record $($row.Record): the contact email could not be confirmed. Check it in Entra. The new sign-in works." }
+            }
             Write-Stage $row 'Identity updated - test OTP sign-in'
         } catch {
             Write-Stage $row "Stopped - verify after $($row.Status)"

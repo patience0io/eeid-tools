@@ -135,13 +135,62 @@ public record UpdateRow(int Record, string Key, Dictionary<string,object> Values
 
 public sealed class Updates(Graph graph, UpdateMap map)
 {
-    public async Task Run(UpdateRow[] rows, bool apply, Action<int,int> progress, CancellationToken ct)
+    internal Action<int,int>? Reading { get; init; }
+    internal Action<UpdateRow>? Saved { get; init; }
+
+    public async Task Run(UpdateRow[] rows, bool apply, Action<int,int> progress, CancellationToken ct) => await Run(rows, apply, progress, ct, int.MaxValue);
+
+    internal async Task<Outcome> Run(UpdateRow[] rows, bool apply, Action<int,int> progress, CancellationToken ct, int most)
     {
         await graph.AuthorizeUpdates(map.Extensions, apply, ct,map.Fields.Any(f=>f.Name=="Username"));
         await graph.VerifyExtensions(map, ct);
-        await Runner.Waves(rows, r => r.Status == (apply ? "Ready" : "Unchecked"),
-            r => Process(r, apply, ct), progress, ct);
+        bool Eligible(UpdateRow r) => r.Status == (apply ? "Ready" : "Unchecked");
+        Outcome outcome;
+        using (apply ? null : await graph.ReadEveryone(rows.Count(Eligible), rows.Where(Eligible).SelectMany(Questions), map.Fields.Select(f => f.Name).Where(n => n != "Username"), Reading ?? progress, ct))
+            outcome = await Crowd.Run(graph, rows, Eligible, r => Process(r, apply, ct), progress, ct,
+                r => r.Status is "Deferred" or "Unknown" || r.Status.StartsWith("Failed", StringComparison.Ordinal), null, Saved, most);
         if (!apply) UpdateMap.RejectDuplicates(rows);
+        return outcome;
+    }
+
+    IEnumerable<(string,string,string)> Questions(UpdateRow row)
+    {
+        if (map.ById) yield return ("id", row.Key, "");
+        else
+        {
+            yield return ("who", row.Key, graph.Tenant.Issuer);
+            yield return ("who", row.Key, "mail");
+        }
+        if (row.Values.TryGetValue("Username", out var name)) yield return ("who", (string)name, graph.Tenant.Issuer);
+    }
+
+    // Still the address of this person. One read of the account answers it, without two searches.
+    bool Theirs(JsonElement user, string email) => user.GetProperty("identities").EnumerateArray().Any(i =>
+        string.Equals(i.GetProperty("issuerAssignedId").GetString(), email, StringComparison.OrdinalIgnoreCase) &&
+        (i.GetProperty("signInType").GetString() == "emailAddress" || i.GetProperty("issuer").GetString() == "mail"));
+
+    // The answer to a change got lost. The account shows whether it went through. If it didn’t, the change can be sent again:
+    // setting the same value twice gives the same result.
+    async Task<(UpdateRow,TimeSpan?)> Settle(UpdateRow row, CancellationToken ct)
+    {
+        bool untouched = false;
+        foreach (int seconds in new[] { 2, 6, 15 })
+        {
+            try
+            {
+                await graph.Pause(TimeSpan.FromSeconds(seconds), ct);
+                if (row.Values.TryGetValue("Username", out var name))
+                {
+                    if (await graph.HasUsername(row.Id!.Value, (string)name, ct, StringComparison.Ordinal)) return (row with { Status = "Updated" }, null);
+                    continue;
+                }
+                var now = await graph.Profile(row.Id!.Value, row.Values.Keys, ct);
+                if (row.Changes!.All(c => Equals(Read(now, c.Name), c.After))) return (row with { Status = "Updated" }, null);
+                untouched = row.Changes!.All(c => Equals(Read(now, c.Name), c.Before));
+            }
+            catch (Exception) { if (ct.IsCancellationRequested) break; }
+        }
+        return untouched && !ct.IsCancellationRequested ? (row with { Status = "Deferred" }, TimeSpan.Zero) : (row with { Status = "Unknown" }, null);
     }
 
     static object? Read(JsonElement profile, string name)
@@ -164,7 +213,7 @@ public sealed class Updates(Graph graph, UpdateMap map)
         bool sending = false;
         try
         {
-            var id = map.ById ? Guid.Parse(row.Key) : await graph.FindEmail(row.Key, ct);
+            var id = map.ById ? Guid.Parse(row.Key) : apply ? row.Id : await graph.FindEmail(row.Key, ct);
             if (apply && id != row.Id) return (row with { Status="Conflict" }, null);
             if (!id.HasValue) return (row with { Status="Not found" }, null);
             row = row with { Id = id };
@@ -172,7 +221,7 @@ public sealed class Updates(Graph graph, UpdateMap map)
             {
                 if(await graph.UsernameOwner((string)name,ct) is Guid owner && owner!=id)return(row with{Status="Username in use"},null);
                 var profile=await graph.Profile(id.Value,["identities"],ct);
-                if(profile.GetProperty("id").GetGuid()!=id)return(row with{Status="Conflict"},null);
+                if(profile.GetProperty("id").GetGuid()!=id || apply && !map.ById && !Theirs(profile,row.Key))return(row with{Status="Conflict"},null);
                 var alias=Username.Prepare(profile,graph.Tenant.Issuer,(string)name);
                 var diff=new Change("Username",alias.Before,name);
                 if(Equals(name,alias.Before))return(row with{Status="Unchanged"},null);
@@ -185,8 +234,8 @@ public sealed class Updates(Graph graph, UpdateMap map)
                 var visible=await graph.HasUsername(id.Value,(string)name,ct,StringComparison.Ordinal);
                 return(row with{Status=visible?"Updated":"Verify identity"},null);
             }
-            var current = await graph.Profile(id.Value, row.Values.Keys, ct);
-            if (current.GetProperty("id").GetGuid() != id) return (row with { Status="Conflict" }, null);
+            var current = await graph.Profile(id.Value, apply && !map.ById ? row.Values.Keys.Append("identities") : row.Values.Keys, ct);
+            if (current.GetProperty("id").GetGuid() != id || apply && !map.ById && !Theirs(current, row.Key)) return (row with { Status="Conflict" }, null);
             var changes = row.Values.Select(p => new Change(p.Key, Read(current, p.Key), p.Value))
                 .Where(c => !Equals(c.Before, c.After)).ToArray();
             if (!apply) return (row with { Changes=changes, Status=changes.Length > 0 ? "Ready" : "Unchanged" }, null);
@@ -197,7 +246,8 @@ public sealed class Updates(Graph graph, UpdateMap map)
             await graph.Patch(id.Value, changes.ToDictionary(c => c.Name, c => c.After), ct);
             return (row with { Status="Updated" }, null);
         }
-        catch (NotSentException) { return (row with { Status="Stopped" }, null); }
+        // Still ready, because nothing was sent. The next run looks at this person again anyway.
+        catch (NotSentException) { return (row with { Status="Ready" }, null); }
         catch (GraphError e) when (e.Status == 429 || (!sending && e.Status is 408 or >= 500))
         {
             return (row with { Status="Deferred" }, e.Wait ?? TimeSpan.Zero);
@@ -208,8 +258,8 @@ public sealed class Updates(Graph graph, UpdateMap map)
         }
         catch (Exception e)
         {
-            if (sending) return (row with { Status="Unknown" }, null);
-            if (ct.IsCancellationRequested) return (row with { Status="Stopped" }, null);
+            if (sending) return await Settle(row, ct);
+            if (ct.IsCancellationRequested) return (row with { Status=apply ? "Ready" : "Unchecked" }, null);
             if (e is HttpRequestException or OperationCanceledException) return (row with { Status="Deferred" }, TimeSpan.Zero);
             return (row with { Status="Failed" }, null);
         }

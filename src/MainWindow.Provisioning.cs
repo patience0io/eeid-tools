@@ -80,6 +80,8 @@ public partial class MainWindow
     {
         internal bool? Own;
         internal bool Password,Otp,Workforce,Given=true,Surname=true,Username;
+        // People with an email code can switch to a password later and keep their ID.
+        internal bool Later=true;
         internal string? Saved;
         // One customer from a form. The other answers belong to a file.
         internal bool One,NameTyped,Told;
@@ -97,7 +99,13 @@ public partial class MainWindow
     string recovery="";
     bool HasPasswords=>file!=null && (file.Column("AccountType") is int type && type<0 ||
         file.Records.Any(r=>r[file.Column("AccountType")].Trim().Equals("Password",StringComparison.OrdinalIgnoreCase)));
+    bool HasCodes=>file!=null && file.Column("AccountType") is >=0 and var kind && file.Records.Any(r=>r[kind].Trim().Equals("EmailOTP",StringComparison.OrdinalIgnoreCase));
     bool ColumnsUnclear=>file!=null && (Email.SelectedIndex<=0 || Display.SelectedIndex<=0 || file.Column("AccountType")<0 || OtherColumns().Any(i=>!extras.ContainsKey(i)));
+
+    GuideScreen LaterScreen(Func<bool> included)=>new("Later","Could they need a password later?","For customers who sign in with an email code. Passkeys also need a password sign-in first.",body=>{
+        Choice(body,"\uE777","Keep that possible","The account is made with a password that nobody sees, then changed to an email code. It can switch later and keeps its ID.",create.Later,()=>create.Later=true,"Recommended · Two changes for each person");
+        Choice(body,"\uE715","Email code only","One change for each person. Switching later means a new account with a new ID.",!create.Later,()=>create.Later=false);
+    }){Included=included};
 
     void StartCreate()
     {
@@ -128,6 +136,7 @@ public partial class MainWindow
                  Needs=()=>NamesBlocked?"Usernames are turned off in this tenant":Email.SelectedIndex<=0?"Choose the email column":Display.SelectedIndex<=0?"Choose the display name column":
                      new[]{Email,Display,Given,Surname}.Where(b=>b.SelectedIndex>0).GroupBy(b=>b.SelectedIndex).Any(g=>g.Count()>1)?"Use each column once":
                      Extras().GroupBy(f=>f.Name,StringComparer.OrdinalIgnoreCase).FirstOrDefault(g=>g.Count()>1) is {} twice?$"{Friendly(twice.Key)} is matched twice":null},
+            LaterScreen(()=>!create.One && HasCodes),
             new("Passwords","Customers set their own password","Entra needs a password for each of these accounts, so the app creates a strong random one. It isn’t shown, saved or sent to anyone.",body=>{
                 Heading(body,"What a customer does the first time");
                 Numbered(body,null,"Opens your app and enters their email address.","Selects **Forgot password** and types the code sent to them.","Chooses a password and signs in with it from then on.");
@@ -298,7 +307,7 @@ public partial class MainWindow
         Method("\uE715","Email code","Customers get a one-time code by email each time they sign in. There is no password.",create.Otp,on=>create.Otp=on,SignInKind.EmailOtp,FlowSpec.Otp);
         Method("\uE821","Work account from another organization","Employees use their existing Microsoft Entra account. You need each person’s object ID.",create.Workforce,on=>create.Workforce=on,SignInKind.Workforce,"");
         DrawFlowsFor(body);
-        if(create.Otp)Tip(body,FlowTemplate.CodeRisk,true);
+        if(create.Otp)Tip(body,"Customers who sign in with an email code can’t use passkeys yet. If you may want passkeys, choose Email and password.",true);
         if(create.Workforce)Tip(body,"Work accounts are for a pilot only. Check that one employee can sign in before you add more.",true);
         if(graph==null || methods!=null || inventory!=null && !create.Workforce)return;
         Action(Actions(body,14),"Check what this tenant offers",async()=>{if(await LoadMethods(false))DrawScreen();});

@@ -15,6 +15,7 @@ internal sealed class ModernChecks:HttpMessageHandler
     readonly HashSet<(Guid flow,string app)> links=[];
     readonly List<string> writes=[];
     bool? modern=false;
+    bool gone;
     int refusePatch,failStyling,rejectLinks,lagLanguage,lagFiles;
     bool refuseTheme;
     bool themeExists,otherLanguage,noThemes=true,full,pair;
@@ -37,7 +38,7 @@ internal sealed class ModernChecks:HttpMessageHandler
         if(path=="/v1.0/organization")return Json(new{value=new[]{new{id=tenant,displayName="Pilot",tenantType="CIAM",verifiedDomains=new[]{new{isDefault=true,name="pilot.example"}}}}});
         if(path==$"/beta/organization/{tenant}")
         {
-            if(request.Method==HttpMethod.Get)return modern==null?Json(new{id=tenant}):Json(new{isFluentBrandingEnabled=modern});
+            if(request.Method==HttpMethod.Get)return modern==null?gone?Code(404):Json(new{id=tenant}):Json(new{isFluentBrandingEnabled=modern});
             if(refusePatch>0)return Code(refusePatch);
             var body=JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!.AsObject();
             if(body.Count!=1)throw new Exception("Only the preview setting may change");
@@ -145,6 +146,9 @@ internal sealed class ModernChecks:HttpMessageHandler
         h.modern=null;
         h.writes.Clear();
         check((await Fails(()=>g.SetModernUx(true,default))).Contains("Entra") && h.writes.Count==0,"Missing setting blocks the change and points to Entra");
+        h.gone=true;
+        check(await g.ReadModernUx(default)==null && (await Fails(()=>g.SetModernUx(true,default))).Contains("Entra") && h.writes.Count==0,"A 404 for the setting counts as missing, not as an error");
+        h.gone=false;
 
         FlowMove Move(FlowLink? from,FlowLink? to)=>new(h.tenant,h.client,"Portal",from,to);
         string app=h.client.ToString();

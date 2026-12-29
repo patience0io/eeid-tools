@@ -62,9 +62,10 @@ public partial class MainWindow
             var script=ScriptExport.Pilot(PilotTarget(),file!,Indexes[0],SignInPreset!);
             var dialog=ScriptDialog("EEID-FederationCheck.ps1");
             if(dialog.ShowDialog(this)!=true)return;
-            SaveList(dialog.FileName);
+            var list=SaveList(dialog.FileName);
             File.WriteAllText(dialog.FileName,script);
-            Status.Text="Saved a tenant-bound read-only check. Run with the original CSV in a fresh PowerShell session.";
+            Status.Text="Script saved. It only reads. Keep the CSV with it.";
+            ScriptSaved(dialog.FileName,("Csv",list));
         }
         catch(InvalidDataException ex){Status.Text=ex.Message;}
         catch(Exception){Status.Text="Could not save the read-only check. Verify the file and folder permissions.";}

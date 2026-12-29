@@ -1,0 +1,68 @@
+# Up to 20 requests travel in one call. Each one still counts, so Microsoft's limit of about 20 changes a second stays.
+# The result has an answer for each request number. A number without an answer is unclear.
+function Send-Batch([object[]]$Requests) {
+    $answers=@{}
+    $parts=@(for($i=0;$i -lt $Requests.Count;$i++){
+        $part=@{id="$i";method=$Requests[$i].Method;url='/'+$Requests[$i].Path}
+        if($Requests[$i].Body){$part.body=$Requests[$i].Body;$part.headers=@{'Content-Type'='application/json'}}
+        $part
+    })
+    try {
+        $response=Invoke-MgGraphRequest -Method POST -Uri 'https://graph.microsoft.com/v1.0/$batch' -Body (@{requests=$parts}|ConvertTo-Json -Depth 9 -Compress) -ContentType 'application/json' -OutputType HttpResponseMessage -SkipHttpErrorCheck
+        try {
+            $code=[int]$response.StatusCode
+            if($code -in 400..499 -and $code -ne 408){
+                # The whole call was refused, so nothing in it was done.
+                $wait=if($response.Headers.RetryAfter.Delta){$response.Headers.RetryAfter.Delta.TotalSeconds}
+                for($i=0;$i -lt $Requests.Count;$i++){$answers[$i]=[pscustomobject]@{Status=$code;Body=$null;Wait=$wait}}
+            } elseif($response.IsSuccessStatusCode) {
+                $parse=@{}
+                if($PSVersionTable.PSVersion -ge [version]'7.5'){$parse.DateKind='String'}
+                foreach($answer in ($response.Content.ReadAsStringAsync().GetAwaiter().GetResult()|ConvertFrom-Json @parse).responses){
+                    $answers[[int]$answer.id]=[pscustomobject]@{Status=[int]$answer.status;Body=$answer.body;Wait=$answer.headers.'Retry-After'}
+                }
+            }
+        } finally { $response.Dispose() }
+    } catch { }
+    return $answers
+}
+
+# Sends changes. Only those that Entra put off are sent again, never one without a clear answer.
+function Send-Changes([object[]]$Requests) {
+    $done=@{}
+    $open=@(0..($Requests.Count-1))
+    for($try=0;$open.Count -and $try -lt 8;$try++){
+        if($try){Start-Sleep -Seconds ([Math]::Max([Math]::Min([Math]::Pow(2,$try),30),[double]$wait))}
+        $answers=Send-Batch @($Requests[$open])
+        $wait=0
+        $later=@(for($i=0;$i -lt $open.Count;$i++){
+            $answer=$answers[$i]
+            if($answer.Status -eq 429){$open[$i];$wait=[Math]::Max($wait,[double]$answer.Wait)}
+            elseif($answer.Status -ge 500 -or $answer.Status -eq 408){}
+            elseif($answer){$done[$open[$i]]=$answer}
+        })
+        $open=$later
+    }
+    foreach($i in $open){$done[$i]=[pscustomobject]@{Status=429;Body=$null;Wait=$null}}
+    return $done
+}
+
+# Reads what the next people need in as few calls as possible. Read-Directory uses each answer once and reads the rest itself.
+function Read-Ahead([string[]]$Paths) {
+    $script:ahead=@{}
+    for($from=0;$from -lt $Paths.Count;$from+=20){
+        $some=@($Paths[$from..([Math]::Min($from+19,$Paths.Count-1))])
+        $answers=Send-Batch @($some|ForEach-Object {@{Method='GET';Path=$_}})
+        for($i=0;$i -lt $some.Count;$i++){if($answers[$i].Status -eq 200){$script:ahead[$some[$i]]=$answers[$i].Body}}
+    }
+}
+
+# Hands the rows on in groups of 20 and shows how far it is.
+function Invoke-InTwenties([object[]]$Rows,[string]$Title,[scriptblock]$Work) {
+    for($from=0;$from -lt $Rows.Count;$from+=20){
+        if($Rows.Count -gt 20){Write-Progress -Activity $Title -Status "$from of $($Rows.Count)" -PercentComplete (100*$from/$Rows.Count)}
+        $some=@($Rows[$from..([Math]::Min($from+19,$Rows.Count-1))])
+        if((& $Work $some) -eq 'Stop'){break}
+    }
+    if($Rows.Count -gt 20){Write-Progress -Activity $Title -Completed}
+}

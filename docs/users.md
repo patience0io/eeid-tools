@@ -5,14 +5,14 @@ Open **Users** to work with customer accounts. You can prepare files and scripts
 | Task | What it does |
 | --- | --- |
 | [Create users](#create-users) | Adds one customer, or many from a CSV |
-| [Update profiles](#update-profiles) | Changes details for one person or many |
+| [Update users](#update-users) | Changes details for one person or many |
 | [Convert users](convert-users.md) | Changes how people sign in |
-| [Find users](#find-users) | Shows one person, or saves a list |
+| [Find users](#find-users) | Shows one person, or saves a list. The search on Overview finds one person faster |
 | [Username setup](#username-setup) | Lets customers sign in with a username |
 | [Turn sign-in on or off](#turn-sign-in-on-or-off) | Blocks people, or lets them back in |
 | [Email customers](customer-emails.md) | Writes an email to a list of people or a group, and sends it if you like |
 
-To delete or restore someone, use **Users** in the Entra admin center. Entra keeps deleted users for 30 days.
+To delete someone, use **Users** in the Entra admin center. Entra keeps them for 30 days, and **Restore deleted users** [brings them back](configuration.md#bring-back-something-deleted). To keep a copy of your customers, or bring them to another tenant, see [Customers](configuration.md#customers).
 
 ## CSV files
 
@@ -53,10 +53,24 @@ Choose **Help me prepare a CSV** or **I already have a CSV**. The first asks how
 | AccountType | How they sign in | Good to know |
 | --- | --- | --- |
 | `Password` | Email and password | The app creates a random password and throws it away. Customers choose their own with **Forgot password** |
-| `EmailOTP` | A code sent by email | No [passkeys](sign-in.md#passkeys) yet, and hard to change to a password later. Microsoft doesn't document how to create these, so let customers register themselves if you can |
+| `EmailOTP` | A code sent by email | No [passkeys](sign-in.md#passkeys) yet. Can [switch to a password later](#email-codes-that-can-switch-later). Microsoft doesn't document how to create these, so let customers register themselves if you can |
 | `Federated` | Their employer's Entra account | Pilot with one employee first. Needs `SourceDomain` (the workforce tenant's onmicrosoft.com domain) and `SourceObjectId` (the employee's Entra object ID) |
 
 A file without an `AccountType` column creates password accounts.
+
+The email address becomes the sign-in and also the contact email (`mail`). If another account still holds that address, Entra refuses the new one.
+
+#### Email codes that can switch later
+
+For customers with an email code, the setup asks **Could they need a password later?** With **Keep that possible**, the app makes the account with a random password that nobody sees and then changes it to an email code. Entra remembers that, so the person can [move to a password](convert-users.md) one day and keep the same ID. It takes two changes for each person instead of one.
+
+If the second change doesn't go through, the row says so, and **Create** finishes it. After a crash, a few accounts can be left with a password sign-in. They show as **Existing** when you check the file again. [Convert them](convert-users.md) to an email code.
+
+Don't leave a password sign-in next to the email code. Entra then asks for the password, which the person doesn't know. That is why the app replaces one with the other.
+
+People who register themselves with a code may need a new account. How Entra marks those accounts isn't confirmed yet, so look at the check in **Convert users**.
+
+#### Check the password reset
 
 **Test Forgot password first.** Create one test customer and [reset the password](https://learn.microsoft.com/en-us/entra/external-id/customers/how-to-enable-password-reset-customers) in your real user flow. If that doesn't work, nobody you create with a password can sign in.
 
@@ -68,11 +82,11 @@ A file without an `AccountType` column creates password accounts.
 
 A value that doesn't fit makes its row **Invalid**, and the row is skipped. So is every copy of a repeated email address, and anyone whose address already belongs to an account.
 
-**Check and create** shows the result for each row. You then confirm the number and the tenant's domain. If you choose **Stop**, no new accounts are started, and the app waits up to 45 seconds for the ones already sent.
+**Check and create** shows the result for each row. Rows that can't go ahead are left out, and you can save them as a CSV to fix. You then confirm the number and the tenant's domain. If you choose **Stop**, no new accounts are started, and the app waits for the ones already sent.
 
-If a row says **Unknown**, the answer from Entra was lost. Check that person in Entra before you try again. Running the same file again is safe, because existing accounts are skipped.
+If Entra's answer gets lost, the app looks for the account. A row says **Unknown** only if it still can't tell. Check the file again to see who is left. Running the same file again is safe, because existing accounts are skipped.
 
-## Update profiles
+## Update users
 
 For **One person**, search for them and change what you need. This is the same page as [Inspect one user](#inspect-one-user).
 
@@ -88,6 +102,20 @@ For several people, choose **Help me prepare a CSV** for an empty template or, w
 
 Custom attributes come from the tenant's b2c-extensions-app. For another app's attribute, choose **Directory extension** and look it up with that app's client ID. The app supports [text, whole numbers and true or false](https://learn.microsoft.com/en-us/graph/api/resources/extensionproperty?view=graph-rest-1.0), and never creates an attribute here.
 
+## Large files
+
+Creating, updating, converting and turning sign-in on or off all work for 10,000 to 100,000 people at a time.
+
+- **How long it takes.** Microsoft allows [3,000 changes in 2.5 minutes](https://learn.microsoft.com/en-us/graph/throttling-limits) for one app in one tenant, about 20 a second. 100,000 people take about an hour and a half, and longer with two changes each. The app shows the time left, and at the end how long it took. Other tools with the same app registration share this limit.
+- **The first 20.** For more than 1,000 people, the main button does 20 first. Look at one of them in Entra, then do the others.
+- **Stop and go on.** After a stop, a crash or a lost connection, choose the same file with the same columns. The app skips everyone who is done. For this it keeps row numbers, object IDs and results on this computer for up to 30 days, and no names, addresses or values.
+- **When too many fail,** the app stops by itself, because something else is probably wrong, such as a role that ended.
+- **Room in the tenant.** An external tenant holds [300,000 users and apps](https://learn.microsoft.com/en-us/entra/external-id/customers/reference-service-limits), or 10,000 in a trial. Deleted users count while they can be restored. Ask Microsoft Support for more before you start. The app warns you if Entra tells it the number.
+- **Match updates by object ID** if you can. That needs the fewest questions.
+- The computer stays awake during a run. Keep the app open.
+
+The [saved scripts](powershell.md) handle large files too, but several times slower, and a sign-in in a tab can end before they do.
+
 ## Find users
 
 ### Inspect one user
@@ -98,6 +126,7 @@ Custom attributes come from the tenant's b2c-extensions-app. For another app's a
 
 **Everything else** lists read-only properties. **Show second factors and last sign-in** reads them only when you ask, because they need more access.
 
+- **Replaced** marks an account that nobody can sign in to, because a [conversion](convert-users.md) gave the person another one. If it still has the real address as contact email, the page links to the other account. Otherwise it says where to find both object IDs: in the `password_converted` event in [Account Portal](sign-in.md#account-portal)'s log, or in the journal of the conversion script.
 - Administrators and accounts synced from on-premises are read-only here.
 - Usernames can be added or changed for customers who sign in with an email and password. They can't be removed.
 - Only cloud security groups with assigned members can be changed. If a smart group's rule still matches someone you remove, its next run adds them back.
@@ -135,7 +164,7 @@ The app looks by itself only if it already has `SignInIdentifier.Read.All`. It n
 
 ## Turn sign-in on or off
 
-Choose **Turn off** or **Turn on**, then pick one person or a CSV with an object ID, email or username column. A report saved from **Find users** works too. A list can have up to 5,000 rows.
+Choose **Turn off** or **Turn on**, then pick one person or a CSV with an object ID, email or username column. A report saved from **Find users** works too. A saved script holds at most 5,000 people. The app has no limit.
 
 - Only customers can be changed. Administrators, guests, work accounts and accounts synced from on-premises are left out, with the reason.
 - The account, its groups and its details stay as they are.
