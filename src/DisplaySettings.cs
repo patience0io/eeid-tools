@@ -20,6 +20,8 @@ internal sealed class DisplaySettings
     public Dictionary<string,bool> Folds {get;set;}=[];
     // Leaves out tools the connected app registration can't use.
     public bool HideTools {get;set;}
+    // Full administration or Help desk. Empty until someone chose.
+    public string? Role {get;set;}
     // Entra said no to changing a fax number.
     public bool FaxRefused {get;set;}
     // How high the PowerShell panel is when it is open.
@@ -28,8 +30,12 @@ internal sealed class DisplaySettings
     public List<Guid> Tenants {get;set;}=[];
     // Where jobs for each external tenant run. Names and IDs only, so the next visit finds them.
     public Dictionary<Guid,AzurePlace> Azure {get;set;}=[];
+    // Where this person keeps SSO Test App.
+    public string? TesterFolder {get;set;}
     // The welcome this person accepted. It covers the license.
     public int Welcomed {get;set;}
+    // Whether to say when a newer version is out.
+    public VersionSettings Versions {get;set;}=new();
     string? path;
 
     internal static DisplaySettings Open(string path)
@@ -41,22 +47,26 @@ internal sealed class DisplaySettings
         saved.path=path;
         saved.Folds??=[];
         saved.Tenants??=[];
+        saved.Versions??=new();
         saved.Azure??=[];
+        if(saved.Role is not (Product.Full or Product.Help))saved.Role=null;
         if(!Sizes.Contains(saved.Scale))saved.Scale=1;
         if(!(saved.ShellHeight is >=120 and <=2000))saved.ShellHeight=250;
         if(saved.Bounds is not {Length:4} b || !b.All(double.IsFinite) || b[2]<1 || b[3]<1)saved.Bounds=null;
         return saved;
     }
 
-    internal void Save()
+    // False when it couldn't be written. The next start then uses what was saved before.
+    internal bool Save()
     {
-        if(path==null)return;
+        if(path==null)return true;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             File.WriteAllText(path,JsonSerializer.Serialize(this));
+            return true;
         }
-        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){ /* The next start uses the defaults. */ }
+        catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){return false;}
     }
 
     // One size larger or smaller, stopping at either end.

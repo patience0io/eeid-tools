@@ -4,7 +4,6 @@ using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using Microsoft.Win32;
 
 namespace Eeid;
 
@@ -351,7 +350,7 @@ public partial class MainWindow
             Words(body,"Create it adds a custom user attribute to your tenant. Its name and type can’t be changed later. You can also choose one you already have.");
         if(customFields.Count==0)Action(Actions(body,0),"Look for custom attributes again",async()=>{await Busy("Finding custom user attributes…",ct=>ReadAttributes(ct,true));DrawScreen();});
         Heading(body,"Who keeps this up to date?");
-        Words(body,template.Upkeep+" To change many people at once, use Users > Update profiles.");
+        Words(body,template.Upkeep+" To change many people at once, use Users > Update users.");
         WarnAboutSignUp(body);
     }
 
@@ -360,7 +359,7 @@ public partial class MainWindow
         if(graph is not {} directory || running!=null)return;
         if(customFields.ContainsKey("Custom · "+name)){Status.Text="This attribute already exists.";return;}
         if(!Confirm(directory.Tenant,$"Create {name}?","Create attribute",$"{name}\n{purpose}\nType: {(yesNo?"true or false":"text")}\n\nThe name and type can’t be changed later. Nobody has a value until you set one."))return;
-        await Busy($"Creating {name}…",async ct=>{
+        await Busy(log:"Creating a custom attribute",message:$"Creating {name}…",action:async ct=>{
             try
             {
                 await directory.CreateAttribute(name,purpose,yesNo,ct);
@@ -542,8 +541,6 @@ public partial class MainWindow
         CheckScreen();
     }
 
-    internal void PresentSmartPlan(GroupPlan plan){groupPlan=plan;ShowSmartRows();CheckScreen();}
-
     void ShowSmartRows()
     {
         GroupCounts.Children.Clear();
@@ -621,6 +618,8 @@ public partial class MainWindow
             File.WriteAllText(dialog.FileName,code);
             smart.Script=$"Saved {dialog.SafeFileName}. It previews first. Add -Apply to make changes after you confirm in PowerShell.";
             DrawScreen();
+            Status.Text="Script saved. It shows a preview first.";
+            ScriptSaved(dialog.FileName);
         }
         catch(InvalidDataException ex){Status.Text=ex.Message;}
         catch(Exception){Status.Text="Cannot save the script. Check folder permissions.";}

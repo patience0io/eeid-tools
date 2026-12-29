@@ -24,16 +24,12 @@ public partial class MainWindow
                 {Included=()=>PagesOnly,Needs=()=>ReadyPages==null?"Set up the preview app first.":null,Settled=()=>ReadyPages!=null},
             new("Theme",()=>"Which theme do you want to see?",()=>"Only the preview app changes. Your own apps keep their theme.",TestThemePage){Included=()=>PagesOnly,Settled=()=>!CanPickTheme},
             new("Sign in",()=>"Ready to look",()=>"Your browser opens the real sign-in pages.",TestOpenPage){Included=()=>PagesOnly},
-            new("Address",()=>"Where does SSO Test App run?",()=>"It is a small app that signs in through your user flow and shows every claim.",TestAddressPage)
-                {Included=()=>TestFull.IsChecked==true,Needs=()=>Companion.TestAddress(TestAddress.Text)==null?"Check the address first.":null},
-            new("Testers",()=>"Who can sign in to the test app?",()=>"Nobody else can finish the sign-in.",TestPeoplePage)
-                {Included=()=>TestFull.IsChecked==true,Needs=()=>TestAccess.SelectedIndex<0?"Choose who can sign in.":null},
-            new("Create",()=>"Create the test app",()=>"Your own apps don’t change.",TestCreatePage){Included=()=>TestFull.IsChecked==true},
-            new("Sign in",()=>"Finish it and sign in",()=>"Do these once the setup in PowerShell is done.",TestAfterPage){Included=()=>TestFull.IsChecked==true},
-            new("SAML app",()=>"Test a SAML app",()=>"SAML needs HTTPS, also on your own computer, so this takes a few more steps than OIDC.",TestSamlPage){Included=()=>TestSaml.IsChecked==true}],DrawTest);
-        TestAccess.SelectionChanged+=(_,_)=>TestRoute();
+            new("Where it runs",()=>"Where do you want to run SSO Test App?",()=>"It signs in through your user flow and shows every claim, with OIDC and SAML.",TestPlacePage){Included=()=>TestFull.IsChecked==true},
+            new("Set it up",()=>OtherTesterFlow==null?"Set up SSO Test App":"Move SSO Test App to this user flow",()=>OtherTesterFlow==null?"You do this once. Your own apps don’t change.":"",TestSetupPage){Included=()=>TestFull.IsChecked==true},
+            new("Sign in",()=>"Sign in and read the claims",()=>"Use a made-up customer. Run the commands in the folder of SSO Test App.",TestUsePage){Included=()=>TestFull.IsChecked==true}],DrawTest);
+        TestPlace.SelectionChanged+=(_,_)=>TestRoute();
         TestFlow.SelectionChanged+=(_,_)=>{previewStarted=false;FillPagesThemes();TestRoute();};
-        foreach(var kind in new[]{TestPages,TestFull,TestSaml})kind.Checked+=(_,_)=>TestRoute();
+        foreach(var kind in new[]{TestPages,TestFull})kind.Checked+=(_,_)=>TestRoute();
         PagesTheme.SelectionChanged+=(_,_)=>TestRoute();
     }
 
@@ -46,10 +42,10 @@ public partial class MainWindow
     void ShowTester(object sender,RoutedEventArgs e)=>new RequirementsGuide(this,Companion.Tester).ShowGuide(this);
 
     void OpenValidation(object sender,RoutedEventArgs e)=>
-        OpenTest((Button)sender,sender==ValidateFlow?(InventoryList.SelectedItem as InventoryItem)?.Id:null,saml:null,full:false);
+        OpenTest((Button)sender,sender==ValidateFlow?(InventoryList.SelectedItem as InventoryItem)?.Id:null,full:null);
 
     // With a kind and a flow already chosen, it opens at the first page that still needs an answer.
-    void OpenTest(Button from,string? flow,bool? saml,bool full)
+    void OpenTest(Button from,string? flow,bool? full)
     {
         if(graph==null)return;
         ShowDesigner(false);
@@ -59,12 +55,11 @@ public partial class MainWindow
         givenFlow=flow;
         FillTestFlows(flow);
         FillPagesThemes();
-        (saml==true?TestSaml:full?TestFull:TestPages).IsChecked=true;
-        TestAddress.Text=Companion.LocalAddress;
-        TestAccess.SelectedIndex=0;
+        (full==true?TestFull:TestPages).IsChecked=true;
+        TestPlace.SelectedIndex=0;
         fillingTest=false;
         testSteps.Start(TestKindPage);
-        if(saml!=null)testSteps.Next();
+        if(full!=null)testSteps.Next();
         TestRoute();
     }
 
@@ -94,7 +89,7 @@ public partial class MainWindow
     {
         var page=testSteps.Current.Page;
         var flow=TestFlow.SelectedItem as InventoryItem;
-        TestContext.Visibility=flow==null || page==TestFlowPage || page==TestKindPage && givenFlow==null?Visibility.Collapsed:Visibility.Visible;
+        TestContext.Visibility=flow==null || page==TestFlowPage || page==TestSetupPage || page==TestUsePage || page==TestKindPage && givenFlow==null?Visibility.Collapsed:Visibility.Visible;
         TestFlowName.Text="User flow   ·   "+flow?.Name;
         DesignBack.Content=testSteps.First?"Close":"←  Back";
         DesignGo.Content="Continue   →";
@@ -134,46 +129,13 @@ public partial class MainWindow
             Fact(PagesFacts,"Theme",ThemeIssue!=null?"Couldn’t be read":ThemesOf(ready.App).FirstOrDefault()?.Name??PlainLook);
             Fact(PagesFacts,"Preview app",ready.App.Name);
         }
-        else if(page==TestAddressPage)
-        {
-            var address=Companion.TestAddress(TestAddress.Text);
-            AddressNote.Text=address==null?"Use https, or http for localhost, without a path. For example https://test.contoso.com":
-                address==Companion.LocalAddress?"Keep this to run it on your computer. Sign-in results stay in your browser.":"The app will be registered with "+address;
-        }
-        else if(page==TestPeoplePage)
-        {
-            TesterGroup.Text=NewTesterGroup;
-            TesterBox.Visibility=NewTesterGroup==""?Visibility.Collapsed:Visibility.Visible;
-        }
-        else if(page==TestCreatePage)
-        {
-            CreateFacts.Children.Clear();
-            Fact(CreateFacts,"Test app",Companion.Validation+flow?.Name);
-            Fact(CreateFacts,"Runs at",Companion.TestAddress(TestAddress.Text)??"");
-            Fact(CreateFacts,"Who can sign in",NewTesterGroup==""?"Only the person who runs the setup":"New group: "+NewTesterGroup);
-            DesignGo.Content="Save & run setup…";
-            Second("Save PowerShell…");
-        }
-        else if(page==TestAfterPage)
+        else if(page==TestSetupPage && flow!=null)DrawTesterSetup(flow);
+        else if(page==TestUsePage)
         {
             DesignGo.Content="Done";
-            AfterSteps.Children.Clear();
-            string[] steps=[..NewTesterGroup==""?Array.Empty<string>():["Refresh the inventory. Then open the test app under Apps, choose Manage access and add a made-up customer to the new group."],
-                "In Entra, open App registrations, the new app, then API permissions. Grant admin consent.",
-                "Start SSO Test App. Open Tools, then Custom Sign-in Builder, and choose Import JSON. Pick the profile that the setup saved beside the script, and sign in.",
-                "When you’re done testing, delete the test app"+(NewTesterGroup==""?".":" and its group.")];
-            for(int i=0;i<steps.Length;i++)
-            {
-                var row=new DockPanel{Margin=new Thickness(0,0,0,12)};
-                row.Children.Add(new TextBlock{Text=(i+1).ToString(),Width=28,FontSize=16,FontWeight=FontWeights.SemiBold,Foreground=Teal});
-                row.Children.Add(new TextBlock{Text=steps[i],LineHeight=21});
-                AfterSteps.Children.Add(row);
-            }
+            DrawTesterUse();
         }
-        else if(page==TestSamlPage)DrawSaml(flow);
     }
-
-    internal string NewTesterGroup=>TestAccess.SelectedIndex==0 && TestFlow.SelectedItem is InventoryItem flow?TestTeams.Name(flow.Name):"";
 
     void TestBackward()
     {
@@ -204,31 +166,13 @@ public partial class MainWindow
         }
         else if(page==TestThemePage && PlannedPagesTheme()!=null)await UsePagesTheme();
         else if(page==TestOpenPage){if(ReadyPages is {} ready)OpenPages(ready.Route,sender);}
-        else if(page==TestCreatePage)await CreateTestApp(main);
-        else if(page==TestAfterPage)CloseDesigner(sender,new());
-        else if(page==TestSamlPage){CopyText(SamlCode.Text,"");DesignMessage.Text="Copied. Run them one at a time in the folder of SSO Test App.";}
+        else if(page==TestUsePage)CloseDesigner(sender,new());
         else if(testSteps.Current.Needs()==null)NextTestPage();
-    }
-
-    async Task CreateTestApp(bool run)
-    {
-        try
-        {
-            var picker=ScriptDialog("EEID-UserSignIn.ps1");
-            if(picker.ShowDialog(this)!=true)return;
-            System.IO.File.WriteAllText(picker.FileName,ValidationScript());
-            if(!run){NextTestPage("Script saved. Run it in PowerShell 7.4+ for a preview. Add -Apply to review and confirm.");return;}
-            if(await RunSaved(picker.FileName,"Test user sign-in · SSO Test App","Organization.Read.All","User.Read","Application.ReadWrite.All","AppRoleAssignment.ReadWrite.All","Group.ReadWrite.All","EventListener.ReadWrite.All"))
-                NextTestPage("Review and confirm in PowerShell first.");
-            else DesignMessage.Text=Status.Text;
-        }
-        catch(Exception ex){DesignMessage.Text=ScriptIssue(ex);}
     }
 
     static string ScriptIssue(Exception ex)=>ex switch{
         System.IO.InvalidDataException=>ex.Message,
-        System.ComponentModel.Win32Exception=>PowerShellHost.Help+" The script was saved.",
-        _=>"Check the output path, file permissions and PowerShell installation."};
+        _=>"Check the output path and file permissions."};
 
     void FillTestFlows(string? chosen)
     {
@@ -315,11 +259,16 @@ public partial class MainWindow
             var picker=ScriptDialog("EEID-UserSignIn-Preview.ps1");
             if(picker.ShowDialog(this)!=true)return;
             System.IO.File.WriteAllText(picker.FileName,PagesScript());
-            if(!run){DesignMessage.Text="Script saved. Run it in PowerShell 7.4+ for a preview. Add -Apply to review and confirm.";return;}
-            bool started=await RunSaved(picker.FileName,"Test user sign-in · preview app","Organization.Read.All","Application.ReadWrite.All","EventListener.ReadWrite.All","Directory.Read.All");
-            previewStarted|=started;
+            if(!run){DesignMessage.Text="Script saved. Run it in PowerShell 7.4+ for a preview. Add -Apply to review and confirm.";Status.Text="Script saved. It shows a preview first.";ScriptSaved(picker.FileName);return;}
+            var directory=graph;
+            var over=await RunSaved(picker.FileName,"Test user sign-in · preview app");
+            previewStarted|=over!=null;
             testSteps.Draw();
-            DesignMessage.Text=started?"Review and confirm in PowerShell. When it’s done, choose Check again.":Status.Text;
+            DesignMessage.Text=over!=null?"Review and confirm in PowerShell below. This page goes on when it’s done.":Status.Text;
+            if(over==null)return;
+            await over;
+            // By now, the pop-up can be closed or show something else.
+            if(graph==directory && running==null && ReadyPages==null && DesignPanel.Visibility==Visibility.Visible && TestOptions.Visibility==Visibility.Visible && testSteps.Current.Page==TestPreviewPage)await LookForPages();
         }
         catch(Exception ex){DesignMessage.Text=ScriptIssue(ex);}
     }
@@ -343,34 +292,141 @@ public partial class MainWindow
         catch(Exception){DesignMessage.Text=sender==DesignSave?"The clipboard is in use. Try again.":"The browser didn’t open. Copy the link instead.";}
     }
 
-    // ---- SAML ----
+    // ---- Every claim, with SSO Test App ----
 
-    // SSO Test App has its own script for this, because SAML needs HTTPS and a certificate on this computer.
-    internal static string[] SamlCommands(Guid tenant,string flow)
+    bool OnTheWeb=>TestPlace.SelectedIndex==1;
+    InventoryItem[] TesterApps=>inventory?.In(Graph.Apps).Where(a=>Companion.IsOwn(a.Fields.GetValueOrDefault("Registration name")??a.Name)).OrderBy(a=>a.Name).ToArray()??[];
+    // It has one OIDC and one SAML app per tenant, and an app can have only one user flow.
+    InventoryItem? OtherTesterFlow=>TestFlow.SelectedItem is InventoryItem flow?TesterApps.Select(LinkedFlow).FirstOrDefault(f=>f!=null && f.Id!=flow.Id):null;
+
+    // SSO Test App has its own setup. It makes the certificate, registers both apps, links the user flow and lets the testers in.
+    internal static string[] TesterCommands(Guid tenant,string flow,bool web)
     {
-        // PowerShell treats typographic single quotes as delimiters too.
-        static string Quote(string text)=>"'"+Regex.Replace(text,"['\u2018-\u201B]","$0$0")+"'";
-        string register=$@".\scripts\Register-TestAppSaml.ps1 -TenantId {tenant} -UserFlowName {Quote(flow)} -DisplayName {Quote(Companion.Saml+flow)} -GrantConsent";
-        return [@".\scripts\New-LocalTestAppCert.ps1 -TrustCertificate",register,register+" -Apply"];
+        return [$"git clone {Companion.Tester.Url}.git\ncd {Companion.Tester.Repository}",
+            $@"{TesterScript(web)} -TenantId {tenant} -UserFlowName {PowerShellHost.Quote(flow)} -Apply"];
+    }
+    static string TesterScript(bool web)=>web?@".\scripts\Deploy-TestAppToAzure.ps1":@".\scripts\Start-TestAppLocally.ps1";
+
+    void DrawTesterSetup(InventoryItem flow)
+    {
+        var body=TestSetupPage;
+        body.Children.Clear();
+        if(OtherTesterFlow is {} other)
+        {
+            Tip(body,$"SSO Test App is set up in this tenant, but uses the user flow {other.Name}. An app can have only one.",true);
+            var moved=TesterApps.Where(a=>LinkedFlow(a)?.Id!=flow.Id).Select(a=>a.Name).ToArray();
+            Rich(body,"You don’t have to set it up again. Go to **Apps** and open "+(moved.Length==1?"this app":"each of these apps")+$". Choose **Change flow**, or **Assign flow**, and pick **{flow.Name}**.",top:14);
+            foreach(var name in moved)Rich(body,"**"+name+"**").Margin=new Thickness(14,0,0,4);
+            return;
+        }
+        var commands=TesterCommands(graph!.Tenant.Id,flow.Name,OnTheWeb);
+        var step=NumberedStep(body,1,"**Install** the LTS version of [Node.js](https://nodejs.org)"+(OnTheWeb?", [Git for Windows](https://git-scm.com/downloads/win) and the [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli-windows).":" and [Git for Windows](https://git-scm.com/downloads/win)."));
+        if(TesterFolder is {} folder)
+        {
+            step=NumberedStep(body,2,$"**Downloaded** to {folder}.");
+            var row=Actions(step,6);
+            Action(row,"Get the latest version",()=>_=RunTester("git pull"));
+            Action(row,"Use another folder…",()=>_=DownloadTester());
+        }
+        else
+        {
+            step=NumberedStep(body,2,"**Download it.** Choose a folder, and it runs in PowerShell below. Already have it? Choose that folder.");
+            Command(step,"Download",commands[0],DownloadTester,"Choose folder…");
+        }
+        step=NumberedStep(body,3,(OnTheWeb?"**Put it on the web.**":"**Set it up and start it.**")+" It asks who may sign in, so have a test customer’s address ready.");
+        Command(step,"Setup",commands[1],()=>RunTester(commands[1]));
+        Rich(step,OnTheWeb?"You sign in to Azure first. Then you sign in to Entra twice as a **Global Administrator**, once for each of its two apps.":
+            "Windows asks about a certificate for localhost: choose **Yes**. Then you sign in to Entra twice as a **Global Administrator**, once for each of its two apps.",true).Margin=new Thickness(0,8,0,0);
+        Rich(step,"Are scripts disabled? Run **Set-ExecutionPolicy -Scope Process RemoteSigned** first.",true).Margin=new Thickness(0,4,0,0);
     }
 
-    void DrawSaml(InventoryItem? flow)
+    void DrawTesterUse()
     {
-        var own=inventory?.In(Graph.Apps).Where(a=>IsSaml(a) && !a.SystemApp && a.SignIns.Length>0).OrderBy(a=>a.Name).ToArray()??[];
-        string? chosen=(SamlApps.SelectedItem as InventoryItem)?.Id;
-        SamlApps.ItemsSource=own;
-        SamlApps.SelectedItem=own.FirstOrDefault(a=>a.Id==chosen)??own.FirstOrDefault();
-        SamlOwn.Visibility=own.Length>0?Visibility.Visible:Visibility.Collapsed;
-        SamlCode.Text=flow==null?"":string.Join("\n\n",SamlCommands(graph!.Tenant.Id,flow.Name));
-        DesignGo.Content="Copy commands";
-        DesignGo.IsEnabled=flow!=null;
+        var body=TestUsePage;
+        body.Children.Clear();
+        string script=TesterScript(OnTheWeb);
+        int number=1;
+        NumberedStep(body,number++,(OnTheWeb?"Open the address that the setup printed.":$"The setup opens **{Companion.LocalAddress}**. Keep its PowerShell tab open.")+" Choose **Sign in with OIDC** or **Sign in with SAML 2.0**.");
+        if(!OnTheWeb)Command(NumberedStep(body,number++,"**Start it again later.** It has no more questions."),"Start again",script+" -Apply",()=>RunTester(script+" -Apply"));
+        string add=script+" -TestUser \"name@example.com\" -Apply",remove=@".\scripts\Remove-TestApp.ps1"+(OnTheWeb?"":" -SkipAzure")+" -Apply";
+        Command(NumberedStep(body,number++,"**Let someone else in.** Enter their sign-in address."),"Let someone in",add,()=>RunTester(add,false),"Fill in…");
+        Command(NumberedStep(body,number,"**Remove it when you’re done.** It lists what it deletes, and waits until you type DELETE."),"Remove",remove,()=>RunTester(remove));
     }
 
-    void TestSamlApp(object sender,RoutedEventArgs e)
+    internal Func<string?>? PickFolder {get;set;}
+    static bool HasTester(string folder)=>System.IO.File.Exists(System.IO.Path.Combine(folder,"scripts","Start-TestAppLocally.ps1"));
+    string? TesterFolder=>display.TesterFolder is {} folder && HasTester(folder)?folder:null;
+
+    // SSO Test App signs in by itself, and keeps running while people test. So it gets a tab of its own.
+    async Task<ShellTab?> RunInTester(string command,bool enter=true)
     {
-        if(SamlApps.SelectedItem is not InventoryItem app)return;
-        CloseDesigner(sender,e);
-        OpenRecord(app);
-        ShowSignIn(sender,e);
+        if(graph==null)return null;
+        DesignMessage.Text="";
+        var tab=await OpenSetupTab(Companion.Tester.Name,graph.Tenant.Id);
+        if(tab!=null && await tab.Command(command,enter))return tab;
+        DesignMessage.Text=tab==null?Status.Text:"PowerShell didn’t get ready. Try again.";
+        return null;
+    }
+
+    async Task RunTester(string command,bool enter=true)
+    {
+        if(TesterFolder is {} folder && await RunInTester($"Set-Location -LiteralPath {PowerShellHost.Quote(folder)}; {command}",enter)!=null)
+            DesignMessage.Text=enter?"Go on in PowerShell below.":"Enter the address in PowerShell below, then press Enter.";
+    }
+
+    // Uses the copy that is in this folder already, or puts one there.
+    async Task DownloadTester()
+    {
+        string? chosen;
+        if(PickFolder!=null)chosen=PickFolder();
+        else
+        {
+            var dialog=new Microsoft.Win32.OpenFolderDialog{Title="Choose where to keep SSO Test App"};
+            chosen=dialog.ShowDialog(this)==true?dialog.FolderName:null;
+        }
+        if(chosen==null)return;
+        string inside=System.IO.Path.Combine(chosen,Companion.Tester.Repository),folder=HasTester(chosen)?chosen:inside;
+        if(!HasTester(folder))
+        {
+            if(await RunInTester($"git clone {Companion.Tester.Url}.git {PowerShellHost.Quote(inside)}") is not {} tab)return;
+            DesignMessage.Text="Downloading in PowerShell below…";
+            await tab.Settled();
+        }
+        bool there=HasTester(folder);
+        if(there)
+        {
+            display.TesterFolder=folder;
+            display.Save();
+        }
+        // By now, the pop-up can be closed or show something else.
+        if(DesignPanel.Visibility!=Visibility.Visible || testSteps.Current.Page!=TestSetupPage || TestFlow.SelectedItem is not InventoryItem flow)return;
+        DrawTesterSetup(flow);
+        if(there && TestSetupPage.Children.Count>0)((FrameworkElement)TestSetupPage.Children[^1]).BringIntoView();
+        DesignMessage.Text=there?"":"The download didn’t finish. PowerShell below says why.";
+    }
+
+    void Command(Panel body,string name,string text,Func<Task> run,string action="Run")
+    {
+        var row=new DockPanel{Margin=new Thickness(0,8,0,0)};
+        var go=new Button{Content=action,Padding=new Thickness(12,6,12,6),Margin=new Thickness(8,0,0,0),VerticalAlignment=VerticalAlignment.Top};
+        System.Windows.Automation.AutomationProperties.SetName(go,$"{action.TrimEnd('…')}: {name}");
+        go.Click+=async(_,_)=>await run();
+        if(name!="Download" && TesterFolder==null)
+        {
+            go.IsEnabled=false;
+            go.ToolTip="Download it first, or choose its folder in the step before.";
+            ToolTipService.SetShowOnDisabled(go,true);
+        }
+        DockPanel.SetDock(go,Dock.Right);
+        row.Children.Add(go);
+        var copy=new Button{Content="Copy",Style=(Style)FindResource("Quiet"),Padding=new Thickness(12,6,12,6),Margin=new Thickness(8,0,0,0),VerticalAlignment=VerticalAlignment.Top};
+        System.Windows.Automation.AutomationProperties.SetName(copy,"Copy command: "+name);
+        copy.Click+=(_,_)=>{CopyText(text,"Copied. Paste it into PowerShell.");DesignMessage.Text=Status.Text;};
+        DockPanel.SetDock(copy,Dock.Right);
+        row.Children.Add(copy);
+        var box=new TextBox{Text=text,IsReadOnly=true,TextWrapping=TextWrapping.Wrap,FontFamily=new("Cascadia Mono, Consolas"),FontSize=12.5,Padding=new Thickness(12,8,12,8)};
+        System.Windows.Automation.AutomationProperties.SetName(box,"Command: "+name);
+        row.Children.Add(box);
+        body.Children.Add(row);
     }
 }

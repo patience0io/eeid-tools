@@ -6,7 +6,6 @@ using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Media;
 using Microsoft.Win32;
 
@@ -18,7 +17,7 @@ public partial class MainWindow
     internal const string ByCopy="copy",ByApp="app",ByMailbox="m365",ByServer="smtp";
     internal EmailStore Emails {get;set;}=new(Path.Combine(ScriptStore.LocalRoot,"emails.json"));
 
-    sealed class EmailPlan
+    internal sealed class EmailPlan
     {
         // Opened from the Users page: the people are chosen here, and the button on the last page closes it.
         internal bool Typed;
@@ -41,7 +40,7 @@ public partial class MainWindow
         internal GuidePlan? Back;
     }
 
-    EmailPlan mail=new();
+    internal EmailPlan mail=new();
     // Both stay in memory until the app closes or another tenant is connected.
     IMailer? mailbox;
     System.Security.SecureString? mailPassword;
@@ -769,7 +768,7 @@ public partial class MainWindow
         return Regex.Match(issuer,"[0-9a-f-]{36}") is {Success:true} found && Guid.TryParse(found.Value,out id)?id:null;
     }
 
-    async Task CreateMailApp()
+    internal async Task CreateMailApp()
     {
         if(running!=null)return;
         if(!IsTenant(mail.Mail.Tenant)){Status.Text="Enter your organization’s domain or tenant ID first.";return;}
@@ -779,17 +778,16 @@ public partial class MainWindow
                 if(await TenantOf(mail.Mail.Tenant,ct) is not {} tenant){Status.Text="No Microsoft 365 organization uses this domain. Check it, or enter the tenant ID.";return;}
                 string file=Path.Combine(Scripts.Ensure(null),$"EEID-MailApp-{Guid.NewGuid().ToString("N")[..8]}.ps1");
                 await File.WriteAllTextAsync(file,MailAppScript(),new UTF8Encoding(false),ct);
-                var made=await RegistrationResult.Run(tenant,pipe=>PowerShellHost.Start(file,"-TenantId",tenant.ToString(),"-Guided","-ResultPipe",pipe),ct);
-                if(made==null){Status.Text="PowerShell closed before the app was ready. You can run it again.";return;}
+                var made=await RegistrationResult.Run(tenant,pipe=>RunSetup("Email setup",tenant,"App for sending email",file,pipe),ct);
+                if(made==null){Status.Text="The script ended before the app was ready. PowerShell below says why. You can run it again.";return;}
                 mail.Mail=mail.Mail with{Tenant=tenant.ToString(),Client=made.Client.ToString()};
                 Emails.Keep(mail.Mail);
                 Status.Text="The app registration is ready. Sign in to the mailbox next.";
             }
             catch(InvalidDataException ex){Status.Text=ex.Message;}
-            catch(System.ComponentModel.Win32Exception){Status.Text=PowerShellHost.Help;}
             catch(Exception ex) when(ex is HttpRequestException or JsonException or KeyNotFoundException){Status.Text="Microsoft couldn’t be reached to look up this domain. Enter the tenant ID instead.";}
             catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){Status.Text="The script couldn’t be saved. Check the folder permissions.";}
-        },"Finish the steps in the PowerShell window. The IDs come back here by themselves.",stopped:"Stopped waiting. If PowerShell created the app, enter its client ID here.");
+        },"Finish the steps in PowerShell below. The IDs come back here by themselves.",stopped:"Stopped waiting. If PowerShell created the app, enter its client ID here.");
         DrawScreen();
     }
 
@@ -818,7 +816,7 @@ public partial class MainWindow
         Heading(body,"Your mail server",14);
         var saved=Emails.Setup(mail.Mail.Name);
         if(saved==null)Fields(body);
-        var secret=new PasswordBox{Padding=new Thickness(9,6,9,6),BorderBrush=Frozen("#B6C9D6"),Foreground=Ink};
+        var secret=new PasswordBox();
         if(mailPassword is {Length:>0})secret.ToolTip="A password is already filled in. Type to replace it.";
         AutomationProperties.SetName(secret,"Password");
         secret.PasswordChanged+=(_,_)=>{mailPassword=secret.SecurePassword;mailPassword.MakeReadOnly();CheckScreen();};

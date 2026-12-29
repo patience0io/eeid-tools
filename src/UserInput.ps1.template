@@ -37,11 +37,14 @@ function Write-Report {
 }
 if ($ValidateOnly) { Write-Report; return }
 
-function Find-Identity([string]$Email,[string]$Issuer=$tenant.Domain) {
+function Get-IdentityPath([string]$Email,[string]$Issuer=$tenant.Domain) {
     $address = $Email.Replace("'","''")
     $domain = $Issuer.Replace("'","''")
     $query = "identities/any(i:i/issuerAssignedId eq '$address' and i/issuer eq '$domain')"
-    $data = Read-Directory ('users?$select=id&$filter=' + [uri]::EscapeDataString($query))
+    'users?$select=id&$filter=' + [uri]::EscapeDataString($query)
+}
+function Find-Identity([string]$Email,[string]$Issuer=$tenant.Domain) {
+    $data = Read-Directory (Get-IdentityPath $Email $Issuer)
     if ($data.value -isnot [array] -or $data.value.Count -gt 1 -or $data.'@odata.nextLink') { throw 'Incomplete or ambiguous match.' }
     if ($data.value.Count -eq 1) {
         if (!$data.value[0].id) { throw 'Missing object ID.' }

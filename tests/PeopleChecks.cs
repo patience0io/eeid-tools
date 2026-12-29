@@ -35,9 +35,23 @@ sealed class PeopleChecks : HttpMessageHandler
     public readonly HashSet<Guid> RoleGroups=[];
     readonly Dictionary<Guid,(string Name,string Alias)> named=new(){[Portal]=("Portal","portal"),[Beta]=("Beta testers","beta-testers"),[Mail]=("Portal","mail")};
     public JsonElement LastBody;
+    public static readonly Guid Rule=new(0xD,0,0,new byte[8]),Operators=new(0xE,0,0,new byte[8]);
+    // A group with a rule, and the one that decides who may use the help desk app.
+    public void MoreGroups()
+    {
+        (groups[Rule],named[Rule])=([],("Portal by rule","rule"));
+        (groups[Operators],named[Operators])=([],("EEID Tools - Help desk Operators","operators"));
+    }
     public object? this[Guid person,string field]{get=>users[person].GetValueOrDefault(field);set=>users[person][field]=value;}
     // A member list that also says how people sign in.
     public bool FullMembers;
+    // What Account Portal leaves behind: the new account has the sign-in and the contact email. Before 28 December 2026, the old one kept the contact email.
+    public static readonly Guid Old=new(5,0,0,new byte[8]),New=new(6,0,0,new byte[8]);
+    public void Replace(bool kept=false)
+    {
+        users[Old]=new(){["displayName"]="Dia Moe",["accountEnabled"]=true,["userType"]="Member",["mail"]=kept?"dia@example.org":Old+"@archived.invalid",["userPrincipalName"]="dia_1@example.org",["identities"]=new[]{Id("federated","mail",Old+"@archived.invalid"),Id("userPrincipalName","example.org","dia_1@example.org")}};
+        users[New]=new(){["displayName"]="Dia Moe",["accountEnabled"]=true,["userType"]="Member",["creationType"]="LocalAccount",["mail"]=kept?null:"dia@example.org",["userPrincipalName"]="dia_2@example.org",["identities"]=new[]{Id("emailAddress","example.org","dia@example.org"),Id("userPrincipalName","example.org","dia_2@example.org")}};
+    }
     public void Join(Guid group,Guid member)=>groups[group].Add(member);
     public void Quit(Guid group,Guid member)=>groups[group].Remove(member);
     public bool Member(Guid group,Guid person)=>groups[group].Contains(person);
@@ -96,9 +110,13 @@ sealed class PeopleChecks : HttpMessageHandler
             if(query.Contains("$search"))return new(HttpStatusCode.BadRequest);
             bool Match(Dictionary<string,object?> user)=>JsonSerializer.SerializeToElement(user["identities"]).EnumerateArray().Any(i=>
                 query.Contains($"i/issuerAssignedId eq '{i.GetProperty("issuerAssignedId").GetString()}' and i/issuer eq '{i.GetProperty("issuer").GetString()}'")) ||
-                new[]{"displayName","surname"}.Any(f=>user.GetValueOrDefault(f) is string value && query.Split($"startswith({f},'") is [_,var rest] && value.StartsWith(rest.Split('\'')[0],StringComparison.OrdinalIgnoreCase));
+                new[]{"displayName","surname","mail"}.Any(f=>user.GetValueOrDefault(f) is string value && query.Split($"startswith({f},'") is [_,var rest] && value.StartsWith(rest.Split('\'')[0],StringComparison.OrdinalIgnoreCase));
             return Json(new{value=users.Where(u=>Match(u.Value)).Select(u=>Show(u.Key))});
         }
+        object Group(Guid id)=>new{id,displayName=named[id].Name,description="",securityEnabled=true,mailEnabled=id==Mail,groupTypes=id==Rule?new[]{"DynamicMembership"}:[],onPremisesSyncEnabled=(bool?)null,isAssignableToRole=false};
+        if(path=="groups" && query.Contains("$search"))return new(HttpStatusCode.BadRequest);
+        if(path=="groups" && query.Split("startswith(displayName,'") is [_,var start])
+            return HideGroups?new(HttpStatusCode.Forbidden):Json(new{value=named.Where(g=>g.Value.Name.StartsWith(start.Split('\'')[0],StringComparison.OrdinalIgnoreCase)).Select(g=>Group(g.Key))});
         if(path=="groups")return Json(new{value=named.Where(g=>query.Contains($"displayName eq '{g.Value.Name}'") || query.Contains($"mailNickname eq '{g.Value.Alias}'")).Select(g=>new{id=g.Key})});
         if(parts[0]=="groups" && !groups.ContainsKey(Guid.Parse(parts[1])))return new(HttpStatusCode.NotFound);
         if(parts[0]=="groups" && parts.Length==3 && parts[2]=="members")return Json(new{value=groups[Guid.Parse(parts[1])].Select(id=>{
@@ -119,7 +137,7 @@ sealed class PeopleChecks : HttpMessageHandler
     public static async Task<(Graph Graph,PeopleChecks Fake)> Connect()
     {
         var fake=new PeopleChecks();
-        var graph=new Graph(new HttpClient(fake),_=>Task.FromResult("fake"),Tenant){Pause=(_,_)=>Task.CompletedTask};
+        var graph=new Graph(new HttpClient(new Graph.Watch(fake)),_=>Task.FromResult("fake"),Tenant){Pause=(_,_)=>Task.CompletedTask};
         await graph.VerifyTenant(default);
         return(graph,fake);
     }
@@ -196,6 +214,9 @@ sealed class PeopleChecks : HttpMessageHandler
         check(ana.Name=="Ana Silva" && ana.SignIn=="ana@example.org" && ana.Kind=="Email and password" && ana.Alias=="ana_1" && ana.UsernameIssue==null && ana.Text(Tier)=="Gold" && ana.Text(Level)=="2" && ana.Text(Vip)=="" &&
             ana.Groups.Select(g=>g.Name).SequenceEqual(["Mail list","Portal"]) && ana.Groups[0].Fixed!.StartsWith("Email group") && ana.Groups[1].Fixed==null && ana.Locked==null,"One person is read with custom attributes, groups and username");
         var ben=(await graph.ReadPerson(Ben,custom,default))!;
+        PersonProfile Ways(params object[] ways)=>new(Ana,new(){["identities"]=System.Text.Json.JsonSerializer.SerializeToElement(ways)},[],[],null,"example.org");
+        check(Ways(Id("federated","mail","a@example.org"),Id("emailAddress","example.org","a@example.org")).Kind=="Email and password" && Ways(Id("federated","mail","a@example.org"),Id("userName","example.org","a_1")).Kind=="Email code",
+            "With both sign-ins Entra asks for a password, and with a code and a username for a code");
         check(ben.Kind=="Email code" && ben.SignIn=="ben@example.org" && !ben.Enabled && ben.UsernameIssue!=null,"An email code customer can't have a username");
         var many=Enumerable.Range(0,60).Select(i=>new UpdateField(-1,ProfileFake.Prefix+"Attribute"+i)).ToArray();
         check(await graph.ReadPerson(Ana,many,default)!=null && await graph.ReadPerson(Guid.NewGuid(),custom,default)==null,"Many attributes are read in parts, and a missing user is reported");

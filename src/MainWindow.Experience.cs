@@ -1,11 +1,6 @@
 using System.IO;
-using System.Text;
-using System.Text.Json;
-using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Input;
-using System.Windows.Media;
-using Microsoft.Win32;
 
 namespace Eeid;
 
@@ -25,7 +20,6 @@ public partial class MainWindow
         SetupBranding();
         SetupFlowTools();
         SetupSignIn();
-        TestAddress.TextChanged+=(_,_)=>TestRoute();
     }
 
     void ShowDesigner(bool branding)
@@ -63,19 +57,6 @@ public partial class MainWindow
 
     InventoryItem ChosenFlow()=>graph==null || inventory?.Tenant.Id!=graph.Tenant.Id || refreshNeeded || TestFlow.SelectedItem is not InventoryItem {Area:Graph.Flows} flow ||
         !inventory.In(Graph.Flows).Contains(flow) || !Guid.TryParse(flow.Id,out var id) || id==Guid.Empty?throw new InvalidDataException("Refresh and choose a user flow."):flow;
-
-    internal string ValidationScript()
-    {
-        var flow=ChosenFlow();
-        if(Companion.TestAddress(TestAddress.Text) is not {} address)throw new InvalidDataException("Check the address of SSO Test App.");
-        if(TestAccess.SelectedIndex is not (0 or 1))throw new InvalidDataException("Choose who can test this app.");
-        using var reader=new StreamReader(typeof(MainWindow).Assembly.GetManifestResourceStream("ValidateFlow.ps1.template")!);
-        return reader.ReadToEnd().Replace("__TENANT__",graph!.Tenant.Id.ToString()).Replace("__CLIENT__",graph.ConnectedClient.ToString())
-            .Replace("__FLOW__",Guid.Parse(flow.Id).ToString())
-            .Replace("__REDIRECT__",address)
-            .Replace("__DEDICATED__",TestAccess.SelectedIndex==0?"$true":"$false")
-            .Replace("__NAME__",Convert.ToBase64String(Encoding.UTF8.GetBytes(flow.Name)));
-    }
 
     async void SubmitDesign(object sender,RoutedEventArgs e)
     {

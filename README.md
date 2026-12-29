@@ -2,7 +2,7 @@
 
 *Manage customer accounts, check who can sign in and preview changes before you apply them.*
 
-Tools for Entra External ID is a Windows app for administrators who run a Microsoft Entra External ID **external tenant**. You can update customer profiles in bulk from a CSV, keep groups in sync with custom attributes and compare your tenant settings with a saved snapshot.
+Tools for Entra External ID is a Windows app for administrators who run a Microsoft Entra External ID **external tenant**. You can update customer profiles in bulk from a CSV, keep groups in sync with custom attributes and back up your tenant and restore it, or copy its setup to another one.
 
 You sign in with your admin account and the app connects directly to Microsoft Graph. For most tasks, you can review the changes and apply them in the app or save a PowerShell script to run later. [Get started on Windows](#get-started).
 
@@ -44,11 +44,12 @@ We last checked these in December 2026. Microsoft adds features often, so check 
 - **Set up a new tenant.** The [New tenant wizard](docs/new-tenant-wizard.md) goes from the first decisions to a test customer signing in.
 - **Create or update many customers.** Start from a CSV or let the app prepare one, with usernames and custom attributes. See [Users](docs/users.md).
 - **Welcome them with a good email.** Start from a template in your colors, then copy it or send it [from your own mailbox](docs/customer-emails.md).
-- **Look at one person.** Details, custom attributes, sign-in and groups on one page. Change what you need to.
+- **Give the help desk its own view.** A [shorter menu](docs/connect.md#the-help-desk) with only its own tools, a one-page sign-in test, and its own registration. The app can set up both teams at once.
+- **Look at one person.** Search from Overview. Details, custom attributes, sign-in and groups on one page. Change what you need to.
 - **Keep groups up to date.** External tenants have no dynamic groups. [Smart groups](docs/groups.md#build-a-smart-group) follow attributes, once or on a schedule in Azure.
 - **Understand your apps.** Who can sign in, which user flow and theme, whether MFA applies and which permissions, on [one page](docs/apps.md). Filter to what needs attention, turn an app off, or [export it](docs/apps.md#export-one-app) as a report.
 - **Require MFA without locking customers out.** The [MFA setup](docs/sign-in.md#set-up-mfa) checks that customers of every app can pass it, and starts in report-only mode.
-- **Keep a copy of your settings.** Microsoft's backup doesn't cover external tenants. [Snapshots](docs/configuration.md) show what changed, compare tenants and put settings back.
+- **Back up and restore.** Microsoft's backup doesn't cover external tenants. [Export](docs/configuration.md) the setup or your customers, undo changes, bring back what was deleted, or bring a tested setup from dev to production.
 - **Work in dev, test and production side by side.** [PowerShell tabs](docs/powershell.md#in-the-app) at the bottom of the window are already signed in, one for each tenant. Long scripts go on while you use the app, and even after you close it.
 - **Give an app a modern sign-in page.** Seven ready-made [styles](docs/branding.md) in light and dark, or your own brand. [Look at it](docs/apps.md#only-the-sign-in-pages) in your browser before customers do.
 
@@ -57,7 +58,7 @@ We last checked these in December 2026. Microsoft adds features often, so check 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <a href="docs/images/apps.png"><img src="docs/images/apps.png" alt="The Apps page: a list with status tags, and one app with its sign-in access, user flow, MFA and expiring secrets."></a>
+      <a href="docs/images/apps.png"><img src="docs/images/apps.png" alt="The Apps page: a list with status tags, and one app with its sign-in access, user flow, theme, MFA, customer ID and expired secret."></a>
       <br><sub><b>One app at a glance.</b> Each line has a status and one button to change it.</sub>
     </td>
     <td width="50%" valign="top">
@@ -71,8 +72,8 @@ We last checked these in December 2026. Microsoft adds features often, so check 
       <br><sub><b>Everything about one person.</b> Edit custom attributes and groups in the same place.</sub>
     </td>
     <td width="50%" valign="top">
-      <a href="docs/images/snapshots.png"><img src="docs/images/snapshots.png" alt="A snapshot compared with the connected tenant, with each difference on one line."></a>
-      <br><sub><b>What changed?</b> Compare a snapshot with the tenant, or two tenants with each other.</sub>
+      <a href="docs/images/snapshots.png"><img src="docs/images/snapshots.png" alt="Two backups compared, with each difference on one line."></a>
+      <br><sub><b>What changed?</b> Compare a backup with the tenant, or two tenants with each other.</sub>
     </td>
   </tr>
 </table>
@@ -82,16 +83,16 @@ The tenants and people in these pictures are made up.
 ## How it keeps you in control
 
 - **It uses your own access.** You sign in with Microsoft in your browser. The app can only do what your admin role and the permissions you granted allow.
-- **You see every change first.** Changes to many people or to the whole tenant ask you to type the tenant's domain. For `contoso.onmicrosoft.com`, `contoso` is enough.
+- **You see every change first.** Changes to many people or to the whole tenant ask you to type the tenant's domain. For `contoso.onmicrosoft.com`, `contoso` is enough. Only a reset needs all of it.
 - **It reads again before it writes,** and stops if something changed since the preview. Each result says what was changed, what wasn't, and what it couldn't confirm.
 - **You can take the script instead.** Most tasks save as PowerShell that you can read, sign and run yourself. See [PowerShell](docs/powershell.md).
-- **Nothing is sent to Patience0.** There is no server, no telemetry and no saved password or token. Emails go out only through a mailbox you choose. See the [threat model](docs/threat-model.md).
+- **Nothing is sent to Patience0.** There is no server, no telemetry and no saved password or token. Once a day the app asks GitHub for a newer version, which you can [turn off](docs/installation.md#hear-about-new-versions). Emails go out only through a mailbox you choose. See the [threat model](docs/threat-model.md).
 
 ## Get started
 
 You need Windows 10 or 11 (x64) and an external tenant or permission to create one. PowerShell tasks need PowerShell 7.4 or later.
 
-1. Choose how to run the app. Starting with 1.0.0, the [Windows installer and portable ZIP](docs/installation.md) both include .NET. Check [Releases](https://github.com/patience0io/eeid-tools/releases) for signed downloads.
+1. Download the app from [Releases](https://github.com/patience0io/eeid-tools/releases). The [Windows installer and the portable ZIP](docs/installation.md) are both signed and include .NET.
 
    | Option | What to do |
    | --- | --- |
@@ -125,16 +126,17 @@ Users, Groups and Configuration also open without a tenant, to prepare files and
 | [SSO Test App](docs/apps.md#sso-test-app) | Test OIDC or SAML sign-in and inspect claims |
 | [Branding](docs/branding.md) | Modern themes, your own brand and the preview |
 | [Custom domain](docs/custom-domain.md) | Sign in on your own domain |
-| [Snapshots and recovery](docs/configuration.md) | Save, compare and recover settings |
+| [Backup and restore](docs/configuration.md) | Export, import and compare the setup, back up customers, and restore what was deleted |
 | [Tenant automation](docs/tenant-automation.md) | Jobs that keep running in Azure |
 | [Permissions](docs/permissions.md) | Every permission, what uses it, and what works without it |
 | [PowerShell](docs/powershell.md) | Tabs that are already signed in, and the saved scripts |
+| [Installation and logs](docs/installation.md) | Install, update and remove the app, and find its log |
 
 For contributors: [architecture](docs/architecture.md), [development](docs/development.md) and [releasing](docs/releasing.md).
 
 ## What is and isn't tested
 
-More than 2,500 automated checks cover the app, its pages and its scripts. They use simulated answers from Microsoft Graph, so they can't prove that Entra behaves the same way. These have also been confirmed on a real tenant: creating customers with email codes from a CSV, creating a modern theme and assigning it to an app, turning an app off, testing a user sign-in, and emailing a group. Other changes have not yet had a full test on one.
+More than 4,900 automated checks cover the app, its pages and its scripts. They use simulated answers from Microsoft Graph, so they can't prove that Entra behaves the same way. These have also been confirmed on a real tenant: creating customers from a CSV, including 5,000 in one file and customers with email codes, creating a modern theme and assigning it to an app, turning an app off, testing a user sign-in, emailing a group, and resetting a test tenant. Other changes have not yet had a full test on one. Of what is new in 1.2.0, that includes the help desk view and setting up both teams at once, updating or converting large files, bringing a setup to another tenant, importing customers and restoring deleted items. Putting a setup back in the same tenant has been tried, but the step that puts apps back into their user flow and theme has changed since. Try those on a test tenant first.
 
 These depend on Microsoft previews or on methods Microsoft doesn't document, and can change:
 
@@ -143,6 +145,7 @@ These depend on Microsoft previews or on methods Microsoft doesn't document, and
 | Email code accounts from a CSV, and [converting users](docs/convert-users.md) | Microsoft doesn't document how to create or convert these accounts |
 | [Modern themes](docs/branding.md) and the modernized sign-in switch | Microsoft preview |
 | Checking and turning on usernames | Graph beta |
+| [Claims, NameID and themes](docs/configuration.md#what-comes-back) in a backup | Graph beta. The NameID isn't described on Microsoft's page |
 | Provider details for work accounts | Graph beta, only if you turn it on |
 
 [Setting up jobs in Azure](docs/tenant-automation.md#set-it-up-from-the-app) has been confirmed on a real subscription with a smart group, including a run on its schedule, pausing it, changing its rule and renewing its certificate. Try yours with an empty test group first.

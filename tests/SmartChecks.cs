@@ -99,7 +99,7 @@ sealed class SmartChecks : HttpMessageHandler
     public static async Task<(Graph Graph,SmartChecks Fake)> Connect()
     {
         var fake=new SmartChecks();
-        var graph=new Graph(new HttpClient(fake),_=>Task.FromResult("fake"),Tenant){Pause=(wait,_)=>{fake.Pauses.Add(wait);return Task.CompletedTask;}};
+        var graph=new Graph(new HttpClient(new Graph.Watch(fake)),_=>Task.FromResult("fake"),Tenant){Pause=(wait,_)=>{fake.Pauses.Add(wait);return Task.CompletedTask;}};
         await graph.VerifyTenant(default);
         return(graph,fake);
     }

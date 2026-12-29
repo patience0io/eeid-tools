@@ -21,6 +21,7 @@ internal sealed record SwitchRow(int Record,string Key,Guid Id=default,string Na
 internal static class SignInSwitch
 {
     internal const string Permission="User.EnableDisableAccount.All";
+    // A saved script holds every ID, so it is for shorter lists.
     internal const int Most=5000;
     static readonly string[] Columns=["ObjectId","UserId","Id","SignInEmail","Email","EmailAddress","Mail","Username","UserPrincipalName"];
     internal static readonly string[] Fields=["displayName","mail","userPrincipalName","accountEnabled","userType","identities","onPremisesSyncEnabled"];
@@ -31,7 +32,6 @@ internal static class SignInSwitch
     internal static SwitchRow[] Rows(Import file,int column)
     {
         if(column<0 || column>=file.Headers.Length)throw new InvalidDataException("Choose the column that says who each person is.");
-        if(file.Records.Count>Most)throw new InvalidDataException($"Use at most {Most:N0} rows at a time.");
         HashSet<string> seen=new(StringComparer.OrdinalIgnoreCase);
         return file.Records.Select((cells,i)=>{
             string key=cells[column].Trim();

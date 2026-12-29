@@ -27,10 +27,16 @@ function Install-TestVersion([string]$version, [string] $tasks = '') {
     }
 }
 
+# What the app reads to know whether it may ask for new versions.
+function Assert-Notify([string] $expected) {
+    if (!(Select-String -LiteralPath "$app\versions.ini" -SimpleMatch -Pattern "Notify=$expected" -Quiet)) { throw "Expected Notify=$expected in $app\versions.ini" }
+}
+
 # Only this isolated build uses synthetic version numbers for the upgrade sequence.
 Copy-Item "$Output\candidate\EeidTools\*" $package -Recurse -Force
 Install-TestVersion '1.0.0'
 Assert-SetupLog '1.0.0' 'repair=0 retention=0'
+Assert-Notify 1
 $binary = "$app\1.0.0\EeidTools.exe"
 Invoke-TestProcess $binary '--verify-package'
 $expected = Get-ChildItem -LiteralPath $package -File -Recurse
@@ -61,7 +67,8 @@ Set-Content "$app\1.0.0\unrelated.txt" 'not managed by setup'
 Rename-Item -LiteralPath $package -NewName 'full-payload'
 New-Item -ItemType Directory $package | Out-Null
 Copy-Item "$Output\candidate\EeidTools\EeidTools.exe" $package
-Install-TestVersion '1.1.0'
+Install-TestVersion '1.1.0' '/MERGETASKS="!updates"'
+Assert-Notify 0
 Assert-SetupLog '1.1.0' 'repair=0 retention=1'
 if (!(Test-Path $binary)) { throw 'Previous release missing.' }
 Install-TestVersion '1.2.0'
@@ -74,10 +81,13 @@ Assert-SetupLog 'retain' 'repair=1 retention=1'
 if (!(Test-Path "$app\1.1.0\EeidTools.exe")) { throw 'Repair dropped the previous release.' }
 Install-TestVersion '1.2.0' '/TASKS=""'
 if (Test-Path "$app\1.1.0\EeidTools.exe") { throw 'Retention opt-out failed.' }
+Assert-Notify 0
+Invoke-TestProcess "$fixture\EeidTools-1.2.0-Setup.exe" "$silent /TASKS=""updates"""
+Assert-Notify 1
 # Maintenance delegates to the uninstaller and then stops Setup during initialization.
 Invoke-TestProcess "$fixture\EeidTools-1.2.0-Setup.exe" "$silent /TestChoice=Uninstall /LOG=""$fixture\remove.log""" 1
 Assert-SetupLog 'remove' 'repair=1 retention=0'
 Assert-SetupLog 'remove' 'EEID Tools uninstaller returned 0'
 if ((Test-Path "$app\1.2.0\EeidTools.exe") -or (Test-Path "$app\versions.ini") -or
     !(Test-Path "$app\1.0.0\unrelated.txt") -or (Get-Content "$profileFolder\connection.json") -ne 'preserve this profile') { throw 'Uninstall failed.' }
-Write-Output 'PASS upgrade, rollback retention, downgrade refusal, repair, opt-out and data-preserving uninstall'
+Write-Output 'PASS upgrade, rollback retention, downgrade refusal, repair, opt-out, the choice about new versions and data-preserving uninstall'

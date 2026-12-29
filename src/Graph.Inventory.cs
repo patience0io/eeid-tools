@@ -36,6 +36,9 @@ public sealed partial class Graph
         return await Extensions(owner,ct);
     }
 
+    // The smallest of these that the registration has.
+    string CountScope(string[] scopes)=>scopes.FirstOrDefault(s=>Known(s))??scopes[0];
+
     internal async Task<Inventory> Discover(Action<string> progress,CancellationToken ct,bool helpDesk=false,bool labOnly=false,bool export=false)
     {
         await VerifyTenant(ct);
@@ -57,7 +60,7 @@ public sealed partial class Graph
             // A snapshot of apps only reads what an app can use.
             if(export && area is ("Users" or "Groups" or Attributes or EmailPolicy or Branding))return;
             if(labOnly && area is not ("Registrations" or "Enterprise apps" or Flows))return;
-            if(helpDesk && area is not ("Registrations" or "Enterprise apps" or Flows or Attributes))return;
+            if(helpDesk && area is not ("Users" or "Groups" or "Registrations" or "Enterprise apps" or Flows or Attributes))return;
             progress(area);
             try
             {
@@ -80,7 +83,7 @@ public sealed partial class Graph
             return list;
         }
         foreach(string area in new[]{"Users","Groups"})
-            await Read(area,area=="Users"?"User.ReadBasic.All":"Group.ReadBasic.All",async client=>{
+            await Read(area,CountScope(area=="Users"?["User.ReadBasic.All","User.Read.All"]:["Group.ReadBasic.All","GroupMember.Read.All"]),async client=>{
                 string path=area.ToLowerInvariant();
                 long total=0;
                 try
@@ -110,7 +113,7 @@ public sealed partial class Graph
             {
                 foreach(var field in await client.StoreFields(apps,ct))
                     items.Add(new(Attributes,field.Name,field.Name[43..],field.Type,new(){
-                        ["Store client ID"]=field.AppId.ToString(),["Usage"]="Update profiles and smart groups · single-value user attribute"}));
+                        ["Store client ID"]=field.AppId.ToString(),["Usage"]="Update users and smart groups · single-value user attribute"}));
             }
             catch(System.IO.InvalidDataException ex){issues[Attributes]=ex.Message;}
         });
@@ -124,7 +127,9 @@ public sealed partial class Graph
             issues.Remove("Enterprise apps");
         }
         await Read(Flows,"EventListener.Read.All",async client=>{
-            string json=await Snapshot.Capture(Tenant.Id,Tenant.Name,["flows"],(kind,path)=>client.ReadSnapshot(kind,path,ct));
+            string json=await Snapshot.Capture(Tenant.Id,Tenant.Name,["flows"],
+                // The inventory reads the names of apps and providers itself.
+                (kind,path)=>kind.StartsWith("try ")?Task.FromResult("!0"):client.ReadSnapshot(kind,path,ct));
             flows=JsonNode.Parse(json)!["flows"]!.AsArray().OfType<JsonNode>().ToList();
         });
         await Read(Listeners,"EventListener.Read.All",async client=>

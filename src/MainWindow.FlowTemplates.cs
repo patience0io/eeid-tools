@@ -1,7 +1,6 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
-using Microsoft.Win32;
 
 namespace Eeid;
 
@@ -117,6 +116,8 @@ public partial class MainWindow
                 {
                     File.WriteAllText(dialog.FileName,(reviewedFlow??Draft()).Script());
                     DesignMessage.Text="Saved. Run in PowerShell 7.4+ to preview. Add -Apply to confirm creation.";
+                    Status.Text="Script saved. It shows a preview first.";
+                    ScriptSaved(dialog.FileName);
                 }
             }
             catch(Exception){DesignMessage.Text="Could not save the script. Check the output folder and permissions.";}

@@ -89,6 +89,26 @@
    </ControlTemplate>
   </Setter.Value></Setter>
  </Style>
+ <Style TargetType="PasswordBox">
+  <Setter Property="Foreground" Value="#162F42"/>
+  <Setter Property="Background" Value="White"/>
+  <Setter Property="BorderBrush" Value="#B6C9D6"/>
+  <Setter Property="BorderThickness" Value="1"/>
+  <Setter Property="Padding" Value="9,6"/>
+  <Setter Property="SelectionBrush" Value="#148982"/>
+  <Setter Property="Template"><Setter.Value>
+   <ControlTemplate TargetType="PasswordBox">
+    <Border x:Name="Edge" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="6">
+     <ScrollViewer x:Name="PART_ContentHost" Focusable="False"/>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Edge" Property="BorderBrush" Value="#5C969C"/></Trigger>
+     <Trigger Property="IsKeyboardFocusWithin" Value="True"><Setter TargetName="Edge" Property="BorderBrush" Value="#007570"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Edge" Property="Opacity" Value=".55"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate>
+  </Setter.Value></Setter>
+ </Style>
  <Style TargetType="ComboBoxItem">
   <Setter Property="Foreground" Value="#162F42"/>
   <Setter Property="Template"><Setter.Value>

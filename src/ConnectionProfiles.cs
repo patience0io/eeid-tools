@@ -42,6 +42,13 @@ internal sealed class ProfileStore(string path)
         catch (DirectoryNotFoundException) { return []; }
     }
 
+    // Removes every profile. A file that can't be read stays as it is.
+    internal ConnectionProfile[] Clear()
+    {
+        foreach(var entry in Read())Change(entry,null);
+        return Read();
+    }
+
     internal ConnectionProfile[] Change(ConnectionProfile? previous, ConnectionProfile? replacement,bool remember=false)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);

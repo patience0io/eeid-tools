@@ -1,2 +1,14 @@
-if ($Areas -contains 'flows') { $scopes += 'EventListener.Read.All' }
-if ($Areas -contains 'authentication') { $scopes += 'Policy.Read.AuthenticationMethod' }
+$readScopes=@{
+    flows='EventListener.Read.All','Application.Read.All','IdentityUserFlow.Read.All','IdentityProvider.Read.All'
+    authentication='Policy.Read.AuthenticationMethod'
+    apps='Application.Read.All','GroupMember.Read.All'
+    attributes='IdentityUserFlow.Read.All','Application.Read.All'
+    providers='IdentityProvider.Read.All'
+    groups='GroupMember.Read.All'
+    extensions='CustomAuthenticationExtension.Read.All','EventListener.Read.All','Application.Read.All'
+    themes='OrganizationalBranding.Read.All','EventListener.Read.All','Application.Read.All'
+    mfa='Policy.Read.All','Policy.Read.AuthenticationMethod','SignInIdentifier.Read.All','Application.Read.All','GroupMember.Read.All'
+    # Microsoft has no permission that only reads claims.
+    claims='Policy.ReadWrite.ApplicationConfiguration','Application.Read.All'
+}
+foreach ($area in $Areas) { $scopes += @($readScopes[$area] | Where-Object { $_ -and $_ -notin $scopes }) }

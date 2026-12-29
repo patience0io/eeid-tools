@@ -18,15 +18,16 @@ function Read-ConfigFile([string]$Path) {
 }
 $source = Read-ConfigFile $Template
 $meta = $source | ConvertFrom-Json -Depth 80
-$Areas = @($Areas | Where-Object { $null -ne $meta.$_ })
+$Areas = @($Areas | Where-Object { [Eeid.Archive.Setup]::Holds($source,$_) })
+$answers=if ($AnswersPath) { [IO.File]::ReadAllText((Get-Item -LiteralPath $AnswersPath).FullName) } else { $null }
 if (!$Areas.Count) { throw 'No selected areas in template.' }
 Write-Host "Source | $($meta.tenantName) | $($meta.tenantId)"
 function Get-SnapshotPlan([string]$TargetJson) {
-    $script:operations=[Eeid.Archive.Restore]::Compare($source,$TargetJson,$Areas)
+    $script:operations=[Eeid.Archive.Restore]::Compare($source,$TargetJson,$Areas,$answers)
     for ($i=0;$i -lt $script:operations.Length;$i++) {
         $op=$script:operations[$i]
-        [pscustomobject]@{Index=$i;Area=$op.Area;Setting=$op.Setting;Before=$op.Before;After=$op.After;Action=$op.Action;Result='';
-            Check=[Eeid.Archive.Snapshot]::Hash([Text.Encoding]::UTF8.GetBytes("$($op.Method) $($op.Path) $($op.Payload)"))}
+        [pscustomobject]@{Index=$i;Area=$op.Area;Setting=$op.Setting;Before=$op.Before;After=$op.After;Action=$op.Action;Optional=$op.Optional;Note=$op.Note;Result='';
+            Check=[Eeid.Archive.Snapshot]::Hash([Text.Encoding]::UTF8.GetBytes("$($op.Method) $($op.Path) $($op.Payload) $($op.Follow.ForEach({ $_.Path+$_.Payload }))"))}
     }
 }
 if ($CompareWith) {

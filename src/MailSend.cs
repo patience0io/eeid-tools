@@ -1,4 +1,3 @@
-using System.ComponentModel;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -32,7 +31,7 @@ internal interface IMailer:IDisposable
 internal sealed class GraphMailer(HttpClient http,Func<CancellationToken,Task<string>> token,string account,string sendAs):IMailer
 {
     internal static readonly string[] Scopes=["Mail.Send"],AsAnother=["Mail.Send","Mail.Send.Shared"];
-    static readonly HttpClient Client=new(new HttpClientHandler{AllowAutoRedirect=false}){Timeout=TimeSpan.FromSeconds(60)};
+    static readonly HttpClient Client=new(new Log.Wire(new HttpClientHandler{AllowAutoRedirect=false})){Timeout=TimeSpan.FromSeconds(60)};
     internal string Account=>account;
     public string Sender=>sendAs==""?account:sendAs;
     public void Dispose(){}
@@ -183,10 +182,12 @@ internal static class MailRun
             {
                 await mailer.Send(row.Reader.Email,row.Reader.Greeting,write(row.Reader),ct);
                 (row.Status,row.Detail)=(MailRow.Sent,"");
+                Log.Info("Email",$"{done+1} sent");
             }
             catch(MailError error)
             {
                 (row.Status,row.Detail)=(error.Unsure?MailRow.Unknown:MailRow.Failed,error.Message);
+                Log.Warn("Email",$"{done+1} {(error.Unsure?"may have been sent":"not sent")}  {Log.Clean(error.Message)}");
                 report(row,++done);
                 if(error.Stop)throw;
                 continue;

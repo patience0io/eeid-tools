@@ -19,7 +19,12 @@ function New-Customer($department){@{id=[guid]::NewGuid().ToString();displayName
 function Invoke-MgGraphRequest($Method,$Uri,$Body,$OutputType,$ContentType,[switch]$SkipHttpErrorCheck){
     $r=[Net.Http.HttpResponseMessage]::new()
     $path=$Uri.Replace('https://graph.microsoft.com/v1.0/','')
-    if($Method -eq 'POST' -and $path -eq 'users'){
+    if($path -eq '$batch'){
+        $data=@{responses=@(foreach($part in ($Body|ConvertFrom-Json -Depth 9).requests){
+            $one=Invoke-MgGraphRequest -Method $part.method -Uri ('https://graph.microsoft.com/v1.0'+$part.url) -Body ($part.body|ConvertTo-Json -Depth 9)
+            @{id=$part.id;status=[int]$one.StatusCode;body=if($one.Content){$one.Content.ReadAsStringAsync().Result|ConvertFrom-Json}}
+        })}
+    }elseif($Method -eq 'POST' -and $path -eq 'users'){
         $sim.posts++
         $user=$Body|ConvertFrom-Json -AsHashtable
         $user.id=[guid]::NewGuid().ToString()

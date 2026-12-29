@@ -140,7 +140,7 @@ sealed class InventoryChecks:HttpMessageHandler
     {
         var handler=new InventoryChecks();
         var pilotHandler=new InventoryChecks();
-        var pilotGraph=new Graph(new HttpClient(pilotHandler),_=>Task.FromResult("fixture"),pilotHandler.tenant);
+        var pilotGraph=new Graph(new HttpClient(new Graph.Watch(pilotHandler)),_=>Task.FromResult("fixture"),pilotHandler.tenant);
         var standard=await pilotGraph.DiscoverSignIn(default);
         check(pilotHandler.beta==0 && standard.Status(SignInKind.Workforce)=="Unable to verify","No silent provider preview requests");
         var pilotCatalog=await pilotGraph.DiscoverSignIn(default,true);
@@ -151,7 +151,7 @@ sealed class InventoryChecks:HttpMessageHandler
         pilotHandler.deny=true;
         var denied=await pilotGraph.DiscoverSignIn(default,true);
         check(denied.Status(SignInKind.Workforce)=="Unable to verify" && pilotHandler.writes==0,"Denied flow read cannot verify federation");
-        var graph=new Graph(new HttpClient(handler),_=>Task.FromResult("fixture"),handler.tenant){ConnectedClient=Guid.NewGuid()};
+        var graph=new Graph(new HttpClient(new Graph.Watch(handler)),_=>Task.FromResult("fixture"),handler.tenant){ConnectedClient=Guid.NewGuid()};
         var data=await graph.Discover(_=>{},default);
         foreach(var answer in new[]{"","{}","[]","null","<html/>","""{"value":null}""","""{"value":"text"}""","""{"value":[{"id":5,"locale":[],"name":{}}],"isFluentBrandingEnabled":"yes"}"""})
         {
@@ -225,11 +225,19 @@ sealed class InventoryChecks:HttpMessageHandler
         var spStart=SignInRoute.Discover(enterprise,data.Tenant,graph.Domains,"https://sso.example.org/start","",[],[]);
         check(spStart.Length==2 && spStart.First().CreateUrl()=="https://sso.example.org/start","SAML offers the SP login before the My Apps shortcut");
         var validation=portal with{Name="EEID Tools - User Flow Validation - Customer sign-up",Fields=new(portal.Fields)};
-        SignInRoute[] Tester(InventoryItem app)=>SignInRoute.Discover(app,data.Tenant,["contoso.onmicrosoft.com"],"","",[],["http://localhost:3000/"]);
+        SignInRoute[] Tester(InventoryItem app,string address="https://localhost:3000/")=>SignInRoute.Discover(app,data.Tenant,["contoso.onmicrosoft.com"],"","",[],[address]);
         validation.Fields.Remove("Registration name");
-        check(validation.ToolApp && Tester(validation).Single() is {Redirect:null} start && start.CreateUrl()=="http://localhost:3000/" && start.Way==SignInWay.Tester &&
+        check(validation.ToolApp && Tester(validation).Single() is {Redirect:null} start && start.CreateUrl()=="https://localhost:3000/" && start.Way==SignInWay.Tester && start.Guidance.Contains("import the profile") &&
             Tester(portal).Single().Redirect!=null && Tester(validation with{Fields=new(validation.Fields){["Enabled"]="false"}}).Length==0,
             "A test registration starts at SSO Test App, and only while it is enabled");
+        check(Tester(validation,"http://localhost:3000/").Single() is {Way:SignInWay.Pages,Redirect:"http://localhost:3000/"},"SSO Test App needs https, so an older test app with http only shows the sign-in pages");
+        InventoryItem Its(InventoryItem app,string name)=>app with{Name=name,Fields=new(app.Fields){["Registration name"]=name}};
+        var both=SignInRoute.Discover(Its(portal,"EEID Tools - SSO Test App (OIDC Spa)"),data.Tenant,["contoso.onmicrosoft.com"],"","",[],["https://localhost:3000/","https://test.example.org/"]);
+        check(both.All(r=>r.Way==SignInWay.Tester && r.Guidance.Contains("Sign in with OIDC") && !r.Guidance.Contains("profile")) && both.Select(r=>r.Label).ToHashSet().SetEquals(["SSO Test App   ·   https://localhost:3000","SSO Test App   ·   https://test.example.org"]) &&
+            both.Single(r=>r.Endpoint.Contains("localhost")).Guidance.StartsWith("Start SSO Test App first") && !both.Single(r=>r.Endpoint.Contains("example")).Guidance.Contains("Start SSO"),"A copy on this PC and one on the web are told apart");
+        SignInRoute[] Saml(string name,params string[] replies)=>SignInRoute.Discover(Its(enterprise,name),data.Tenant,["contoso.onmicrosoft.com"],"","",replies,[]);
+        check(Saml("EEID Tools - SSO Test App (SAML 2.0)","https://localhost:3000/api/sso","http://localhost:3000/api/sso","https://test.example.org/app/api/sso") is [{Way:SignInWay.Tester,Endpoint:"https://localhost:3000/"} own,{Way:SignInWay.MyApps}] && own.Guidance.Contains("Sign in with SAML 2.0") &&
+            Saml("Payroll","https://localhost:3000/api/sso") is [{Way:SignInWay.MyApps}],"The SAML app of SSO Test App starts there too, and no other SAML app does");
         check(SignInRoute.Discover(portal,data.Tenant,graph.Domains,"javascript:x","file:///x",[],
             ["http://evil.example.org/","https://evil.example.org/?token=bad","https://example.org/#x","https://me@example.org/"]).Length==0 &&
             SignInRoute.Discover(portal,data.Tenant,["contoso.example.org"],"","",[],["http://localhost:3000/"]).Length==0 &&
@@ -263,8 +271,8 @@ sealed class InventoryChecks:HttpMessageHandler
         handler.requests.Clear();
         var scoped=await graph.Discover(_=>{},default,helpDesk:true);
         check(scoped.In(Graph.Flows).Single().Related.Any(a=>a.Area==Graph.Apps) &&
-            !handler.requests.Any(p=>p is "users" or "groups" or "identity/authenticationEventListeners" or "identity/identityProviders" or "identity/customAuthenticationExtensions" ||
-                p.Contains("/branding") || p==Snapshot.Email),"Account discovery skips IAM policy, branding, listener and directory counts");
+            handler.requests.Contains("users") && handler.requests.Contains("groups") && !handler.requests.Any(p=>p is "identity/authenticationEventListeners" or "identity/identityProviders" or "identity/customAuthenticationExtensions" ||
+                p.Contains("/branding") || p==Snapshot.Email),"The help desk reads its counts and apps, but no policy, branding or listeners");
         var assigned=await graph.AssignedGroups(handler.flow,default);
         check(assigned.Single().Id==handler.tenant && assigned[0].Roles.Contains("Support") && assigned[0].Roles.Contains("Default access"),
             "App access merges group roles and excludes direct user and service assignments");

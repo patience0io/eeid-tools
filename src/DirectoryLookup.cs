@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Windows;
 
 namespace Eeid;
 
@@ -74,7 +73,7 @@ public partial class MainWindow
         var scope=Graph.LookupScope(kind);
         var noun=picker.Noun+"s";
         DirectoryChoice[]? choices=null;
-        await Busy($"Loading {noun} from {directory.Tenant.Name}…",async ct=>{
+        await Busy(log:"Loading a list to choose from",message:$"Loading {noun} from {directory.Tenant.Name}…",action:async ct=>{
             try
             {
                 choices=await directory.LookupTargets(kind,n=>Status.Text=$"Loaded {n:N0} {noun}…",ct);

@@ -27,11 +27,17 @@ if (!$TenantId -or !$ClientId -or $TenantId -eq [guid]::Empty -or $ClientId -eq 
 Import-Module Microsoft.Graph.Authentication -MinimumVersion 2.42.0
 if (!$tab -and (Get-MgContext)) { throw 'Start a fresh pwsh -NoProfile session without an existing Graph context.' }
 $scopes = @(@SCOPES@)
+$ahead = @{}
 @WRITE_SCOPE@
 
 function Read-Directory([string]$Path,[switch]$PreviewProviders) {
     if ($PreviewProviders -and $Path.Split('?')[0] -cne 'identity/identityProviders') { throw 'Unexpected preview endpoint.' }
     $version = if ($PreviewProviders) { 'beta' } else { 'v1.0' }
+    if ($ahead -and !$PreviewProviders -and $ahead.ContainsKey($Path)) {
+        $seen = $ahead[$Path]
+        $ahead.Remove($Path)
+        return $seen
+    }
     for ($attempt = 0; $attempt -le 4; $attempt++) {
         $options = @{}
         if ($Path.EndsWith('/branding')) { $options.Headers = @{ 'Accept-Language' = '0' } }

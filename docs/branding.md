@@ -19,8 +19,8 @@ The **Branding** page tags every design as **Legacy UX** or **Modern UX**. **UX 
 
 The banner on the page explains the [preview](https://learn.microsoft.com/en-us/entra/external-id/modern-authentication-experience) and shows whether it's on. **Turn on preview** changes sign-in for **every app and user flow** in the tenant, including apps without a theme. Federated sign-in isn't supported. Try it in a test tenant first.
 
-- The switch uses a setting that Microsoft doesn't document (`isFluentBrandingEnabled` in Graph beta), the same one the Entra admin center uses. If Graph doesn't return it, the switch is hidden and you can use Entra.
-- It needs Organization.ReadWrite.All, which is a broad permission. The app asks for it only when you use the switch.
+- The switch uses a setting that Microsoft doesn't document (`isFluentBrandingEnabled` in Graph beta), the same one the Entra admin center uses. Graph only shows it to an app with a very broad permission. Until then the app says that it can't see the setting, and offers **Allow and check** or a link to Entra.
+- It needs Organization.ReadWrite.All and Directory.AccessAsUser.All. With the second one, the app can do anything you can do in the directory, also in later sessions. The app asks for them only when you use the switch, or tick the preview in a [reset](configuration.md#reset-a-tenant). If you rarely change the preview, use Entra instead.
 
 ## Create a modern theme
 

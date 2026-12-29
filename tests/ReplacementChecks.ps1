@@ -97,6 +97,7 @@ function Invoke-Write($Method,$path,$beta,$data) {
     if ($path -like '*/revokeSignInSessions') { $sim.revoked+=@($id); return New-Answer 200 @{value=$true} }
     if ($path -like '*/emailMethods*') {
         if ($sim.fresh[$id] -gt 0) { $sim.fresh[$id]--; return New-Refusal 403 'accessDenied' }
+        if ($Method -eq 'DELETE') { $sim.resetEmail.Remove($id); return New-Answer 204 }
         if ($Method -eq 'POST' -and $sim.resetEmail[$id]) { return New-Refusal 400 'badRequest' }
         $sim.resetEmail[$id]=$data.emailAddress
         return New-Answer 201 @{id='3ddfcfc8-9383-446f-83cc-3ab9be4be18f'}
@@ -109,7 +110,8 @@ function Invoke-Write($Method,$path,$beta,$data) {
     }
     if ($beta) { throw 'Only proxyAddresses may use beta' }
     if ($data.identities) {
-        $had=@($user.identities | Where-Object signInType -in 'emailAddress','userName').Count
+        # Entra also remembers how the account was made. One that it refuses anyway is stubborn.
+        $had=@($user.identities | Where-Object signInType -in 'emailAddress','userName').Count -or ($user.creationType -eq 'LocalAccount' -and $sim.stubborn -ne $id)
         if (!$had -and @($data.identities | Where-Object signInType -in 'emailAddress','userName').Count) { return New-Refusal 400 'Request_BadRequest' }
         foreach ($address in $data.identities.issuerAssignedId) { if (Test-Taken $address $id) { return New-Refusal 400 'Request_BadRequest' } }
         $user.identities=@($data.identities)
@@ -257,6 +259,9 @@ $result=& $script @one -Undo -Apply -Journal $log
 Assert-Swap ($writes -eq $sim.writes) 'Undo works once'
 $result=& $script @one -Apply -Journal (New-JournalPath)
 Assert-Swap ($result.State -eq 'converted' -and @(Get-Usable $alexMail).Count -eq 1) 'The same person can be converted again after undo'
+$writes=$sim.writes
+$result=& $script @one
+Assert-Swap ($result.Status -eq 'Blocked - another account already replaced this one' -and $sim.writes -eq $writes) 'An account that was replaced is named, and not converted twice'
 $copy=New-JournalPath
 Set-Content $copy ((Get-Content -Raw $log) -replace $tenantId,$buyers)
 $stopped=try { $null=& $script @one -Undo -Apply -Journal $copy; $false } catch { $true }
@@ -321,9 +326,88 @@ foreach ($name in 'alex_1',$alexMail) {
     $ids=@($sim.users[$alex].identities | ForEach-Object { "$($_.signInType)" } | Sort-Object)
     Assert-Swap ($result.State -eq 'converted' -and $result.InPlace -and !$sim.made -and $sim.users[$alex].accountEnabled -and $ids -contains 'emailAddress' -and $ids -notcontains 'federated' -and
         $sim.resetEmail[$alex] -eq $alexMail -and $sim.prompts[-1] -like '*CHANGE IN PLACE') "Someone with $(if ($name -eq $alexMail) { 'a password sign-in' } else { 'a username' }) keeps the account and its ID"
+    $order=@($sim.log | Where-Object { $_ -like "*$alex*" })
+    Assert-Swap ($order[0] -like 'POST *emailMethods' -and $order[1] -eq "PATCH users/$alex" -and $order[2] -like '*revokeSignInSessions') 'The reset email comes before the sign-in'
     $result=& $script @one -Undo -Apply -Journal $log
-    Assert-Swap ((Get-Shape $sim.users[$alex]) -eq $kept) 'An account changed in place can be changed back'
+    $ids=@($sim.users[$alex].identities | ForEach-Object { "$($_.signInType)" } | Sort-Object)
+    if ($name -eq $alexMail) { Assert-Swap ($result.State -eq 'undone' -and $ids -contains 'federated' -and $ids -notcontains 'emailAddress' -and ($sim.warnings -join ' ') -match 'had both sign-ins') 'Undo leaves no email sign-in next to the code, and says what changes' }
+    else { Assert-Swap ((Get-Shape $sim.users[$alex]) -eq $kept) 'An account changed in place can be changed back' }
 }
+
+# Accounts that keep their ID. Break every write. A failure puts everything back, also the reset email.
+foreach ($kind in 'made with a password','with both sign-ins') {
+    function Set-Kind {
+        Reset-Tenant
+        if ($kind -like 'made*') { $sim.users[$alex].creationType='LocalAccount' } else { $sim.users[$alex]=New-Customer $alex $alexMail @($alexMail) }
+    }
+    Set-Kind
+    $kept=Get-Shape $sim.users[$alex]
+    $null=& $script @one -Apply -Journal (New-JournalPath)
+    $total=$sim.writes
+    foreach ($how in 'refuse','before','after','gone') {
+        foreach ($at in 1..$total) {
+            Set-Kind
+            $sim.breakAt=$at; $sim.breakHow=$how
+            $log=New-JournalPath
+            $result=try { & $script @one -Apply -Journal $log } catch { $null }
+            $sim.down=$false; $sim.breakAt=0
+            $state="$($result.State)"
+            if ($state -ne 'converted' -and $how -ne 'gone' -and ((Get-Shape $sim.users[$alex]) -ne $kept -or $sim.resetEmail[$alex])) { throw "FAIL $kind, $how at write $at isn't put back: $(Get-Shape $sim.users[$alex]) | $($sim.log -join ', ')" }
+            if ($at -eq 1 -and ($state -ne 'planned' -or $result.Status -notlike 'Not changed*' -or (Get-Shape $sim.users[$alex]) -ne $kept)) { throw "FAIL $kind, $how at the reset email changed something: $state $($result.Status)" }
+            if ($state -notin 'converted','undone','planned','attention') { throw "FAIL $kind, $how at write $at ends as $state" }
+            if ($state -eq 'attention') {
+                $result=& $script @one -Undo -Apply -Journal $log
+                if ($result.State -ne 'undone' -or @($sim.users[$alex].identities | Where-Object signInType -eq 'emailAddress').Count) { throw "FAIL $kind, $how at write $at can't be undone" }
+            }
+            if (@(Get-Usable $alexMail).Count -ne 1 -or $sim.made) { throw "FAIL $kind, $how at write $at locks the customer out" }
+        }
+    }
+    Assert-Swap ($total -eq 3) "$($total*4) broken writes for an account $kind never leave it half done"
+}
+$sim.breakAt=0
+
+# An account without a contact email gets the sign-in email. This comes last, and a refusal leaves the conversion alone.
+function Set-Bare {
+    Reset-Tenant
+    $sim.users[$alex].creationType='LocalAccount'
+    $sim.users[$alex].mail=$null
+    $sim.users[$alex].proxyAddresses=@()
+}
+Set-Bare
+$log=New-JournalPath
+$result=& $script @one -Apply -Journal $log
+Assert-Swap ($result.State -eq 'converted' -and $result.InPlace -and $sim.users[$alex].mail -eq $alexMail -and $sim.writes -eq 4 -and $sim.log[-1] -eq "PATCH users/$alex" -and (Get-Content $log -Raw) -match 'Contact email added') 'An empty contact email is filled in last'
+$result=& $script @one -Undo -Apply -Journal $log
+Assert-Swap ($result.State -eq 'undone' -and $sim.users[$alex].mail -eq $alexMail) 'Undo leaves it there'
+Set-Bare
+$sim.breakAt=4; $sim.breakHow='refuse'
+$result=& $script @one -Apply -Journal (New-JournalPath)
+$sim.breakAt=0
+Assert-Swap ($result.State -eq 'converted' -and !$sim.users[$alex].mail -and ($sim.warnings -join ' ') -match 'contact email could not be confirmed') 'A refused contact email is mentioned, and the person is converted'
+
+Reset-Tenant
+$sim.users[$alex].creationType='LocalAccount'
+$sim.resetEmail[$alex]='private@example.net'
+$result=& $script @one -Apply -Journal (New-JournalPath)
+Assert-Swap ($result.State -eq 'converted' -and $sim.resetEmail[$alex] -eq 'private@example.net' -and ($sim.warnings -join ' ') -match 'another reset email' -and ($sim.warnings -join ' ') -notmatch 'private@') 'Another reset email stays, and is mentioned without the address'
+
+Reset-Tenant
+$sim.users[$alex].creationType='LocalAccount'
+$sim.stubborn=$alex
+$kept=Get-Shape $sim.users[$alex]
+$log=New-JournalPath
+$result=& $script @one -Apply -Journal $log
+Assert-Swap ($result.State -eq 'planned' -and $result.Status -eq 'Not changed - Entra needs a new account for this person' -and (Get-Shape $sim.users[$alex]) -eq $kept -and !$sim.resetEmail[$alex] -and !$sim.revoked.Count -and
+    ($sim.warnings -join ' ') -match '-NewAccount 1') "When Entra refuses, the account stays as it was and the message says what it needs ($($result.Status))"
+$writes=$sim.writes
+$result=& $script @one -Undo -Apply -Journal $log
+Assert-Swap ($sim.writes -eq $writes) 'Then there is nothing to undo'
+$result=& $script @one -NewAccount '1' -Apply -Journal (New-JournalPath)
+Assert-Swap ($result.State -eq 'converted' -and $result.NewId -and !$result.InPlace -and @(Get-Usable $alexMail).id -eq "$($result.NewId)") 'With -NewAccount this person gets the new account'
+Reset-Tenant
+$sim.users[$alex]=New-Customer $alex $alexMail @('alex_1')
+$result=& $script @one -NewAccount '1'
+Assert-Swap ($result.Status -eq 'Change in place - same ID') 'Someone who still has a password sign-in keeps the ID anyway'
 
 Reset-Tenant
 $log=New-JournalPath

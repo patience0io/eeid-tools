@@ -7,8 +7,10 @@ namespace Eeid;
 
 public record Person(int Record, string Email, string DisplayName, string? GivenName, string? Surname,
     string AccountType="Password", string? SourceDomain=null, Guid? SourceObjectId=null,string? Username=null,
-    Dictionary<string,object>? More=null)
+    Dictionary<string,object>? More=null,bool Later=false)
 {
+    // Later: signs in with a code, and can switch to a password with the same ID, because the account is made with one.
+
     public string Issuer(Tenant tenant) => AccountType switch {
         "Password"=>tenant.Issuer, "EmailOTP"=>"mail",
         "Federated" when SourceDomain!=null && SourceObjectId.HasValue =>
@@ -18,6 +20,8 @@ public record Person(int Record, string Email, string DisplayName, string? Given
 }
 public record Result(Person Person, string Status, string Detail, Guid? Id = null)
 {
+    // The account has no contact email. Converting it fills in the address the person signs in with.
+    internal bool NoContact {get;init;}
     public static Result Pending(Person person) => new(person, "Unchecked", "Requires directory check");
 }
 

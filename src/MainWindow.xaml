@@ -404,8 +404,22 @@
   <Border x:Name="Foot" Background="White" DockPanel.Dock="Bottom" Padding="30,12">
    <DockPanel>
     <Button DockPanel.Dock="Right" x:Name="ProductFoot" Style="{StaticResource LinkButton}" Foreground="#52677C" FontWeight="Normal" FontSize="13" Margin="8,0,0,0" Click="ShowAbout" ToolTip="About, license and notices"/>
-    <Button x:Name="ScriptFolder" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="Offline scripts" Click="OpenScriptFolder"
-            FontSize="13" Padding="10,4" Margin="10,0,0,0" ToolTip="Open the folder for unbound exports"/>
+    <Button x:Name="PreferencesButton" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Click="OpenPreferences" FontSize="13" Padding="10,4" Margin="10,0,0,0"
+            ToolTip="Preferences: the look, notices, and what the app has saved on this computer" AutomationProperties.Name="Preferences">
+     <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" FontSize="13" VerticalAlignment="Center" Margin="0,1,0,0"/><TextBlock x:Name="PreferencesLabel" Text="Preferences" Margin="7,0,0,0"/></StackPanel>
+    </Button>
+    <Button x:Name="FilesButton" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Click="OpenFiles" FontSize="13" Padding="10,4" Margin="10,0,0,0"
+            ToolTip="The log, your scripts and the app’s folder" AutomationProperties.Name="Files" AutomationProperties.HelpText="Opens a menu with the log, your scripts and the app’s folder">
+     <Button.ContextMenu>
+      <ContextMenu Placement="Top" VerticalOffset="4">
+       <MenuItem x:Name="FilesLog" Icon="&#xE8A5;" Header="Open log file" Click="FileChosen" ToolTipService.ShowOnDisabled="True"/>
+       <Separator/>
+       <MenuItem x:Name="FilesScripts" Icon="&#xE943;" Header="Open scripts folder" Click="FileChosen"/>
+       <MenuItem x:Name="FilesFolder" Icon="&#xE838;" Header="Open app folder" Click="FileChosen"/>
+      </ContextMenu>
+     </Button.ContextMenu>
+     <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE8B7;" FontSize="13" VerticalAlignment="Center" Margin="0,1,7,0"/><TextBlock Text="Files   ▴"/></StackPanel>
+    </Button>
     <Button x:Name="ShellOpen" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Click="ToggleShell" FontSize="13" Padding="10,4" Margin="10,0,0,0" ToolTip="PowerShell that is already signed in to your tenants (Ctrl+`)" AutomationProperties.Name="Open PowerShell">
      <StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE756;" FontSize="13" VerticalAlignment="Center" Margin="0,1,7,0"/><TextBlock Text="PowerShell"/></StackPanel>
     </Button>
@@ -414,10 +428,21 @@
               ToolTip="Minimal view tightens every page, so more fits. Notes move into the ? next to the title."/>
     <ComboBox x:Name="PageSize" DockPanel.Dock="Right" Width="84" Margin="16,0,0,0" VerticalAlignment="Center" FontSize="13" AutomationProperties.Name="Page size"
               ToolTip="Page size. A smaller size fits more on a laptop screen. Ctrl and + or − also change it. Ctrl+0 is 100%."/>
+    <Button x:Name="ScriptHere" DockPanel.Dock="Right" Click="OpenSavedScript" Content="Open in PowerShell" FontSize="13" Padding="10,4" Margin="16,0,0,0" Visibility="Collapsed"
+            ToolTip="Puts the command in PowerShell below, already signed in. It runs when you press Enter."/>
     <TextBlock x:Name="Status" VerticalAlignment="Center" Text="Ready  •  Files stay on this device until you check identities with Microsoft Graph."/>
    </DockPanel>
   </Border>
-  <DockPanel x:Name="ShellPanel" DockPanel.Dock="Bottom">
+  <Border x:Name="UpdateAsk" DockPanel.Dock="Bottom" Visibility="Collapsed" Background="#E7F5F2" Padding="30,8">
+   <DockPanel>
+    <Button x:Name="UpdateAskClose" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="Not now" Click="UpdateAnswered" FontSize="13" Padding="10,4" Margin="8,0,0,0"/>
+    <Button x:Name="UpdateAskOn" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="Turn on notices" Click="UpdateAnswered" FontSize="13" Padding="10,4" Margin="8,0,0,0" ToolTip="Asks GitHub once a day, starting now"/>
+    <Button x:Name="UpdateAskCheck" DockPanel.Dock="Right" Content="Check now" Click="UpdateAnswered" FontSize="13" Padding="10,4" Margin="16,0,0,0"/>
+    <Button x:Name="UpdateAskNews" DockPanel.Dock="Right" Visibility="Collapsed" Content="See what’s new" Click="ShowNews" FontSize="13" Padding="10,4" Margin="16,0,0,0"/>
+    <TextBlock x:Name="UpdateAskText" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="#164F55" AutomationProperties.LiveSetting="Polite"/>
+   </DockPanel>
+  </Border>
+  <local:ShellDock x:Name="ShellPanel" DockPanel.Dock="Bottom">
    <Thumb x:Name="ShellGrip" DockPanel.Dock="Top" Height="6" Cursor="SizeNS" Focusable="False" ToolTip="Drag to change the height" AutomationProperties.Name="Height of the PowerShell panel">
     <Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="#123C4A"><Border Width="44" Height="2" CornerRadius="1" Background="#4E7684" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border></ControlTemplate></Thumb.Template>
    </Thumb>
@@ -450,7 +475,7 @@
     </StackPanel>
    </Grid>
    <Border x:Name="ShellArea" Background="#0C2B35"/>
-  </DockPanel>
+  </local:ShellDock>
   <DockPanel Margin="32,22" MaxWidth="1250" x:Name="Body">
    <local:AccessPrompt x:Name="TaskAccess" DockPanel.Dock="Bottom" Margin="0,14,0,0"/>
    <StackPanel x:Name="GuideBar" DockPanel.Dock="Top" Visibility="Collapsed" Margin="0,0,0,14">
@@ -496,7 +521,7 @@
     <DockPanel x:Name="Home">
      <DockPanel x:Name="WorkspaceBar" DockPanel.Dock="Top" Margin="0,0,0,16">
      <TextBlock x:Name="LimitedAccess" DockPanel.Dock="Bottom" Visibility="Collapsed" Margin="4,8,0,0" FontSize="13" Foreground="#52677C"
-                Text="Connected with Help desk access. Dimmed items need a Full administration registration. Use Switch tenant to change it."/>
+                Text="This connection is for the help desk, so you see the help desk tools. To see everything, use Switch tenant and choose a Full administration registration."/>
      <Button x:Name="NavGuides" Click="Navigate" DockPanel.Dock="Right" Margin="10,0,0,0" Style="{StaticResource Quiet}" Content="Guides" ToolTip="New tenant wizard and custom domain setup"/>
      <Button x:Name="ResumeLearning" DockPanel.Dock="Right" Click="OpenTenantWizard" Visibility="Collapsed" Margin="8,0,0,0" Content="←  New tenant wizard" ToolTip="Return to the step you left"/>
      <Border Background="#E4EDF3" Padding="4" CornerRadius="9">
@@ -518,18 +543,19 @@
         <Button x:Name="MoreActions" DockPanel.Dock="Right" Click="OpenMore" Content="More   ▾" Style="{StaticResource Quiet}" Margin="10,0,0,0" AutomationProperties.HelpText="More for this page">
          <Button.ContextMenu>
           <ContextMenu Placement="Bottom">
-           <MenuItem x:Name="MoreSnapshots" Icon="&#xE81C;" Header="Snapshots &amp; recovery" Click="MoreChosen"/>
+           <MenuItem x:Name="MoreSnapshots" Icon="&#xE81C;" Header="Backup &amp; restore" Click="MoreChosen"/>
            <Separator x:Name="MoreLine"/>
            <MenuItem x:Name="MoreCoverage" Icon="&#xE9D5;" Header="What could be read" Click="MoreChosen"/>
            <MenuItem x:Name="MoreTenant" Icon="&#xE946;" Header="Tenant details" Click="MoreChosen"/>
            <MenuItem x:Name="MoreScript" Icon="&#xE943;" Header="Tenant details as a script…" Click="MoreChosen"/>
            <MenuItem x:Name="MoreModern" Icon="&#xE790;" Click="MoreChosen"/>
            <MenuItem x:Name="MoreCompany" Icon="&#xE8A7;" Header="Company branding in Entra" Click="MoreChosen"/>
+           <MenuItem x:Name="MoreDeleted" Icon="&#xE777;" Header="Restore deleted apps" Click="MoreChosen"/>
            <MenuItem x:Name="MoreCompanyHelp" Icon="&#xE897;" Header="How company branding works" Click="MoreChosen"/>
           </ContextMenu>
          </Button.ContextMenu>
         </Button>
-        <Button x:Name="OpenSnapshots" DockPanel.Dock="Right" Click="Snapshots" Content="Snapshots &amp; recovery   →" Style="{StaticResource Quiet}"/>
+        <Button x:Name="OpenSnapshots" DockPanel.Dock="Right" Click="Snapshots" Content="Backup &amp; restore   →" Style="{StaticResource Quiet}"/>
         <Button x:Name="TemplateGallery" DockPanel.Dock="Right" Content="Create a theme" Click="OpenTemplates" Margin="0,0,8,0"/>
         <Button x:Name="FlowGallery" DockPanel.Dock="Right" Content="Flow templates" Click="OpenFlowGallery" Margin="0,0,8,0"/>
         <Button x:Name="TestApps" DockPanel.Dock="Right" Content="Test user sign-in" Click="OpenValidation" Margin="0,0,8,0"/>
@@ -542,7 +568,20 @@
        <Grid>
         <ScrollViewer x:Name="Dashboard" VerticalScrollBarVisibility="Auto">
          <StackPanel>
-          <Border Style="{StaticResource Panel}" Padding="18,14">
+          <Border Background="White" BorderBrush="#BFD0DC" BorderThickness="1" CornerRadius="10" Margin="0,0,0,16" Padding="14,0,6,0">
+           <DockPanel>
+            <TextBlock DockPanel.Dock="Left" Text="&#xE721;" FontFamily="Segoe MDL2 Assets" FontSize="16" Foreground="#126C69" VerticalAlignment="Center" Margin="0,0,10,0"/>
+            <Button x:Name="SearchClear" DockPanel.Dock="Right" Click="ClearSearchBox" Style="{StaticResource LinkButton}" Content="Clear" Visibility="Collapsed" AutomationProperties.Name="Clear the search"/>
+            <TextBlock DockPanel.Dock="Right" Text="Ctrl+K" FontSize="12" Foreground="#5B7083" VerticalAlignment="Center" Margin="8,0,8,0"/>
+            <Grid>
+             <TextBlock x:Name="SearchHint" Foreground="#5B7083" VerticalAlignment="Center" IsHitTestVisible="False" Margin="3,0,0,0"/>
+             <TextBox x:Name="SearchBox" BorderThickness="0" Background="Transparent" Padding="0,11" MaxLength="256" VerticalAlignment="Center" AutomationProperties.Name="Search this tenant"/>
+            </Grid>
+           </DockPanel>
+          </Border>
+          <StackPanel x:Name="SearchResults" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite" AutomationProperties.Name="Search results"/>
+          <StackPanel x:Name="OverviewRest">
+          <Border x:Name="AttentionPanel" Style="{StaticResource Panel}" Padding="18,14" Margin="0,0,0,18">
            <StackPanel>
             <TextBlock x:Name="AttentionTitle" Text="Needs attention" FontWeight="SemiBold" FontSize="17"/>
             <ItemsControl x:Name="Attention" Margin="0,4,0,0" Focusable="False">
@@ -567,10 +606,13 @@
             </DockPanel>
            </StackPanel>
           </Border>
-          <TextBlock Text="What do you want to do?" FontWeight="SemiBold" FontSize="17" Margin="0,18,0,8"/>
+          <TextBlock Text="What do you want to do?" FontWeight="SemiBold" FontSize="17" Margin="0,0,0,8"/>
           <UniformGrid Columns="3" Margin="-6">
+           <Button x:Name="TaskFind" Click="OpenQuickTask" Style="{StaticResource QuickTask}" Tag="&#xE721;" Content="Find a person" AutomationProperties.HelpText="See their details and groups."/>
            <Button x:Name="TaskCreate" Click="OpenQuickTask" Style="{StaticResource QuickTask}" Tag="&#xE8FA;" Content="Create users" AutomationProperties.HelpText="Add one customer or a whole list."/>
            <Button x:Name="TaskUpdate" Click="OpenQuickTask" Style="{StaticResource QuickTask}" Tag="&#xE70F;" Content="Update users" AutomationProperties.HelpText="Change details for one person or many."/>
+           <Button x:Name="TaskAdd" Click="OpenQuickTask" Style="{StaticResource QuickTask}" Tag="&#xE8FA;" Content="Add to a group" AutomationProperties.HelpText="Give one person or a list the access of a group."/>
+           <Button x:Name="TaskRemove" Click="OpenQuickTask" Style="{StaticResource QuickTask}" Tag="&#xE738;" Content="Remove from a group" AutomationProperties.HelpText="Take one person or a list out of a group."/>
            <Button x:Name="TaskConvert" Click="OpenQuickTask" Style="{StaticResource QuickTask}" Tag="&#xE8AB;" Content="Change how they sign in" AutomationProperties.HelpText="Move people between passwords and email codes."/>
            <Button x:Name="TaskGroups" Click="OpenQuickTask" Style="{StaticResource QuickTask}" Tag="&#xE902;" Content="Manage groups" AutomationProperties.HelpText="Create groups, add people or keep membership up to date."/>
            <Button x:Name="TaskTest" Click="OpenQuickTask" Style="{StaticResource QuickTask}" Tag="&#xE768;" Content="Test user sign-in" AutomationProperties.HelpText="Try a user flow the way a customer would."/>
@@ -601,6 +643,11 @@
             </DataTemplate></ItemsControl.ItemTemplate>
            </ItemsControl>
           </Border>
+          <StackPanel x:Name="AskMore" Orientation="Horizontal" Margin="4,14,0,0" Visibility="Collapsed">
+           <TextBlock Text="Missing a tool?" Foreground="#52677C" FontSize="13" VerticalAlignment="Center"/>
+           <Button Style="{StaticResource LinkButton}" Click="AskForMore" Content="Ask your administrator" FontSize="13"/>
+          </StackPanel>
+          </StackPanel>
          </StackPanel>
         </ScrollViewer>
         <ScrollViewer x:Name="ExplorerScroll" VerticalScrollBarVisibility="Auto" Visibility="{Binding Visibility,ElementName=Explorer}">
@@ -793,6 +840,18 @@
                  </StackPanel>
                 </DockPanel>
                </Border>
+               <Border x:Name="IdentityStrip" Style="{StaticResource SummaryRow}" Visibility="Collapsed">
+                <DockPanel>
+                 <Button x:Name="ShowIdentity" Click="OpenIdentity" Content="Show details" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Padding="13,7" MinWidth="124" Margin="12,0,0,0" AutomationProperties.HelpText="See what this app recognizes a customer by, and where to set it."/>
+                 <StackPanel VerticalAlignment="Center">
+                  <WrapPanel>
+                   <TextBlock Text="Customer ID" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,9,0"/>
+                   <ContentControl x:Name="IdentityChip" Focusable="False"/>
+                  </WrapPanel>
+                  <TextBlock x:Name="IdentityDetail" FontSize="13" Foreground="#46606F" Margin="0,4,0,0" AutomationProperties.LiveSetting="Polite"/>
+                 </StackPanel>
+                </DockPanel>
+               </Border>
                <Border x:Name="ExpireStrip" Style="{StaticResource SummaryRow}" Visibility="Collapsed">
                 <DockPanel>
                  <Button x:Name="ShowExpired" Click="ShowExpiring" Content="Show" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Padding="13,7" MinWidth="124" Margin="12,0,0,0"/>
@@ -888,6 +947,8 @@
        <UniformGrid Columns="2" Margin="-7">
         <Button x:Name="StartConnect" Click="BeginWork" Style="{StaticResource UserTask}" Tag="&#xE703;" Content="Connect a tenant"
                 AutomationProperties.HelpText="Sign in to an external tenant you already have. Connecting only reads settings."/>
+        <Button x:Name="StartAsk" Click="AskForMore" Style="{StaticResource UserTask}" Tag="&#xE715;" Content="Ask your administrator" Visibility="Collapsed"
+                AutomationProperties.HelpText="No access yet? The app writes a message with everything they need."/>
         <Button x:Name="StartFresh" Click="OpenTenantWizard" Style="{StaticResource UserTask}" Tag="&#xE710;" Content="Set up a new one"/>
        </UniformGrid>
       </StackPanel>
@@ -916,11 +977,11 @@
        <UniformGrid Columns="2" Margin="-7">
         <Border x:Name="ConfigCard" Style="{StaticResource ToolCard}">
          <DockPanel>
-          <Button DockPanel.Dock="Bottom" x:Name="OpenConfig" Click="StartSnapshots" HorizontalAlignment="Left" Content="Open snapshots   →"/>
+          <Button DockPanel.Dock="Bottom" x:Name="OpenConfig" Click="StartSnapshots" HorizontalAlignment="Left" Content="Open backup &amp; restore   →"/>
           <StackPanel>
            <TextBlock Style="{StaticResource Label}" Text="TENANT SETTINGS"/>
-           <TextBlock FontSize="21" FontWeight="SemiBold" Text="Snapshots &amp; recovery"/>
-           <TextBlock Margin="0,8,0,16" Text="Save branding, user flows, email codes and apps. See what changed, compare tenants or put settings back."/>
+           <TextBlock FontSize="21" FontWeight="SemiBold" Text="Backup &amp; restore"/>
+           <TextBlock Margin="0,8,0,16" Text="Export this tenant’s setup or customers, and import them here or in another tenant. Compare, and bring back what was deleted."/>
           </StackPanel>
          </DockPanel>
         </Border>
@@ -950,6 +1011,26 @@
           </StackPanel>
          </DockPanel>
         </Border>
+        <Border x:Name="HelpDeskCard" Style="{StaticResource ToolCard}">
+         <DockPanel>
+          <Button DockPanel.Dock="Bottom" x:Name="OpenHelpSetup" Click="SetUpHelpDesk" HorizontalAlignment="Left" Content="Set up help desk access   →"/>
+          <StackPanel>
+           <TextBlock Style="{StaticResource Label}" Text="ACCESS TO THIS APP"/>
+           <TextBlock FontSize="21" FontWeight="SemiBold" Text="Help desk access"/>
+           <TextBlock Margin="0,8,0,16" Text="Give the help desk its own registration, with only the permissions it needs. You get a message to send them."/>
+          </StackPanel>
+         </DockPanel>
+        </Border>
+        <Border x:Name="ResetCard" Style="{StaticResource ToolCard}">
+         <DockPanel>
+          <Button DockPanel.Dock="Bottom" x:Name="OpenReset" Click="OpenResetGuide" HorizontalAlignment="Left" Content="Open reset   →"/>
+          <StackPanel>
+           <TextBlock Style="{StaticResource Label}" Text="DEV AND TEST TENANTS"/>
+           <TextBlock FontSize="21" FontWeight="SemiBold" Text="Reset this tenant"/>
+           <TextBlock Margin="0,8,0,16" Text="Take a tenant back to how a new one looks. It saves a backup first, and administrators stay."/>
+          </StackPanel>
+         </DockPanel>
+        </Border>
        </UniformGrid>
       </StackPanel>
       <StackPanel x:Name="UserCatalog" Visibility="Collapsed">
@@ -960,7 +1041,7 @@
        <UniformGrid Columns="4" Margin="-7">
         <Button x:Name="CreateUsers" Click="Start" Style="{StaticResource UserTask}" Tag="&#xE8FA;" Content="Create users"
                 AutomationProperties.HelpText="Add accounts for new customers. One person or a list."/>
-        <Button x:Name="UpdateProfiles" Click="StartUpdates" Style="{StaticResource UserTask}" Tag="&#xE70F;" Content="Update profiles"
+        <Button x:Name="UpdateProfiles" Click="StartUpdates" Style="{StaticResource UserTask}" Tag="&#xE70F;" Content="Update users"
                 AutomationProperties.HelpText="Change details and custom attributes. One person or a list."/>
         <Button x:Name="OpenConversion" Click="Start" Style="{StaticResource UserTask}" Tag="&#xE8AB;" Content="Convert users" local:AccessPrompt.Badge="Preview"
                 AutomationProperties.HelpText="Change how people sign in. One person or a list."/>
@@ -972,6 +1053,8 @@
                 AutomationProperties.HelpText="Block people, or let them back in. One person or a list."/>
         <Button x:Name="MailUsers" Click="StartEmails" Style="{StaticResource UserTask}" Tag="&#xE715;" Content="Email customers"
                 AutomationProperties.HelpText="Write to a list of people or a group. Start from an example."/>
+        <Button x:Name="UndeleteUsers" ToolTipService.ShowOnDisabled="True" Click="RestoreUsers" Style="{StaticResource UserTask}" Tag="&#xE777;" Content="Restore deleted users"
+                AutomationProperties.HelpText="Bring people back within 30 days, with everything they had."/>
        </UniformGrid>
       </StackPanel>
       <StackPanel x:Name="GroupCatalog" Visibility="Collapsed">
@@ -989,6 +1072,8 @@
                 ToolTipService.ShowOnDisabled="True" AutomationProperties.HelpText="Add people to a group. One person or a list."/>
         <Button x:Name="OpenRemoval" Click="OpenGroupTask" Style="{StaticResource UserTask}" Tag="&#xE738;" Content="Remove members"
                 ToolTipService.ShowOnDisabled="True" AutomationProperties.HelpText="Take people out of a group. One person or a list."/>
+        <Button x:Name="UndeleteGroups" ToolTipService.ShowOnDisabled="True" Click="RestoreGroups" Style="{StaticResource UserTask}" Tag="&#xE777;" Content="Restore deleted groups"
+                AutomationProperties.HelpText="Bring groups back within 30 days, with their members."/>
        </UniformGrid>
        </StackPanel>
        <StackPanel x:Name="SmartGroups">
@@ -1133,7 +1218,7 @@
      <DockPanel DockPanel.Dock="Bottom" Margin="0,14,0,0">
       <Button DockPanel.Dock="Left" Content="←   Back" Click="GuideBackward" Style="{StaticResource Quiet}"/>
       <Button x:Name="ConfigScript" DockPanel.Dock="Right" Content="Finish" Click="NextFromResult"/>
-      <Button x:Name="ConfigSave" DockPanel.Dock="Right" Content="Save as PowerShell…" Click="SaveScript" Style="{StaticResource Quiet}" Margin="0,0,10,0" Visibility="Collapsed" ToolTip="Saves a script to read and run yourself. It asks for the snapshot file and shows every change first."/>
+      <Button x:Name="ConfigSave" DockPanel.Dock="Right" Content="Save as PowerShell…" Click="SaveScript" Style="{StaticResource Quiet}" Margin="0,0,10,0" Visibility="Collapsed" ToolTip="Saves a script to read and run yourself. It asks for the backup file and shows every change first."/>
       <WrapPanel HorizontalAlignment="Right">
        <Button x:Name="ConfigReport" Click="SaveConfigReport" Style="{StaticResource Quiet}" Content="Save comparison…" Margin="0,0,10,0" IsEnabled="False"/>
        <Button x:Name="ShowDifference" Content="View details" Style="{StaticResource Quiet}" Margin="0,0,10,0" Click="ViewDifference" IsEnabled="False"/>
@@ -1169,11 +1254,11 @@
        <DataGrid.Columns>
         <DataGridTextColumn Header="Section" Binding="{Binding Section}" Width="142" ElementStyle="{StaticResource ConfigCell}"/>
         <DataGridTextColumn Header="Setting" Binding="{Binding Label}" Width="1.1*" MinWidth="163" ElementStyle="{StaticResource ConfigCell}"/>
-        <DataGridTextColumn x:Name="ThenColumn" Header="Snapshot" Binding="{Binding Then}" Width="1.4*" MinWidth="162" ElementStyle="{StaticResource ConfigCell}"/>
+        <DataGridTextColumn x:Name="ThenColumn" Header="Backup" Binding="{Binding Then}" Width="1.4*" MinWidth="162" ElementStyle="{StaticResource ConfigCell}"/>
         <DataGridTextColumn x:Name="NowColumn" Header="Now" Binding="{Binding Now}" Width="1.4*" MinWidth="162" ElementStyle="{StaticResource ConfigCell}"/>
         <DataGridTextColumn x:Name="ComparisonColumn" Header="Result" Binding="{Binding Comparison}" Width="104" ElementStyle="{StaticResource ConfigState}"/>
-        <DataGridTextColumn x:Name="ActionColumn" Header="What happens" Binding="{Binding Plan}" Width="148" ElementStyle="{StaticResource ConfigPlanned}"/>
-        <DataGridTextColumn x:Name="ResultColumn" Header="Result" Binding="{Binding Result}" Width="100" ElementStyle="{StaticResource ConfigCell}"/>
+        <DataGridTextColumn x:Name="ActionColumn" Header="What happens" Binding="{Binding Happens}" Width="1.1*" MinWidth="148" ElementStyle="{StaticResource ConfigPlanned}"/>
+        <DataGridTextColumn x:Name="ResultColumn" Header="Result" Binding="{Binding Outcome}" Width="130" ElementStyle="{StaticResource ConfigCell}"/>
        </DataGrid.Columns>
       </DataGrid>
       <Border Style="{StaticResource Panel}" x:Name="ConfigBlank">
@@ -1313,7 +1398,7 @@
       <Button x:Name="UpdatesBack" Content="←  Back" Click="Back" DockPanel.Dock="Right" Style="{StaticResource Quiet}"/>
       <StackPanel>
        <TextBlock Style="{StaticResource Label}" x:Name="UpdateStep" Text="01   /   MATCH &amp; MAP"/>
-       <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Title}" Text="Update profiles"/><local:HelpTip Topic="Mapping"/></StackPanel>
+       <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Title}" Text="Update users"/><local:HelpTip Topic="Mapping"/></StackPanel>
       </StackPanel>
      </DockPanel>
      <Border x:Name="UpdateFileBar" DockPanel.Dock="Top" Style="{StaticResource Panel}" Padding="14">
@@ -1325,14 +1410,15 @@
       </DockPanel>
      </Border>
      <TextBlock x:Name="UpdateNote" DockPanel.Dock="Top" Margin="0,12" Foreground="#235B60" Text="Blank cells and unmapped columns stay unchanged. Every record must match one user. This tool never creates accounts."/>
-     <DockPanel DockPanel.Dock="Bottom" Margin="0,14,0,0">
+     <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
       <Button x:Name="UpdatePrevious" DockPanel.Dock="Left" Content="←   Back" Click="GuideBackward" Style="{StaticResource Quiet}" Margin="0,0,10,0" Visibility="Collapsed"/>
       <Button x:Name="CommitUpdates" DockPanel.Dock="Right" Content="Update people   →" Click="ApplyUpdates" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
       <Button x:Name="UpdateScript" DockPanel.Dock="Right" Content="Save as PowerShell…" Click="SaveScript" Style="{StaticResource Quiet}" Margin="0,0,10,0" IsEnabled="False" ToolTip="Saves a script to read and run yourself. Nothing changes until you run it. Keep your CSV with it."/>
       <Button x:Name="UpdateExport" DockPanel.Dock="Left" Content="Export results" Click="SaveUpdates" Style="{StaticResource Quiet}" IsEnabled="False"/>
       <TextBlock x:Name="UpdateSummary" VerticalAlignment="Center" Margin="12,0"/>
      </DockPanel>
-     <Grid>
+     <StackPanel x:Name="UpdateLeftover" DockPanel.Dock="Bottom" Visibility="Collapsed"/>
+     <Grid Margin="0,0,0,6">
      <Border x:Name="MapPane" Style="{StaticResource Panel}" Padding="16">
       <DockPanel>
        <StackPanel DockPanel.Dock="Top">
@@ -1416,7 +1502,7 @@
      <Border x:Name="NoticeBar" Background="#FFF3D9" Padding="14,10" Margin="0,12,0,0" CornerRadius="6" DockPanel.Dock="Top">
       <TextBlock x:Name="Notice" Foreground="#774610" Text="AccountType selects Password, EmailOTP or Federated. Files without this column create password accounts. Test recovery and provider sign-in first."/>
      </Border>
-     <DockPanel DockPanel.Dock="Bottom" Margin="0,14,0,0">
+     <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
       <Button x:Name="WorkflowPrevious" DockPanel.Dock="Left" Content="←   Back" Click="GuideBackward" Style="{StaticResource Quiet}" Margin="0,0,10,0" Visibility="Collapsed"/>
       <Button x:Name="Apply" Content="Create accounts   →" Click="Execute" DockPanel.Dock="Right" IsEnabled="False" ToolTipService.ShowOnDisabled="True"/>
       <Button x:Name="TellCustomers" Content="What to tell them   →" Click="GuideForward" DockPanel.Dock="Right" Visibility="Collapsed"/>
@@ -1425,7 +1511,8 @@
       <Button x:Name="Export" Content="Export CSV" Click="Save" Style="{StaticResource Quiet}" DockPanel.Dock="Left" IsEnabled="False"/>
       <TextBlock Margin="14,0" x:Name="Summary" VerticalAlignment="Center" FontWeight="SemiBold"/>
      </DockPanel>
-     <Grid Margin="0,12,0,0"><DataGrid x:Name="Table" AutomationProperties.Name="People" Background="White" BorderBrush="#D6E1EA" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EBF0F5" RowHeight="34" ColumnHeaderHeight="34" HeadersVisibility="Column" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False">
+     <StackPanel x:Name="CreateLeftover" DockPanel.Dock="Bottom" Visibility="Collapsed"/>
+     <Grid Margin="0,12,0,6"><DataGrid x:Name="Table" AutomationProperties.Name="People" Background="White" BorderBrush="#D6E1EA" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EBF0F5" RowHeight="34" ColumnHeaderHeight="34" HeadersVisibility="Column" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False">
       <DataGrid.CellStyle><Style TargetType="DataGridCell" BasedOn="{StaticResource {x:Type DataGridCell}}"><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="DataGridCell"><Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"><ContentPresenter VerticalAlignment="Center"/></Border></ControlTemplate></Setter.Value></Setter></Style></DataGrid.CellStyle>
       <DataGrid.Columns>
        <DataGridTextColumn Header="  #" Binding="{Binding Person.Record}" Width="48"/>
@@ -1532,6 +1619,40 @@
    </DockPanel>
   </Border>
  </Grid>
+ <Grid x:Name="TryDialog" Background="#77132B3F" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="TryKeys">
+  <Border Background="White" CornerRadius="14" Width="600" Margin="0,22" MaxHeight="600" VerticalAlignment="Center">
+   <DockPanel>
+    <Border DockPanel.Dock="Top" Background="#123C4A" Padding="24,17" CornerRadius="14,14,0,0">
+     <DockPanel>
+      <Button x:Name="CloseTry" DockPanel.Dock="Right" Click="DismissTry" Background="#285160" Padding="10,6" Content="✕" AutomationProperties.Name="Close sign-in test"/>
+      <StackPanel>
+       <TextBlock Text="Test a sign-in" Foreground="White" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level1"/>
+       <TextBlock x:Name="TryTenant" Foreground="#D9EBEE" FontSize="13" Margin="0,3,0,0"/>
+      </StackPanel>
+     </DockPanel>
+    </Border>
+    <Border DockPanel.Dock="Bottom" Background="#F4F7FA" Padding="24,14" CornerRadius="0,0,14,14">
+     <StackPanel>
+      <TextBlock x:Name="TryResult" FontWeight="SemiBold" Margin="0,0,0,10" AutomationProperties.LiveSetting="Polite">
+       <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+        <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
+       </Style></TextBlock.Style>
+      </TextBlock>
+      <DockPanel LastChildFill="False">
+       <Button x:Name="TryOpen" DockPanel.Dock="Right" Click="TryLaunch" Content="Open a private window  ↗" ToolTipService.ShowOnDisabled="True"/>
+       <Button x:Name="TryCopy" DockPanel.Dock="Right" Click="TryLaunch" Content="Copy link" Style="{StaticResource Quiet}" Margin="0,0,8,0"/>
+       <Button x:Name="TryAsk" DockPanel.Dock="Right" Click="TryRequest" Content="Copy request" Visibility="Collapsed"/>
+      </DockPanel>
+     </StackPanel>
+    </Border>
+    <DockPanel Margin="24,18,24,18">
+     <TextBlock x:Name="TryQuestion" DockPanel.Dock="Top" FontSize="20" FontWeight="SemiBold" Margin="0,0,0,10"/>
+     <TextBlock x:Name="TryNote" DockPanel.Dock="Bottom" Foreground="#405970" TextWrapping="Wrap" LineHeight="20" Margin="0,12,0,0" AutomationProperties.LiveSetting="Polite"/>
+     <ListBox x:Name="TryApps" Style="{StaticResource ChoiceList}" SelectionChanged="TryChosen" AutomationProperties.Name="App to test"/>
+    </DockPanel>
+   </DockPanel>
+  </Border>
+ </Grid>
  <Grid x:Name="DesignPanel" Background="#77132B3F" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="DesignKeys">
   <Border Background="White" CornerRadius="14" Width="790" Margin="0,22">
    <!-- The pages of a test keep one size, so the buttons stay in place. -->
@@ -1623,7 +1744,7 @@
        </Border>
        <TextBlock x:Name="TestQuestion" FontSize="20" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
        <TextBlock x:Name="TestHint" Foreground="#52677C" LineHeight="20" Margin="0,4,0,0"/>
-       <UniformGrid x:Name="TestKindPage" Columns="3" Margin="0,14,0,0">
+       <UniformGrid x:Name="TestKindPage" Columns="2" Margin="0,14,0,0">
         <RadioButton x:Name="TestPages" GroupName="TestKind" Margin="0,0,5,0" Padding="14,12" Style="{StaticResource BrandChoice}" AutomationProperties.Name="Only the sign-in pages">
          <StackPanel>
           <TextBlock Style="{StaticResource Label}" Text="QUICK LOOK"/>
@@ -1632,47 +1753,17 @@
           <TextBlock Text="Nothing to install" Foreground="#126C69" FontWeight="SemiBold" FontSize="13"/>
          </StackPanel>
         </RadioButton>
-        <RadioButton x:Name="TestFull" GroupName="TestKind" Margin="5,0" Padding="14,12" Style="{StaticResource BrandChoice}" AutomationProperties.Name="Every claim, OIDC">
+        <RadioButton x:Name="TestFull" GroupName="TestKind" Margin="5,0,0,0" Padding="14,12" Style="{StaticResource BrandChoice}" AutomationProperties.Name="Every claim">
          <StackPanel>
-          <TextBlock Style="{StaticResource Label}" Text="FULL TEST  ·  OIDC"/>
-          <TextBlock Text="Every claim, OIDC" FontSize="16" FontWeight="SemiBold"/>
-          <TextBlock Text="For most apps you build: websites, single-page and mobile apps." FontSize="13" Margin="0,5,0,8" Foreground="#405970"/>
-          <TextBlock Text="Needs SSO Test App" Foreground="#126C69" FontWeight="SemiBold" FontSize="13"/>
-         </StackPanel>
-        </RadioButton>
-        <RadioButton x:Name="TestSaml" GroupName="TestKind" Margin="5,0,0,0" Padding="14,12" Style="{StaticResource BrandChoice}" AutomationProperties.Name="Every claim, SAML">
-         <StackPanel>
-          <TextBlock Style="{StaticResource Label}" Text="FULL TEST  ·  SAML"/>
-          <TextBlock Text="Every claim, SAML" FontSize="16" FontWeight="SemiBold"/>
-          <TextBlock Text="Mostly for software you buy, such as a portal or help desk." FontSize="13" Margin="0,5,0,8" Foreground="#405970"/>
+          <TextBlock Style="{StaticResource Label}" Text="FULL TEST"/>
+          <TextBlock Text="Every claim" FontSize="16" FontWeight="SemiBold"/>
+          <TextBlock Text="Sign in with OIDC or SAML, and read everything that an app gets." FontSize="13" Margin="0,5,0,8" Foreground="#405970"/>
           <TextBlock Text="Needs SSO Test App" Foreground="#126C69" FontWeight="SemiBold" FontSize="13"/>
          </StackPanel>
         </RadioButton>
        </UniformGrid>
        <StackPanel x:Name="TestFlowPage" Margin="0,14,0,0">
         <ListBox x:Name="TestFlow" Style="{StaticResource ChoiceList}" AutomationProperties.Name="User flow to test"/>
-       </StackPanel>
-       <StackPanel x:Name="TestSamlPage" Margin="0,14,0,0">
-        <Border x:Name="SamlOwn" Background="#E8F5F3" Padding="16,13" CornerRadius="8" Margin="0,0,0,12">
-         <StackPanel>
-          <TextBlock Text="Test a SAML app you already have" FontWeight="SemiBold"/>
-          <TextBlock Margin="0,3,0,8" Foreground="#405970" Text="Start here if the app is set up. You see what a customer sees."/>
-          <DockPanel>
-           <Button x:Name="OpenSamlApp" DockPanel.Dock="Right" Click="TestSamlApp" Content="Test this app   →" Style="{StaticResource Quiet}" Margin="10,0,0,0"/>
-           <ComboBox x:Name="SamlApps" DisplayMemberPath="Name" TextSearch.TextPath="Name" AutomationProperties.Name="SAML app to test"/>
-          </DockPanel>
-         </StackPanel>
-        </Border>
-        <Border Background="#F2F6F9" Padding="16,13" CornerRadius="8">
-         <StackPanel>
-          <DockPanel>
-           <Button DockPanel.Dock="Right" Content="What is this?" Click="ShowTester" Style="{StaticResource Quiet}" Padding="10,5" AutomationProperties.Name="What is SSO Test App?"/>
-           <TextBlock Text="See every claim with SSO Test App" FontWeight="SemiBold" VerticalAlignment="Center"/>
-          </DockPanel>
-          <TextBlock Margin="0,4,0,0" LineHeight="20" Foreground="#405970" Text="It stands in for a SAML app. Run these in its folder, one at a time: create a certificate, preview the setup, then apply it."/>
-          <TextBox x:Name="SamlCode" Margin="0,8,0,0" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Cascadia Mono,Consolas" FontSize="12.5" Padding="12,10" Background="White" AutomationProperties.Name="Commands for SSO Test App"/>
-         </StackPanel>
-        </Border>
        </StackPanel>
        <StackPanel x:Name="TestPreviewPage" Margin="0,14,0,0">
         <StackPanel x:Name="PagesSetup">
@@ -1713,42 +1804,25 @@
         </Border>
         <Button Click="OpenPagesHere" x:Name="PagesHere" Style="{StaticResource Quiet}" Content="Open in my default browser   ↗" HorizontalAlignment="Left" Padding="11,6" Margin="0,12,0,0"/>
        </StackPanel>
-       <StackPanel x:Name="TestAddressPage" Margin="0,14,0,0">
-        <TextBox x:Name="TestAddress" MaxLength="256" AutomationProperties.Name="Address of SSO Test App"/>
-        <TextBlock x:Name="AddressNote" Margin="0,6,0,12" Foreground="#405970" AutomationProperties.LiveSetting="Polite"/>
-        <Button x:Name="AboutTester" Content="What is SSO Test App?" Click="ShowTester" Style="{StaticResource Quiet}" Padding="11,6" HorizontalAlignment="Left"/>
-       </StackPanel>
-       <StackPanel x:Name="TestPeoplePage" Margin="0,14,0,0">
-        <ListBox x:Name="TestAccess" Style="{StaticResource ChoiceList}" AutomationProperties.Name="Test app access">
-         <ListBoxItem AutomationProperties.Name="A new group for testers">
+       <StackPanel x:Name="TestPlacePage" Margin="0,14,0,0">
+        <ListBox x:Name="TestPlace" Style="{StaticResource ChoiceList}" AutomationProperties.Name="Where SSO Test App runs">
+         <ListBoxItem AutomationProperties.Name="On this PC">
           <StackPanel>
-           <TextBlock Text="A new group for testers   ·   Recommended" FontWeight="SemiBold"/>
-           <TextBlock FontSize="13" Foreground="#405970" Margin="0,3,0,0" Text="The setup creates an empty group for this app only. You add made-up customers to it afterwards."/>
+           <TextBlock Text="On this PC   ·   Recommended" FontWeight="SemiBold"/>
+           <TextBlock FontSize="13" Foreground="#405970" Margin="0,3,0,0" Text="Try it yourself. The first setup takes about 15 minutes."/>
           </StackPanel>
          </ListBoxItem>
-         <ListBoxItem AutomationProperties.Name="Only the person who runs the setup">
+         <ListBoxItem AutomationProperties.Name="On the web">
           <StackPanel>
-           <TextBlock Text="Only the person who runs the setup" FontWeight="SemiBold"/>
-           <TextBlock FontSize="13" Foreground="#405970" Margin="0,3,0,0" Text="No group is created. It doesn’t show what a customer gets."/>
+           <TextBlock Text="On the web" FontWeight="SemiBold"/>
+           <TextBlock FontSize="13" Foreground="#405970" Margin="0,3,0,0" Text="Share one address with your team, or test from a phone. Needs an Azure subscription. The free plan is enough."/>
           </StackPanel>
          </ListBoxItem>
         </ListBox>
-        <Border x:Name="TesterBox" CornerRadius="8" Padding="14,10" Background="#E8F5F3" Margin="0,4,0,0">
-         <StackPanel>
-          <DockPanel><local:HelpTip DockPanel.Dock="Right" Topic="Assignment"/><TextBlock x:Name="TesterGroup" Foreground="#126C69" FontWeight="SemiBold" VerticalAlignment="Center"/></DockPanel>
-          <TextBlock Foreground="#254963" Margin="0,3,0,0" Text="Never add these people to a group that gives access to EEID Tools."/>
-         </StackPanel>
-        </Border>
+        <Button x:Name="AboutTester" Content="What is SSO Test App?" Click="ShowTester" Style="{StaticResource Quiet}" Padding="11,6" HorizontalAlignment="Left" Margin="0,6,0,0"/>
        </StackPanel>
-       <StackPanel x:Name="TestCreatePage" Margin="0,14,0,0">
-        <Border BorderBrush="#D6E1EA" BorderThickness="1" CornerRadius="8" Padding="16,13,16,4"><StackPanel x:Name="CreateFacts"/></Border>
-        <TextBlock Margin="0,12,0,0" LineHeight="21" Text="PowerShell shows every step first and asks for your tenant’s domain."/>
-        <TextBlock Margin="0,4,0,0" LineHeight="21" Foreground="#52677C" Text="A saved script only shows a preview. Add -Apply to make the changes."/>
-       </StackPanel>
-       <StackPanel x:Name="TestAfterPage" Margin="0,14,0,0">
-        <StackPanel x:Name="AfterSteps"/>
-        <Button Content="Testing guide ↗" Tag="customers/how-to-test-user-flows" Click="LearnExperience" Style="{StaticResource Quiet}" Padding="11,6" HorizontalAlignment="Left" Margin="0,4,0,0"/>
-       </StackPanel>
+       <StackPanel x:Name="TestSetupPage" Margin="0,16,0,0"/>
+       <StackPanel x:Name="TestUsePage" Margin="0,16,0,0"/>
       </StackPanel>
       <StackPanel x:Name="BrandUx" Visibility="Collapsed">
        <UniformGrid Columns="2">
@@ -1765,7 +1839,7 @@
           <TextBlock Style="{StaticResource Label}" Text="SET UP IN ENTRA"/>
           <TextBlock Text="Company branding" FontSize="20" FontWeight="SemiBold"/>
           <TextBlock Text="The design for the whole tenant, and classic themes for one app. Entra has a full editor for these, so this app doesn’t change them." Margin="0,8,0,10"/>
-          <TextBlock Text="Included in snapshots" FontWeight="SemiBold"/>
+          <TextBlock Text="Included in backups" FontWeight="SemiBold"/>
          </StackPanel>
         </RadioButton>
        </UniformGrid>
@@ -1981,7 +2055,7 @@
    <DockPanel>
     <Border DockPanel.Dock="Top" Background="#123C4A" Padding="24,18" CornerRadius="14,14,0,0">
      <DockPanel>
-      <Button x:Name="CloseSnapshot" DockPanel.Dock="Right" Click="HideSnapshot" Background="#285160" Padding="10,6" Content="✕" AutomationProperties.Name="Close snapshot"/>
+      <Button x:Name="CloseSnapshot" DockPanel.Dock="Right" Click="HideSnapshot" Background="#285160" Padding="10,6" Content="✕" AutomationProperties.Name="Close backup"/>
       <StackPanel>
        <TextBlock x:Name="InspectorLabel" Text="INSIDE THE SNAPSHOT" Foreground="#91DAD2" FontSize="12" FontWeight="SemiBold"/>
        <TextBlock x:Name="SnapshotTitle" Foreground="White" FontSize="21" FontWeight="SemiBold"/>
@@ -1993,7 +2067,7 @@
      <ComboBox x:Name="SnapshotParts" DisplayMemberPath="Name" SelectionChanged="ViewPart" AutomationProperties.Name="Captured configuration or asset"/>
     </DockPanel>
     <TextBlock DockPanel.Dock="Bottom" x:Name="SnapshotNote" Margin="20,12,20,18" Foreground="#405970"/>
-    <TextBox x:Name="SnapshotBody" AutomationProperties.Name="Snapshot JSON" FontFamily="Consolas" FontSize="13" Margin="20,0" IsReadOnly="True" Background="#F4F7FA" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+    <TextBox x:Name="SnapshotBody" AutomationProperties.Name="Backup JSON" FontFamily="Consolas" FontSize="13" Margin="20,0" IsReadOnly="True" Background="#F4F7FA" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
    </DockPanel>
   </Border>
  </Grid>
@@ -2025,10 +2099,176 @@
       </DockPanel>
      </StackPanel>
     </Border>
+    <Border x:Name="NotifyPane" BorderBrush="#DDE7EE" DockPanel.Dock="Bottom" BorderThickness="0,1,0,0" Padding="26,14">
+     <DockPanel>
+      <Button x:Name="CheckVersion" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="Check now" Click="CheckVersionNow" Margin="14,0,0,0" VerticalAlignment="Top"/>
+      <StackPanel>
+       <CheckBox x:Name="NotifyBox" Click="NotifyChosen" Content="Let me know when a newer version is available"/>
+       <TextBlock x:Name="NotifyNote" Foreground="#52677C" FontSize="13" TextWrapping="Wrap" Margin="26,3,0,0"/>
+       <TextBlock x:Name="VersionAnswer" Visibility="Collapsed" FontWeight="SemiBold" TextWrapping="Wrap" Margin="26,8,0,0" AutomationProperties.LiveSetting="Polite"/>
+      </StackPanel>
+     </DockPanel>
+    </Border>
     <ScrollViewer x:Name="AboutScroll" VerticalScrollBarVisibility="Auto" Padding="26,20,26,13">
      <StackPanel>
+      <Border x:Name="NewsCard" Visibility="Collapsed" CornerRadius="10" Padding="16,12" Margin="0,0,0,16">
+       <DockPanel>
+        <Button x:Name="NewsOpen" DockPanel.Dock="Right" Content="See what’s new and download" Click="ShowNews" Margin="14,0,0,0" VerticalAlignment="Center" ToolTip="Opens the release page on GitHub"/>
+        <StackPanel VerticalAlignment="Center"><TextBlock x:Name="NewsTitle" FontSize="16" FontWeight="SemiBold"/><TextBlock x:Name="NewsText" Foreground="#405970" TextWrapping="Wrap" Margin="0,2,0,0"/></StackPanel>
+       </DockPanel>
+      </Border>
       <ItemsControl x:Name="AboutPoints" ItemTemplate="{StaticResource GuideRow}" Focusable="False"/>
       <TextBlock x:Name="AboutText" Visibility="Collapsed" TextWrapping="Wrap" LineHeight="20" FontSize="13"/>
+     </StackPanel>
+    </ScrollViewer>
+   </DockPanel>
+  </Border>
+ </Grid>
+ <Grid x:Name="AskDialog" Visibility="Collapsed" Background="#77132B3F" KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="AskKeys">
+  <Border Width="640" Background="White" Margin="0,20" VerticalAlignment="Center" CornerRadius="14">
+   <DockPanel>
+    <Border Background="#123C4A" CornerRadius="14,14,0,0" DockPanel.Dock="Top" Padding="26,18">
+     <DockPanel>
+      <Button DockPanel.Dock="Right" Click="DismissAsk" Background="#285160" Padding="10,6" Content="✕" AutomationProperties.Name="Close"/>
+      <TextBlock x:Name="AskTitle" Foreground="White" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1"/>
+     </DockPanel>
+    </Border>
+    <Border Background="#F1F6FA" Padding="26,14" DockPanel.Dock="Bottom" CornerRadius="0,0,14,14">
+     <StackPanel>
+      <TextBlock x:Name="AskResult" FontWeight="SemiBold" Margin="0,0,0,10" AutomationProperties.LiveSetting="Polite">
+       <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+        <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
+       </Style></TextBlock.Style>
+      </TextBlock>
+      <DockPanel LastChildFill="False">
+       <Button x:Name="AskCopy" DockPanel.Dock="Right" Click="CopyAsk" Content="Copy message"/>
+       <Button x:Name="AskSave" DockPanel.Dock="Right" Click="SaveAsk" Style="{StaticResource Quiet}" Content="Save the script…" Margin="0,0,8,0"/>
+      </DockPanel>
+     </StackPanel>
+    </Border>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="26,20,26,18">
+     <StackPanel>
+      <TextBlock x:Name="AskLead" TextWrapping="Wrap" LineHeight="20" Foreground="#405970" Margin="0,0,0,16"/>
+      <StackPanel x:Name="AskTasks"/>
+      <Expander x:Name="AskPreview" Header="Read the message" Margin="0,4,0,0" HorizontalContentAlignment="Stretch">
+       <TextBox x:Name="AskText" IsReadOnly="True" TextWrapping="Wrap" AcceptsReturn="True" FontSize="13" Margin="0,8,0,0" Padding="12" Background="#F4F7FA" AutomationProperties.Name="Message for your administrator"/>
+      </Expander>
+     </StackPanel>
+    </ScrollViewer>
+   </DockPanel>
+  </Border>
+ </Grid>
+ <Grid x:Name="TeamsDialog" Visibility="Collapsed" Background="#77132B3F" KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="TeamsKeys">
+  <Border Width="680" Background="White" Margin="0,20" VerticalAlignment="Center" CornerRadius="14">
+   <DockPanel>
+    <Border Background="#123C4A" CornerRadius="14,14,0,0" DockPanel.Dock="Top" Padding="26,18">
+     <DockPanel>
+      <Button DockPanel.Dock="Right" Click="DismissTeams" Background="#285160" Padding="10,6" Content="✕" AutomationProperties.Name="Close"/>
+      <TextBlock x:Name="TeamsTitle" Foreground="White" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1"/>
+     </DockPanel>
+    </Border>
+    <Border Background="#F1F6FA" Padding="26,14" DockPanel.Dock="Bottom" CornerRadius="0,0,14,14">
+     <StackPanel>
+      <TextBlock x:Name="TeamsResult" FontWeight="SemiBold" Margin="0,0,0,10" AutomationProperties.LiveSetting="Polite">
+       <TextBlock.Style><Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+        <Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers>
+       </Style></TextBlock.Style>
+      </TextBlock>
+      <DockPanel LastChildFill="False">
+       <Button x:Name="TeamsCopy" DockPanel.Dock="Right" Click="CopyInvite" Content="Copy message for the help desk"/>
+       <Button x:Name="TeamsAdd" DockPanel.Dock="Right" Click="AddHelpDesk" Style="{StaticResource Quiet}" Content="Add people to the group" Margin="0,0,8,0"/>
+       <Button x:Name="TeamsApprove" DockPanel.Dock="Right" Click="ApproveTeam" Style="{StaticResource Quiet}" Content="Approve   ↗" Margin="0,0,8,0"/>
+       <Button x:Name="TeamsDone" Click="DismissTeams" Style="{StaticResource Quiet}" Content="Close"/>
+      </DockPanel>
+     </StackPanel>
+    </Border>
+    <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="26,18,26,18">
+     <StackPanel x:Name="TeamsBody"/>
+    </ScrollViewer>
+   </DockPanel>
+  </Border>
+ </Grid>
+ <Grid x:Name="RoleDialog" Visibility="Collapsed" Background="#77132B3F" KeyboardNavigation.TabNavigation="Cycle" PreviewKeyDown="RoleKeys">
+  <Border Width="760" Background="White" Margin="0,20" VerticalAlignment="Center" CornerRadius="14">
+   <DockPanel>
+    <Border Background="#123C4A" CornerRadius="14,14,0,0" DockPanel.Dock="Top" Padding="26,20">
+     <StackPanel>
+      <TextBlock Text="What do you use this app for?" Foreground="White" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level1"/>
+      <TextBlock Text="You only see the tools you need." Foreground="#CFE3EA" Margin="0,3,0,0"/>
+     </StackPanel>
+    </Border>
+    <Border Background="#F1F6FA" Padding="26,14" DockPanel.Dock="Bottom" CornerRadius="0,0,14,14">
+     <DockPanel>
+      <Button x:Name="RoleDone" DockPanel.Dock="Right" Content="Continue" Click="KeepRole" IsEnabled="False"/>
+      <TextBlock Text="You can change this any time in Preferences, at the bottom of the window." Foreground="#405970" FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,14,0"/>
+     </DockPanel>
+    </Border>
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+     <UniformGrid Columns="2" Margin="19,22">
+      <RadioButton x:Name="RoleFull" Style="{StaticResource BrandChoice}" GroupName="Role" Checked="RolePicked" Margin="7,0" Padding="18" AutomationProperties.Name="Full administration" AutomationProperties.HelpText="Set up and run the whole tenant.">
+       <StackPanel>
+        <Border Background="#E7F5F2" CornerRadius="10" Width="44" Height="44" HorizontalAlignment="Left" Margin="0,0,0,12"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE713;" Foreground="#126C69" FontSize="21" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <TextBlock Text="Full administration" FontSize="18" FontWeight="SemiBold"/>
+        <TextBlock Text="Set up and run the whole tenant." Foreground="#405970" TextWrapping="Wrap" Margin="0,4,0,12"/>
+        <TextBlock Text="Users, groups and apps&#x0a;Sign-in, MFA and branding&#x0a;Backup, restore and automation" Foreground="#52677C" FontSize="13" LineHeight="21"/>
+       </StackPanel>
+      </RadioButton>
+      <RadioButton x:Name="RoleHelp" Style="{StaticResource BrandChoice}" GroupName="Role" Checked="RolePicked" Margin="7,0" Padding="18" AutomationProperties.Name="Help desk" AutomationProperties.HelpText="Help customers who call or write.">
+       <StackPanel>
+        <Border Background="#E7F5F2" CornerRadius="10" Width="44" Height="44" HorizontalAlignment="Left" Margin="0,0,0,12"><TextBlock FontFamily="Segoe MDL2 Assets" Text="&#xE77B;" Foreground="#126C69" FontSize="21" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+        <TextBlock Text="Help desk" FontSize="18" FontWeight="SemiBold"/>
+        <TextBlock Text="Help customers who call or write." Foreground="#405970" TextWrapping="Wrap" Margin="0,4,0,12"/>
+        <TextBlock Text="Find, create and update people&#x0a;Add them to groups&#x0a;Test how they sign in" Foreground="#52677C" FontSize="13" LineHeight="21"/>
+       </StackPanel>
+      </RadioButton>
+     </UniformGrid>
+    </ScrollViewer>
+   </DockPanel>
+  </Border>
+ </Grid>
+ <Grid x:Name="PreferencesDialog" Visibility="Collapsed" Background="#77132B3F" KeyboardNavigation.TabNavigation="Cycle" KeyDown="PreferencesKeys">
+  <Border Width="700" Background="White" Margin="0,20" VerticalAlignment="Center" CornerRadius="14">
+   <DockPanel>
+    <Border Background="#123C4A" CornerRadius="14,14,0,0" DockPanel.Dock="Top" Padding="26,17">
+     <StackPanel>
+      <TextBlock Text="Preferences" Foreground="White" FontSize="22" FontWeight="SemiBold" AutomationProperties.HeadingLevel="Level1"/>
+      <TextBlock Text="Saved on this computer, for your Windows account only" Foreground="#CFE3EA" FontSize="13" Margin="0,2,0,0"/>
+     </StackPanel>
+    </Border>
+    <Border Background="#F1F6FA" Padding="26,14" DockPanel.Dock="Bottom" CornerRadius="0,0,14,14">
+     <DockPanel>
+      <Button x:Name="PreferencesDone" DockPanel.Dock="Right" Content="Close" Click="ClosePreferences"/>
+      <Button x:Name="ClearAll" DockPanel.Dock="Left" Style="{StaticResource Quiet}" Content="Clear all…" Click="ClearAllChosen" ToolTipService.ShowOnDisabled="True"/>
+      <TextBlock x:Name="PreferencesSaid" Margin="16,0" VerticalAlignment="Center" TextWrapping="Wrap" FontSize="13" FontWeight="SemiBold" Foreground="#164F55" AutomationProperties.LiveSetting="Polite"/>
+     </DockPanel>
+    </Border>
+    <ScrollViewer x:Name="PreferencesScroll" VerticalScrollBarVisibility="Auto" Padding="26,18,26,14">
+     <StackPanel>
+      <TextBlock Text="Your role" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,8" AutomationProperties.HeadingLevel="Level2"/>
+      <Border BorderBrush="#D8E4EB" BorderThickness="1" CornerRadius="9" Padding="14,12" Margin="0,0,0,18">
+       <StackPanel>
+        <DockPanel><ComboBox x:Name="PreferRole" DockPanel.Dock="Right" Width="190" Margin="0" AutomationProperties.Name="Show tools for" ToolTipService.ShowOnDisabled="True"/><TextBlock Text="Show tools for" VerticalAlignment="Center"/></DockPanel>
+        <TextBlock x:Name="PreferRoleNote" Foreground="#52677C" FontSize="13" TextWrapping="Wrap" Margin="0,6,0,0"/>
+       </StackPanel>
+      </Border>
+      <DockPanel Margin="0,0,0,8">
+       <Button x:Name="ResetLook" DockPanel.Dock="Right" Style="{StaticResource Quiet}" Content="Reset look" Click="ResetLookChosen" FontSize="13" Padding="12,5" ToolTipService.ShowOnDisabled="True"/>
+       <TextBlock Text="Look" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
+      </DockPanel>
+      <Border BorderBrush="#D8E4EB" BorderThickness="1" CornerRadius="9" Padding="14,12">
+       <StackPanel>
+        <DockPanel><ComboBox x:Name="PreferView" DockPanel.Dock="Right" Width="150" Margin="0" AutomationProperties.Name="View in preferences"/><TextBlock Text="View" VerticalAlignment="Center"/></DockPanel>
+        <DockPanel Margin="0,8,0,10"><ComboBox x:Name="PreferSize" DockPanel.Dock="Right" Width="150" Margin="0" AutomationProperties.Name="Page size in preferences"/><TextBlock Text="Page size" VerticalAlignment="Center"/></DockPanel>
+        <CheckBox x:Name="PreferHide" Click="PreferHideChosen" Content="Hide tools that the connected app registration can’t use"/>
+       </StackPanel>
+      </Border>
+      <TextBlock Text="New versions" FontSize="16" FontWeight="SemiBold" Margin="0,18,0,8" AutomationProperties.HeadingLevel="Level2"/>
+      <Border BorderBrush="#D8E4EB" BorderThickness="1" CornerRadius="9" Padding="14,12">
+       <StackPanel><CheckBox x:Name="PreferNotify" Click="PreferNotifyChosen" Content="Let me know when a newer version is available"/><TextBlock x:Name="PreferNotifyNote" Foreground="#52677C" FontSize="13" Margin="26,2,0,0"/></StackPanel>
+      </Border>
+      <TextBlock Text="Remembered for next time" FontSize="16" FontWeight="SemiBold" Margin="0,18,0,8" AutomationProperties.HeadingLevel="Level2"/>
+      <Border BorderBrush="#D8E4EB" BorderThickness="1" CornerRadius="9"><StackPanel x:Name="KeptRows"/></Border>
+      <TextBlock Foreground="#52677C" FontSize="13" TextWrapping="Wrap" LineHeight="19" Margin="0,12,0,0">Your own passwords and sign-ins are never saved. Scripts, backups, logs and password files for new users aren’t cleared here. <Hyperlink Click="PreferencesFolder" Foreground="#126C69">Open app folder</Hyperlink></TextBlock>
      </StackPanel>
     </ScrollViewer>
    </DockPanel>
@@ -2241,6 +2481,7 @@
        <StackPanel>
         <TextBlock Text="THIS TENANT" Style="{StaticResource Label}"/>
         <TextBlock x:Name="ModernStatus" FontWeight="SemiBold"/>
+        <TextBlock x:Name="ModernWhy" Visibility="Collapsed" Margin="0,4,0,0" Text="To read or change it, this app needs Directory.AccessAsUser.All. With it, the app can do anything you can do in the directory, also in later sessions. You can use Entra instead."/>
        </StackPanel>
       </Border>
       <TextBlock Text="What it is" FontWeight="SemiBold" FontSize="16" Margin="0,16,0,5"/>
@@ -2304,10 +2545,11 @@
     <ScrollViewer x:Name="DialogScroll" VerticalScrollBarVisibility="Auto">
      <StackPanel Margin="26,22">
       <StackPanel x:Name="AccessChoice" Margin="0,0,0,14">
-       <StackPanel Orientation="Horizontal"><TextBlock VerticalAlignment="Center" Margin="0" Style="{StaticResource Label}" Text="Registration access"/><local:HelpTip Topic="Workspace"/></StackPanel>
+       <StackPanel Orientation="Horizontal"><TextBlock VerticalAlignment="Center" Margin="0" Style="{StaticResource Label}" x:Name="AccessQuestion" Text="Registration access"/><local:HelpTip Topic="Workspace"/></StackPanel>
        <WrapPanel>
         <RadioButton x:Name="FullAccess" GroupName="RegistrationAccess" IsChecked="True" Checked="ChooseRegistration" Content="Full administration" Margin="0,4,26,4" ToolTip="Users, groups, apps, sign-in, branding and configuration"/>
-        <RadioButton x:Name="HelpDeskAccess" GroupName="RegistrationAccess" Checked="ChooseRegistration" Content="Help desk" Margin="0,4" ToolTip="Users, group members, app access and sign-in tests"/>
+        <RadioButton x:Name="HelpDeskAccess" GroupName="RegistrationAccess" Checked="ChooseRegistration" Content="Help desk" Margin="0,4,26,4" ToolTip="Users, group members, app access and sign-in tests"/>
+        <RadioButton x:Name="BothAccess" GroupName="RegistrationAccess" Checked="ChooseRegistration" Content="Both" Margin="0,4" Visibility="Collapsed" ToolTip="Two registrations in one go, each with its own permissions and people"/>
        </WrapPanel>
       </StackPanel>
       <StackPanel x:Name="Existing">
@@ -2323,6 +2565,14 @@
          </WrapPanel>
         </StackPanel>
        </Border>
+       <StackPanel x:Name="HelpPaste" Visibility="Collapsed" Margin="0,0,0,2">
+        <TextBlock Style="{StaticResource Label}" Text="Paste the message from your administrator"/>
+        <Grid>
+         <TextBox x:Name="PasteDetails" TextChanged="DetailsPasted" AcceptsReturn="True" TextWrapping="Wrap" Height="74" VerticalContentAlignment="Top" VerticalScrollBarVisibility="Auto" MaxLength="20000" AutomationProperties.Name="Message from your administrator"/>
+         <TextBlock x:Name="PasteHint" Text="The whole message is fine. The app finds the two IDs." Foreground="#5B7083" IsHitTestVisible="False" Margin="13,10,0,0"/>
+        </Grid>
+        <TextBlock x:Name="PasteNote" Foreground="#126C69" FontWeight="SemiBold" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite"/>
+       </StackPanel>
        <TextBlock x:Name="ProfileHint" Foreground="#52677C"/>
        <StackPanel Orientation="Horizontal" Margin="0,12,0,4"><TextBlock VerticalAlignment="Center" Margin="0" Style="{StaticResource Label}" Text="Connection profile"/><local:HelpTip Topic="Profiles"/></StackPanel>
        <DockPanel>
@@ -2342,6 +2592,12 @@
         <TextBlock Margin="0,8,0,0" Foreground="#52677C" FontSize="13" Text="Save only the name and IDs on this device. Microsoft sign-in still opens in your browser."/>
        </StackPanel>
        <TextBlock x:Name="ProfileNotice" FontSize="13" Foreground="#126C69" AutomationProperties.LiveSetting="Polite" Visibility="Collapsed" Margin="0,6,0,0"/>
+       <Border x:Name="HelpAsk" Visibility="Collapsed" Background="#E8F5F3" CornerRadius="8" Margin="0,20,0,0" Padding="14">
+        <DockPanel>
+         <Button x:Name="OpenAskAdmin" Click="AskFromConnect" DockPanel.Dock="Right" Content="Ask your administrator   →" Padding="12,8" Margin="12,0,0,0"/>
+         <StackPanel VerticalAlignment="Center"><TextBlock Text="No message yet?" FontWeight="SemiBold"/><TextBlock Text="The app writes a request with everything they need." Margin="0,3,0,0"/></StackPanel>
+        </DockPanel>
+       </Border>
        <Border x:Name="NewRegistration" Background="#E8F5F3" CornerRadius="8" Margin="0,20,0,0" Padding="14">
         <DockPanel>
          <Button x:Name="OpenSetup" Click="BeginSetup" DockPanel.Dock="Right" Content="Guided setup   →" Padding="12,8" Margin="12,0,0,0"/>
@@ -2377,12 +2633,18 @@
         </StackPanel.Resources>
        </StackPanel>
        <TextBlock x:Name="AllToolsNotice" Visibility="Collapsed" Margin="0,0,0,12" Foreground="#814204" Text="This selection includes disabling accounts and importing tenant policies. Review the permissions before granting consent."/>
+       <StackPanel x:Name="SetupMethod">
        <TextBlock Text="Choose a setup method" Style="{StaticResource Label}"/>
        <WrapPanel>
         <RadioButton x:Name="UsePortal" IsChecked="True" Checked="ChangeSetupMethod" Content="Microsoft Entra portal" Margin="0,4,26,4"/>
         <RadioButton x:Name="UseMgGraph" Checked="ChangeSetupMethod" Content="PowerShell (MgGraph)" Margin="0,4"/>
        </WrapPanel>
        <TextBlock Margin="0,6,0,0" FontSize="13" Foreground="#52677C" Text="Choose the portal to assign people individually. To create and assign an operator security group, choose PowerShell. External tenants require Graph for group assignment."/>
+       </StackPanel>
+      </StackPanel>
+      <StackPanel x:Name="TeamStep" Visibility="Collapsed">
+       <TextBlock Text="The help desk gets its own app registration, with only these permissions and its own group of people." TextWrapping="Wrap" LineHeight="20" Foreground="#405970" Margin="0,0,0,16"/>
+       <StackPanel x:Name="TeamTasks"/>
       </StackPanel>
       <StackPanel x:Name="Walkthrough">
        <Border Background="#E8F5F3" CornerRadius="9" Padding="14,12">
@@ -2409,7 +2671,7 @@
          </StackPanel>
         </Border>
         <WrapPanel Margin="0,10,0,0">
-         <Button x:Name="LaunchSetup" Content="Run in PowerShell   ↗" Click="RunRegistration" Margin="0,0,10,0"/>
+         <Button x:Name="LaunchSetup" Content="Run in PowerShell" Click="RunRegistration" Margin="0,0,10,0"/>
          <Button x:Name="ExportSetup" Style="{StaticResource Quiet}" Click="SaveRegistration" Content="Save script as…"/>
         </WrapPanel>
         <TextBlock Foreground="#52677C" Margin="0,8,0,0" Text="Check the app ID and permissions before reuse. Keep this page open. After successful sign-in, the tenant name, access type and IDs are saved on this device."/>

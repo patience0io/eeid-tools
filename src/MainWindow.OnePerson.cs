@@ -9,6 +9,7 @@ public partial class MainWindow
 {
     GuideScreen[] NewCustomerScreens()=>[
         new("Sign-in","How will this customer sign in?","They use the same way every time.",DrawMethods){Included=()=>create.One,Needs=()=>create.Chosen?null:"Choose an option"},
+        LaterScreen(()=>create.One && create.Otp),
         new("Details","Who is it?","",DrawNewCustomer){Included=()=>create.One,Needs=NewCustomerIssue},
         new("Check","","",DrawNewCheck){Included=()=>create.One,Title=NewCustomerQuestion,Enter=()=>_=CheckNewCustomer(),
             Needs=()=>create.Row==null?"Check this customer first":create.Row.Status=="Ready"?null:"This customer can’t be created yet",Move=()=>new("Create customer",()=>_=CreateNewCustomer())},
@@ -26,7 +27,8 @@ public partial class MainWindow
         void Store(UpdateField field,string value){more.Add(field with{Column=values.Count});Add(field.Name,value);}
         if(plan.Password && plan.Alias!="" && Usernames!=false)Store(new(-1,"Username"),plan.Alias);
         foreach(var (name,text) in plan.Values)if(text!="")Store(customFields.GetValueOrDefault(name)??new(-1,name),text);
-        return (new Import([..headers],[[..values]],"").Map(1,2,3,4,more:[..more])[0],[..more]);
+        var row=new Import([..headers],[[..values]],"").Map(1,2,3,4,more:[..more])[0];
+        return (plan.Otp && plan.Later?row with{Person=row.Person with{Later=true}}:row,[..more]);
     }
 
     string? NewCustomerIssue()
@@ -143,7 +145,7 @@ public partial class MainWindow
             return;
         }
         body.Children.Add(new Border{Height=16});
-        List<(string,string,string)> facts=[("Signs in with",create.Password?"Email and password":create.Otp?"Email code":"Work account",create.Password && create.Alias!=""?"Or with the username "+create.Alias:create.Otp?FlowTemplate.CodeShort:"")];
+        List<(string,string,string)> facts=[("Signs in with",create.Password?"Email and password":create.Otp?"Email code":"Work account",create.Password && create.Alias!=""?"Or with the username "+create.Alias:create.Otp?create.Later?"Can switch to a password later":FlowTemplate.CodeShort:"")];
         void Fact(string name,string value){if(value!="")facts.Add((name,value,""));}
         Fact("First name",create.First);
         Fact("Last name",create.Last);
@@ -163,12 +165,12 @@ public partial class MainWindow
         await Busy("Creating the customer…",async ct=>{
             var (_,more)=NewCustomer();
             Result[] one=[plan.Row!];
-            try{await directory.ProvisioningAccess(Goal.Provision,true,ct,more);}
+            try{await directory.ProvisioningAccess(Goal.Provision,true,ct,more,plan.Otp && plan.Later);}
             catch(InvalidDataException ex){Status.Text=ex.Message;return;}
             refreshNeeded=true;
             await new Runner(directory).Run(one,true,(_,_)=>{},ct);
             plan.Row=one[0];
-            Status.Text=one[0].Status=="Created"?"Created.":one[0].Detail;
+            Status.Text=one[0].Status=="Created"?"Created.":one[0].Detail==Runner.HalfNote?"The account was made, but its sign-in couldn’t be changed to a code. Choose Create customer again to finish.":one[0].Detail;
         });
         if(create!=plan || guide==null)return;
         // An answer that never arrived is neither a success nor a failure.

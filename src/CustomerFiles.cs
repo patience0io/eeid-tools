@@ -5,7 +5,8 @@ namespace Eeid;
 
 // Files prepared from the connected tenant. Reading never changes an account.
 internal sealed record CustomerFile(string Text,int Included,int Blanked,int LeftOut);
-internal sealed record EligibleFile(string Text,int Included,(string Reason,int Count)[] LeftOut);
+// Same is the list of those who keep their ID.
+internal sealed record EligibleFile(string Text,int Included,(string Reason,int Count)[] LeftOut,string Same="",int Keeping=0);
 
 public sealed partial class Graph
 {
@@ -60,7 +61,9 @@ public sealed partial class Graph
         await ProvisioningAccess(goal,false,ct);
         using var text=new StringWriter();
         text.WriteLine("ObjectId,Email");
-        int included=0,read=0;
+        using var same=new StringWriter();
+        same.WriteLine("ObjectId,Email");
+        int included=0,read=0,keeping=0;
         var reasons=new Dictionary<string,int>();
         await foreach(var user in Pages("users?$select=id,identities,accountEnabled,userType,onPremisesSyncEnabled,mail,userPrincipalName,creationType&$top=500",ct))
         {
@@ -68,14 +71,17 @@ public sealed partial class Graph
             var id=user.GetProperty("id").GetGuid();
             var email=goal==Goal.ToOtp?LocalEmail(user):user.GetProperty("identities").EnumerateArray()
                 .Where(i=>Property(i,"signInType")=="federated" && SameText(Property(i,"issuer"),"mail")).Select(i=>Property(i,"issuerAssignedId")).FirstOrDefault();
-            var issue=email==null?goal==Goal.ToOtp?"Doesn’t use a password":"Doesn’t use email codes":
+            var issue=IsReplaced(user)?Switcher.Replaced:email==null?goal==Goal.ToOtp?"Doesn’t use a password":"Doesn’t use email codes":
                 SafeValue(email,out var risky)!=email || risky?"Check the email address by hand":
                 SourceIssue(user,new Person(0,email,"",null,null,"Existing",SourceObjectId:id),goal,Tenant.Issuer);
             if(issue!=null){reasons[issue]=reasons.GetValueOrDefault(issue)+1;continue;}
             text.WriteLine(id+","+Cell(email!));
             included++;
+            if(!KeepsId(user,goal))continue;
+            same.WriteLine(id+","+Cell(email!));
+            keeping++;
         }
         ct.ThrowIfCancellationRequested();
-        return new(text.ToString(),included,reasons.Select(r=>(r.Key,r.Value)).OrderByDescending(r=>r.Value).ToArray());
+        return new(text.ToString(),included,reasons.Select(r=>(r.Key,r.Value)).OrderByDescending(r=>r.Value).ToArray(),same.ToString(),keeping);
     }
 }

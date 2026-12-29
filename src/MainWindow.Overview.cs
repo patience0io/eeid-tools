@@ -21,10 +21,14 @@ public partial class MainWindow
         DirectoryIssuer.Text=graph==null?"":graph.Tenant.Issuer+(domains>1?$"   ·   {domains} verified domains":"");
         DirectoryIssuer.ToolTip=domains>1?string.Join("\n",graph!.Domains):null;
         MoreCoverage.IsEnabled=inventory!=null && !refreshNeeded;
+        SearchBox.IsEnabled=graph!=null;
+        SearchHint.Text=graph==null?"Connect a tenant to search it":helpDesk?"Search people, groups and apps":"Search people, groups, apps and user flows";
+        AskMore.Visibility=helpDesk && graph!=null?Visibility.Visible:Visibility.Collapsed;
+        if(searched!="")DrawSearch();
         if(inventory is not {} data)
         {
             Attention.ItemsSource=null;
-            Metrics.ItemsSource=null;
+            Metrics.ItemsSource=helpDesk?new Metric[]{new("Users","—","Choose Refresh to count them",NavUsers,""),new("Groups","—","Choose Refresh to count them",NavGroups,""),new("Apps","—","Choose Refresh to count them",NavApplications,"")}:null;
             AllClear.Visibility=Visibility.Visible;
             AllClearIcon.Visibility=Visibility.Collapsed;
             Findings.Text="Choose Refresh to check this tenant. Checking only reads settings.";
@@ -35,22 +39,26 @@ public partial class MainWindow
         AllClear.Visibility=found.Length==0?Visibility.Visible:Visibility.Collapsed;
         AllClearIcon.Visibility=Visibility.Visible;
         Findings.Text="Nothing needs attention. App credentials, user flows and branding were checked.";
-        var apps=data.In(Graph.Apps).Where(i=>!i.SystemApp).ToArray();
+        var apps=data.In(Graph.Apps).Where(i=>!i.SystemApp && (!helpDesk || !i.ToolApp && !i.DesktopClient)).ToArray();
         Metric Tile(string label,string area,Button page,string filter="",int? value=null)
         {
             string total=area is "Users" or "Groups"?data.In(area).FirstOrDefault()?.Fields.GetValueOrDefault("Total")??"—":
                 (value??data.In(area).Count()).ToString("N0");
             var issue=data.Issues.GetValueOrDefault(area);
+            if(helpDesk && NavOff(page))total="—";
             return new(label,issue==null?total:"—",issue??"Open "+label.ToLowerInvariant(),page,filter);
         }
-        Metrics.ItemsSource=new[]{
+        Metric[] tiles=[
             Tile("Users","Users",NavUsers),
             Tile("Groups","Groups",NavGroups),
             Tile("Apps",Graph.Apps,NavApplications,value:apps.Length),
             Tile("User flows",Graph.Flows,NavAuthentication,Graph.Flows),
             Tile("Identity providers",Graph.Providers,NavAuthentication,Graph.Providers),
-            Tile("Branding",Graph.Branding,NavBranding,Graph.Branding)};
+            Tile("Branding",Graph.Branding,NavBranding,Graph.Branding)];
+        Metrics.ItemsSource=helpDesk?tiles[..3]:tiles;
     }
+
+    static bool NavOff(Button page)=>page.Visibility!=Visibility.Visible;
 
     internal AttentionItem[] NeedsAttention(Inventory data)
     {
@@ -84,13 +92,17 @@ public partial class MainWindow
     void OpenMetric(object sender,RoutedEventArgs e)
     {
         if(((Button)sender).DataContext is not Metric tile)return;
+        if(NavOff(tile.Page))return;
         if(tile.Page==NavApplications)ShowApps();else ShowPage(tile.Page,tile.Filter);
     }
 
     void OpenQuickTask(object sender,RoutedEventArgs e)
     {
+        if(sender==TaskFind){ShowPage(NavUsers);StartFind();find.One=true;ShowScreen(guide!.Included[1]);return;}
+        if(sender==TaskAdd || sender==TaskRemove){ShowPage(NavGroups);StartMembers(sender==TaskAdd?Goal.AddMembers:Goal.RemoveMembers);return;}
         if(sender==TaskGroups){ShowPage(NavGroups);return;}
         if(sender==TaskBrand){ShowPage(NavBranding);OpenTemplates(TemplateGallery,e);return;}
+        if(sender==TaskTest && helpDesk){TrySignIn();return;}
         if(sender==TaskTest)
         {
             ShowPage(NavAuthentication,Graph.Flows);
@@ -112,6 +124,7 @@ public partial class MainWindow
     void MoreChosen(object sender,RoutedEventArgs e)
     {
         if(sender==MoreSnapshots)Snapshots(sender,e);
+        else if(sender==MoreDeleted)RestoreApps(sender,e);
         else if(sender==MoreScript)SaveScript(new Button{Tag=ScriptExport.For(Goal.TenantDetails)},e);
         else if(sender==MoreTenant)Details(sender,e);
         else if(sender==MoreModern)ShowModern(sender,e);

@@ -20,6 +20,8 @@ internal static class Entry
                 && license is { Length: > 0 } ? 0 : 3;
         }
         if(args.Length is 2 or 3 && args[0]==ShellHost.Argument)return ShellHost.Run(args[1],args.ElementAtOrDefault(2));
+        Log.Start(System.IO.Path.Combine(ScriptStore.LocalRoot,"Logs"));
+        Log.Watch();
         App.Main();
         return Environment.ExitCode;
     }

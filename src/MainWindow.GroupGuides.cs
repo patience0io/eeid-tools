@@ -297,8 +297,8 @@ public partial class MainWindow
         if(work.Offline is {} rows)
         {
             Words(body,work.Mode==Goal.CreateGroup?"Connect a tenant to see if these names are free and to create the groups here, or save a script to run later.":
-                $"{PeopleCount(rows.Length)} for {(work.Groups.Count==1?"1 group":$"{work.Groups.Count} groups")}. Connect a tenant to see who would change, or save a script to run later.");
-            Action(Actions(body,10),"Save as PowerShell…",SaveGroupScript);
+                $"{PeopleCount(rows.Length)} for {(work.Groups.Count==1?"1 group":$"{work.Groups.Count} groups")}. Connect a tenant to see who would change"+(helpDesk?".":", or save a script to run later."));
+            if(!helpDesk)Action(Actions(body,10),"Save as PowerShell…",SaveGroupScript);
             return;
         }
         if(work.Plan is not {} plan){Words(body,"This only reads your tenant. Nothing is changed.");return;}
@@ -313,10 +313,10 @@ public partial class MainWindow
         if(work.App!="" && work.Mode!=Goal.CreateGroup)Tip(body,$"This applies everywhere {(work.Groups.Count==1?"this group is":"these groups are")} used, not only in {work.App}.");
         else if(work.Mode==Goal.CreateGroup)Tip(body,"New groups start empty and don’t open any app until you assign them."+(plan.Rows.Any(r=>!r.Changes)?" Groups that already exist are left as they are.":""));
         else Tip(body,work.Adding?"They get access to every app this group opens, the next time they sign in.":"They can lose access to apps that use this group. Their accounts and other groups stay as they are.");
-        if(work.Mode==Goal.CreateGroup || work.One==false)Action(Actions(body,10),"Save as PowerShell…",SaveGroupScript);
+        if(!helpDesk && (work.Mode==Goal.CreateGroup || work.One==false))Action(Actions(body,10),"Save as PowerShell…",SaveGroupScript);
     }
 
-    static string GroupOutcome(GroupRow row,bool applied)=>row.Status switch{
+    static string GroupOutcome(GroupRow row)=>row.Status switch{
         "Completed"=>row.Action switch{"Create"=>"Created","Add"=>"Added",_=>"Removed"},
         "Unknown"=>"Not confirmed. Check it in Entra","Not run"=>"Not changed",
         var status when status.StartsWith("Failed")=>$"Refused by Entra ({status[7..]})",
@@ -340,11 +340,11 @@ public partial class MainWindow
                 else ColumnPreview(body,first.Id is {} id?[("Object ID",id.ToString(),"Identifies the group in files and scripts")]:[("Members","None","You add them after this"),("Email","None","Security groups can’t receive mail")],"Detail","Value","What it means");
                 return;
             }
-            ColumnPreview(body,plan.Rows.Select(r=>(r.TargetName,r.Action is "Keep" or "Remove"?"Member":"Not a member",GroupOutcome(r,applied))),"Group",applied?"Before":"Now",applied?"Result":"What happens");
+            ColumnPreview(body,plan.Rows.Select(r=>(r.TargetName,r.Action is "Keep" or "Remove"?"Member":"Not a member",GroupOutcome(r))),"Group",applied?"Before":"Now",applied?"Result":"What happens");
             return;
         }
-        Words(body,string.Join("   ·   ",plan.Rows.GroupBy(r=>GroupOutcome(r,applied)).OrderBy(g=>g.First().Changes?0:1).Select(g=>$"{g.Count():N0} {char.ToLowerInvariant(g.Key[0])+g.Key[1..]}")),muted:false);
-        var lines=plan.Rows.OrderBy(r=>GroupTone(r) switch{"Warn"=>0,"Good"=>1,_=>2}).ThenBy(r=>r.Record).Select(r=>new GroupLine(r.Label,create?r.Detail:r.TargetName,GroupOutcome(r,applied),GroupTone(r))).ToArray();
+        Words(body,string.Join("   ·   ",plan.Rows.GroupBy(r=>GroupOutcome(r)).OrderBy(g=>g.First().Changes?0:1).Select(g=>$"{g.Count():N0} {char.ToLowerInvariant(g.Key[0])+g.Key[1..]}")),muted:false);
+        var lines=plan.Rows.OrderBy(r=>GroupTone(r) switch{"Warn"=>0,"Good"=>1,_=>2}).ThenBy(r=>r.Record).Select(r=>new GroupLine(r.Label,create?r.Detail:r.TargetName,GroupOutcome(r),GroupTone(r))).ToArray();
         body.Children.Add(GuideTable(create?"Groups in this list":"People in this list",lines,(create?"Group":"Person",nameof(GroupLine.Person),1.3),(create?"Short name":"Group",nameof(GroupLine.Group),1.2),(applied?"Result":"What happens",nameof(GroupLine.Outcome),1.2)));
     }
 
@@ -439,6 +439,7 @@ public partial class MainWindow
             if(dialog.ShowDialog(this)!=true)return;
             File.WriteAllText(dialog.FileName,code);
             Status.Text="Script saved. It shows a preview first."+(work.Mode==Goal.CreateGroup?"":" Keep the CSV with it, because the script reads the list from there.");
+            ScriptSaved(dialog.FileName);
         }
         catch(InvalidDataException ex){Status.Text=ex.Message;}
         catch(Exception ex) when(ex is IOException or UnauthorizedAccessException){Status.Text="Cannot save the script. Check the folder permissions.";}

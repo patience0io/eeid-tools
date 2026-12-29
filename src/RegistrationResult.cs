@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Net;
@@ -9,8 +8,13 @@ namespace Eeid;
 
 internal enum RegistrationConsent : byte { New, Granted, Missing, Unknown, AdditionalGrants }
 
+// A setup script that was started in a tab: its PowerShell, once that is known, and when the script is over.
+internal sealed record SetupRun(Func<int> Process,Task Over);
+
 internal sealed record RegistrationResult(Guid Tenant, Guid Client, RegistrationConsent Consent=RegistrationConsent.New)
 {
+    // The registration for the help desk, when the setup made two. Null when that one wasn't finished.
+    internal RegistrationResult? Help {get;init;}
     internal bool CanPrompt => Consent is RegistrationConsent.New or RegistrationConsent.Missing;
     internal string AccessNote => Consent switch
     {
@@ -26,26 +30,29 @@ internal sealed record RegistrationResult(Guid Tenant, Guid Client, Registration
     [DllImport("kernel32.dll", SetLastError=true)]
     static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe,out uint processId);
 
-    internal static async Task<RegistrationResult?> Run(Guid tenant, Func<string,Process> start, CancellationToken cancel)
+    internal static async Task<RegistrationResult?> Run(Guid tenant, Func<string,Task<SetupRun>> start, CancellationToken cancel,int teams=1)
     {
         string name="EEID-Registration-"+Guid.NewGuid().ToString("N");
         using var pipe=new NamedPipeServerStream(name,PipeDirection.In,1,PipeTransmissionMode.Byte,
             PipeOptions.CurrentUserOnly|PipeOptions.Asynchronous);
         using var waiting=CancellationTokenSource.CreateLinkedTokenSource(cancel);
-        using var process=start(name);
         try
         {
+            var setup=await start(name);
             var connected=pipe.WaitForConnectionAsync(waiting.Token);
-            var exited=process.WaitForExitAsync(waiting.Token);
-            await Task.WhenAny(connected,exited).ConfigureAwait(false);
+            await Task.WhenAny(connected,setup.Over);
+            // The script says that it is over right after it answered. Both can arrive at once.
+            if(!connected.IsCompleted)await Task.WhenAny(connected,Task.Delay(500,cancel));
             cancel.ThrowIfCancellationRequested();
             if(!connected.IsCompleted)return null;
-            await connected.ConfigureAwait(false);
-            if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out var pid) || pid!=process.Id)
+            await connected;
+            // The tab tells the app which PowerShell it has. That can arrive just after the answer.
+            for(int i=0;i<50 && setup.Process()==0;i++)await Task.Delay(100,cancel);
+            if(!GetNamedPipeClientProcessId(pipe.SafePipeHandle,out var pid) || pid!=setup.Process())
                 throw new InvalidDataException("Unexpected PowerShell process. Verify the registration in Entra and use the IDs manually.");
-            var bytes=new byte[33];
+            var bytes=new byte[33+(teams-1)*17];
             waiting.CancelAfter(TimeSpan.FromSeconds(5));
-            await pipe.ReadExactlyAsync(bytes,waiting.Token).ConfigureAwait(false);
+            await pipe.ReadExactlyAsync(bytes,waiting.Token);
             return Decode(tenant,bytes);
         }
         finally { waiting.Cancel(); }
@@ -53,11 +60,18 @@ internal sealed record RegistrationResult(Guid Tenant, Guid Client, Registration
 
     internal static RegistrationResult? Decode(Guid expected,ReadOnlySpan<byte> bytes)
     {
-        if(bytes.Length!=33 || expected==Guid.Empty || new Guid(bytes[..16])!=expected || new Guid(bytes[16..32])==expected ||
+        if(bytes.Length is not (33 or 50) || expected==Guid.Empty || new Guid(bytes[..16])!=expected || new Guid(bytes[16..32])==expected ||
             !Enum.IsDefined((RegistrationConsent)bytes[32]))
             throw new InvalidDataException("Invalid registration response. Verify the directory and client IDs in Entra before signing in.");
         var client=new Guid(bytes[16..32]);
-        return client==Guid.Empty ? null : new(expected,client,(RegistrationConsent)bytes[32]);
+        RegistrationResult? help=null;
+        if(bytes.Length==50 && new Guid(bytes[33..49]) is var other && other!=Guid.Empty)
+        {
+            if(other==expected || other==client || !Enum.IsDefined((RegistrationConsent)bytes[49]))
+                throw new InvalidDataException("Invalid registration response. Verify the directory and client IDs in Entra before signing in.");
+            help=new(expected,other,(RegistrationConsent)bytes[49]);
+        }
+        return client==Guid.Empty ? null : new(expected,client,(RegistrationConsent)bytes[32]){Help=help};
     }
 
     internal Uri ConsentUrl(string state,Uri redirect,string[] permissions)

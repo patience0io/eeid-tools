@@ -1,6 +1,5 @@
 using System.IO;
 using System.Windows;
-using System.Windows.Controls;
 using Microsoft.Win32;
 
 namespace Eeid;
@@ -24,7 +23,7 @@ public partial class MainWindow
     Inventory? Live=>!refreshNeeded && graph!=null && inventory?.Tenant.Id==graph.Tenant.Id?inventory:null;
     LearningReview ReviewLab()=>LearningReview.Assess(Plan,LearningTenant,Live,evidence);
 
-    void RestoreLearning()
+    internal void RestoreLearning()
     {
         evidence=null;
         labMessage=null;
@@ -75,11 +74,11 @@ public partial class MainWindow
         ExistingRoles.Visibility=browsingGuides?Visibility.Collapsed:Visibility.Visible;
         GuideShelf.Visibility=browsingGuides?Visibility.Visible:Visibility.Collapsed;
         StartOver.Visibility=browsingGuides && begun?Visibility.Visible:Visibility.Collapsed;
-        NavGuides.Visibility=wizardAway?Visibility.Collapsed:Visibility.Visible;
-        ResumeLearning.Visibility=wizardAway?Visibility.Visible:Visibility.Collapsed;
+        NavGuides.Visibility=wizardAway || helpDesk?Visibility.Collapsed:Visibility.Visible;
+        ResumeLearning.Visibility=wizardAway && !helpDesk?Visibility.Visible:Visibility.Collapsed;
         WelcomeTitle.Text=browsingGuides?"Guides":"Welcome";
         WelcomeNote.Text=browsingGuides?"Step-by-step help for the setup that happens outside this app.":
-            "Manage customers, groups and sign-in for a Microsoft Entra external tenant.";
+            helpDesk?"Help the customers of a Microsoft Entra external tenant.":"Manage customers, groups and sign-in for a Microsoft Entra external tenant.";
     }
 
     void ConfirmStartOver(object sender,RoutedEventArgs e)
@@ -111,6 +110,8 @@ public partial class MainWindow
         if(graph==null || !learning.Plans.Remove(Guid.Empty,out var draft))return;
         draft.Asked=true;
         draft.Created=true;
+        // A decision made in Apps stays when the offline answers don't have one.
+        if(draft.Key==null && learning.Plans.GetValueOrDefault(graph.Tenant.Id) is {Key:not null} old)(draft.Key,draft.KeyName)=(old.Key,old.KeyName);
         learning.Plans[graph.Tenant.Id]=draft;
         AfterOffer("Your answers are now saved for "+graph.Tenant.Name+".");
     }
@@ -265,24 +266,23 @@ public partial class MainWindow
     void RunFlowScript()
     {
         string name=FreeFlowName();
-        RunScript("EEID-CreateFlow.ps1","Create a user flow",FlowScript,()=>flowSaved=name,"Organization.Read.All","EventListener.ReadWrite.All");
+        RunScript("EEID-CreateFlow.ps1","Create a user flow",FlowScript,()=>flowSaved=name);
     }
 
-    void RunTestAppScript()=>RunScript("EEID-CreateTestApp.ps1","Create a test app",TestAppScript,()=>testAppSaved=true,"Organization.Read.All","Application.ReadWrite.All","EventListener.ReadWrite.All","Directory.Read.All");
+    void RunTestAppScript()=>RunScript("EEID-CreateTestApp.ps1","Create a test app",TestAppScript,()=>testAppSaved=true);
 
-    async void RunScript(string file,string title,Func<string> script,Action saved,params string[] scopes)
+    async void RunScript(string file,string title,Func<string> script,Action done)
     {
         var picker=ScriptDialog(file);
         if(picker.ShowDialog(this)!=true)return;
         try
         {
             File.WriteAllText(picker.FileName,script());
-            saved();
-            if(await RunSaved(picker.FileName,title,scopes))Status.Text="Review and confirm in PowerShell, then choose Check again.";
+            done();
+            if(await RunSaved(picker.FileName,title)!=null)Status.Text="Review and confirm in PowerShell, then choose Check again.";
         }
         catch(InvalidDataException ex){Status.Text=ex.Message;}
-        catch(System.ComponentModel.Win32Exception){Status.Text=PowerShellHost.Help+" The script was saved.";}
-        catch(Exception){Status.Text="Could not save or start the script. Check the folder and your PowerShell installation.";}
+        catch(Exception){Status.Text="Could not save or start the script. Check the folder.";}
         DrawScreen();
     }
 }

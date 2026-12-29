@@ -4,6 +4,21 @@
         if ($byId) { return [guid]$key }
         return Find-EmailIdentity $key
     }
+    # Everything the two functions here ask about these people.
+    function Read-People($Rows) {
+        if($byId){return}
+        Read-Ahead @(foreach($row in $Rows){$key=$row.Fields[$columns[0]].Trim();Get-IdentityPath $key;Get-IdentityPath $key 'mail'})
+    }
+    function Read-Profiles($Rows) {
+        Read-Ahead @(foreach($row in $Rows){
+            if(!$row.UserId){continue}
+            $names=@($mapping|Where-Object {$row.Fields[$_.Column].Trim()}|ForEach-Object Name)
+            if($names -contains 'Username'){
+                Get-IdentityPath $row.Fields[($mapping|Where-Object Name -eq 'Username').Column].Trim()
+                'users/'+$row.UserId+'?$select=id,identities'
+            }elseif($names.Count){'users/'+$row.UserId+'?$select=id,'+($names -join ',')}
+        })
+    }
     function Get-Changes($Row) {
         $requested = [ordered]@{}
         foreach ($field in $mapping) {
@@ -55,13 +70,24 @@
     Test-ExtensionSchema
     foreach ($row in $records) {
         $row | Add-Member -NotePropertyName Changes -NotePropertyValue @()
-        if ($row.Status -eq 'Excluded') { continue }
-        try {
-            $row.UserId = Resolve-User $row
-            if (!$row.UserId) { $row.Status='Not found'; continue }
-            $row.Changes = @(Get-Changes $row)
-            $row.Status = if ($row.Changes.Count) { 'Ready' } else { 'Unchanged' }
-        } catch { $row.Status='Check failed' }
+    }
+    Invoke-InTwenties @($records | Where-Object Status -ne 'Excluded') 'Checking people' {
+        param($some)
+        Read-People $some
+        foreach ($row in $some) {
+            try {
+                $row.UserId = Resolve-User $row
+                if (!$row.UserId) { $row.Status='Not found' }
+            } catch { $row.Status='Check failed' }
+        }
+        $found=@($some | Where-Object { $_.UserId -and $_.Status -ne 'Check failed' })
+        Read-Profiles $found
+        foreach ($row in $found) {
+            try {
+                $row.Changes = @(Get-Changes $row)
+                $row.Status = if ($row.Changes.Count) { 'Ready' } else { 'Unchanged' }
+            } catch { $row.Status='Check failed' }
+        }
     }
     foreach ($group in $records | Where-Object UserId | Group-Object UserId) {
         if ($group.Count -gt 1) {
@@ -72,54 +98,73 @@
     if ($Apply -and $records.Status -contains 'Check failed') {
         Write-Warning 'Directory checks failed. No updates sent.'
     } elseif ($Apply -and $ready.Count) {
-        Write-UpdateReport | Where-Object Status -eq 'Ready' | Format-List Record,UserId,Attribute,Before,After | Out-Host
+        Write-UpdateReport | Where-Object Status -eq 'Ready' | Select-Object -First 200 | Format-List Record,UserId,Attribute,Before,After | Out-Host
+        if ($ready.Count -gt 200) { Write-Warning 'Only the first 200 changes are shown. Run the preview to see all of them.' }
+        if ($ready.Count -gt 2000) { Write-Warning 'EEID Tools itself is several times faster for a file this large, and can go on after a break.' }
         Write-Host "Update $($ready.Count) accounts in $($tenant.Name) | $TenantId. Blank values are skipped."
         if (Confirm-Domain $tenant.Domain 'update people') {
             $fresh = Get-VerifiedTenant
             if ($fresh.Domain -ne $tenant.Domain -or $fresh.Name -ne $tenant.Name) { throw 'Tenant changed.' }
             Test-ExtensionSchema
-            foreach ($row in $ready) {
-                try {
-                    if ((Resolve-User $row) -ne $row.UserId) { $row.Status = 'Conflict'; continue }
-                    $changes = @(Get-Changes $row)
-                    if (!$changes.Count) { $row.Status = 'Unchanged'; continue }
-                    if (![string]::Equals((ConvertTo-Json -InputObject $changes -Compress),
-                        (ConvertTo-Json -InputObject $row.Changes -Compress), [StringComparison]::Ordinal)) {
-                        $row.Status = 'Conflict'
-                        continue
-                    }
-                    $body = @{}
-                    foreach ($change in $changes) { $body[$change.Attribute] = $change.After }
-                    if($body.ContainsKey('Username')){
-                        $ids=@(($changes[0].Original|ConvertFrom-Json)|Where-Object signInType -ne userName)
-                        $ids+=@{signInType='userName';issuer=$tenant.Domain;issuerAssignedId=$body.Username}
-                        $body=@{identities=$ids}
-                    }
-                } catch { $row.Status = 'Check failed'; continue }
-                try {
-                    $response = Invoke-MgGraphRequest -Method PATCH -Uri ("https://graph.microsoft.com/v1.0/users/" + $row.UserId) -Body ($body | ConvertTo-Json -Depth 6 -Compress) -ContentType 'application/json' -OutputType HttpResponseMessage -SkipHttpErrorCheck
-                    try {
-                        if ([int]$response.StatusCode -ne 204) { throw 'Unconfirmed update.' }
-                        $row.Status = 'Updated'
-                        if($body.identities){
-                            # The change is confirmed. A slow read must not turn it into an uncertain write.
-                            try{
-                                $null=Read-Settled {
-                                    $seen=Read-Directory ('users/'+$row.UserId+'?$select=id,identities')
-                                    if($seen.id -eq "$($row.UserId)" -and @($seen.identities|Where-Object {$_.signInType -eq 'userName' -and
-                                        $_.issuer -eq $tenant.Domain -and $_.issuerAssignedId -ceq $changes[0].After}).Count -eq 1){$seen}
-                                } 'Username unconfirmed.'
-                            }catch{
-                                $row.Status='Verify identity'
-                                Write-Warning "Record $($row.Record) was updated. Its username is not confirmed yet. Check $($row.UserId) in Entra."
-                            }
-                        }
-                    } finally { $response.Dispose() }
-                } catch {
-                    $row.Status = 'Unknown'
-                    Write-Warning 'Stopped. Verify the last write before rerunning.'
-                    break
+            Invoke-InTwenties $ready 'Updating people' {
+                param($some)
+                Read-People $some
+                foreach ($row in $some) {
+                    try { if ((Resolve-User $row) -ne $row.UserId) { $row.Status = 'Conflict' } }
+                    catch { $row.Status = 'Check failed' }
                 }
+                $same=@($some | Where-Object Status -eq 'Ready')
+                Read-Profiles $same
+                $sending=@(foreach ($row in $same) {
+                    try {
+                        $changes = @(Get-Changes $row)
+                        if (!$changes.Count) { $row.Status = 'Unchanged'; continue }
+                        if (![string]::Equals((ConvertTo-Json -InputObject $changes -Compress),
+                            (ConvertTo-Json -InputObject $row.Changes -Compress), [StringComparison]::Ordinal)) {
+                            $row.Status = 'Conflict'
+                            continue
+                        }
+                        $body = @{}
+                        foreach ($change in $changes) { $body[$change.Attribute] = $change.After }
+                        if($body.ContainsKey('Username')){
+                            $ids=@(($changes[0].Original|ConvertFrom-Json)|Where-Object signInType -ne userName)
+                            $ids+=@{signInType='userName';issuer=$tenant.Domain;issuerAssignedId=$body.Username}
+                            $body=@{identities=$ids}
+                        }
+                        @{ Row=$row; Method='PATCH'; Path="users/$($row.UserId)"; Body=$body }
+                    } catch { $row.Status = 'Check failed' }
+                })
+                if (!$sending.Count) { return }
+                $answers=Send-Changes $sending
+                for ($i=0; $i -lt $sending.Count; $i++) {
+                    $row=$sending[$i].Row
+                    $answer=$answers[$i]
+                    if ($answer.Status -eq 204) { $row.Status='Updated' }
+                    elseif ($answer) { $row.Status=if ($answer.Status -in 401,429) { 'Ready' } else { "Failed $($answer.Status)" } }
+                    else {
+                        # No clear answer. The change is there once nothing is left to change.
+                        try { $null=Read-Settled { if (!@(Get-Changes $row).Count) { 'Same' } } 'Not visible.'; $row.Status='Updated' }
+                        catch { $row.Status='Unknown' }
+                    }
+                }
+                foreach ($item in $sending | Where-Object { $_.Body.identities -and $_.Row.Status -eq 'Updated' }) {
+                    $row=$item.Row
+                    # The change is confirmed. A slow read must not turn it into an uncertain write.
+                    try{
+                        $null=Read-Settled {
+                            $seen=Read-Directory ('users/'+$row.UserId+'?$select=id,identities')
+                            if($seen.id -eq "$($row.UserId)" -and @($seen.identities|Where-Object {$_.signInType -eq 'userName' -and
+                                $_.issuer -eq $tenant.Domain -and $_.issuerAssignedId -ceq $row.Changes[0].After}).Count -eq 1){$seen}
+                        } 'Username unconfirmed.'
+                    }catch{
+                        $row.Status='Verify identity'
+                        Write-Warning "Record $($row.Record) was updated. Its username is not confirmed yet. Check $($row.UserId) in Entra."
+                    }
+                }
+                $states=@($sending.Row.Status)
+                if ($states -contains 'Unknown') { Write-Warning 'Stopped. Verify the unknown records before rerunning.'; return 'Stop' }
+                if ($states -contains 'Ready') { Write-Warning 'Stopped. The sign-in ended or Entra is too busy. Run the script again to go on.'; return 'Stop' }
+                if (!@($states | Where-Object { $_ -in 'Updated','Verify identity' }).Count) { Write-Warning 'Stopped. Entra refused everyone in this group. Check your role.'; return 'Stop' }
             }
         } else { Write-Warning 'Confirmation did not match. No updates sent.' }
     }

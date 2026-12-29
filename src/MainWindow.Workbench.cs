@@ -1,10 +1,7 @@
 using System.Diagnostics;
-using System.IO;
-using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using Microsoft.Win32;
 
 namespace Eeid;
 
@@ -26,13 +23,16 @@ public partial class MainWindow
         ShowPage(NavGuides);
     }
 
-    void ClearInventory(bool disconnect,bool clearMappings=true)
+    void ClearInventory(bool clearMappings=true)
     {
         if(AccessDialog.Visibility==Visibility.Visible)HideAccess();
         returnToClient=null;
         createdGroup=null;
         GroupBack.Content="←  Back";
         if(SignInDialog.Visibility==Visibility.Visible) HideSignIn();
+        HideTry();
+        SearchBox.Clear();
+        ForgetSearch();
         inventory=null;
         ResetAppReads();
         SetAttributes([],reset:clearMappings);
@@ -55,13 +55,13 @@ public partial class MainWindow
     async Task ReadInventory(CancellationToken ct)
     {
         if(graph==null) return;
-        string[] parts=helpDesk?["Apps and custom attributes","User flows"]:["Users and groups","Apps and custom attributes","User flows and sign-in","Branding"];
+        string[] parts=helpDesk?["Users and groups","Apps and custom attributes","User flows"]:["Users and groups","Apps and custom attributes","User flows and sign-in","Branding"];
         ReadSteps("Reading "+PlaceName(graph),parts);
         var data=await graph.Discover(area=>{
             Status.Text="Reading "+area.ToLowerInvariant()+"…";
             int step=area is "Registrations" or "Enterprise apps" or Graph.Attributes?1:area is Graph.Flows or Graph.Listeners or Graph.Providers or Graph.ExtensionsArea or Graph.EmailPolicy?2:area is Graph.Branding or Graph.Themes or Graph.ThemeLinks?3:0;
             // A long count of people says how far it is.
-            ReadStep(Math.Max(0,step-(helpDesk?1:0)),area.Split(" · ") is [_,var counted]?counted:"");
+            ReadStep(step,area.Split(" · ") is [_,var counted]?counted:"");
         },ct,helpDesk);
         ct.ThrowIfCancellationRequested();
         PresentInventory(data);
@@ -143,13 +143,14 @@ public partial class MainWindow
 
     void ShowPage(Button page,string? filter=null)
     {
-        if(helpDesk && (page==NavOverview || page==NavBranding || page==NavConfig))page=NavUsers;
+        if(OffLimits(page))page=graph==null?NavGuides:NavOverview;
         if(page==NavGuides){DrawStart();ShowTasks(StartPage);}
         else if(page==NavGroups)ShowTasks(GroupCatalog);
         else if(page==NavConfig)ShowTasks(ConfigCatalog);
         else ShowTasks(UserCatalog);
         bool auth=page==NavAuthentication,entering=currentPage!=page;
         currentPage=page;
+        if(entering)Log.Info("Page",page.Name.Replace("Nav",""));
         UpdateAccess();
         AreaFilter.Visibility=auth || helpDesk || page==NavApplications?Visibility.Collapsed:Visibility.Visible;
         AppSort.Visibility=OpenFilters.Visibility=page==NavApplications && !helpDesk?Visibility.Visible:Visibility.Collapsed;
@@ -181,10 +182,8 @@ public partial class MainWindow
         if(apps && inventory!=null)WorkbenchHint.Text=$"INVENTORY   /   {inventory.ReadAt.ToLocalTime():dd MMM yyyy   HH:mm:ss}";
         if(refreshNeeded && inventory!=null) WorkbenchHint.Text="CHANGES ATTEMPTED   /   REFRESH INVENTORY";
         WorkbenchTitle.Text=overview?"Overview":apps?"Apps":brand?"Branding & experience":"Sign-in & user flows";
-        if(helpDesk)WorkbenchTitle.Text=apps?"App access":"Test user sign-in";
         PlaceNotices();
-        OpenSnapshots.Visibility=overview || helpDesk?Visibility.Collapsed:Visibility.Visible;
-        OpenSnapshots.Content=apps?"Compare   →":"Snapshots   →";
+        OpenSnapshots.Visibility=overview || apps || helpDesk?Visibility.Collapsed:Visibility.Visible;
         ReloadInventory.Content=graph==null?"Connect tenant":"Refresh";
         if(overview)
         {
@@ -204,7 +203,7 @@ public partial class MainWindow
         if(auth && !helpDesk) ShowAuthFilters(areas,filter,entering);
         explorerRows=inventory?.Items.Where(i=>areas.Contains(i.Area)).OrderBy(i=>Array.IndexOf(areas,i.Area)).ThenBy(i=>i.Area==Graph.Listeners?i.Kind:"").ThenBy(i=>i.Name).ToArray()??[];
         explorerInfo=apps?"Select an app to see who can sign in, how, and what it can reach.":brand?
-            "Use snapshots to inspect and recover localized images, CSS and sign-in text.":"Select a flow to see its apps, providers and related listeners.";
+            "Backup & restore keeps a copy of images, CSS and sign-in text in every language.":"Select a flow to see its apps, providers and related listeners.";
         if(helpDesk)explorerInfo=apps?"Select an app to find groups that grant access.":"Choose a flow to test with a linked application.";
         if((!auth || helpDesk) && inventory!=null)
         {
@@ -336,7 +335,7 @@ public partial class MainWindow
 
     void LearnExperience(object sender,RoutedEventArgs e)
     {
-        if(((Button)sender).Tag is not string page || page is not ("modern-authentication-experience" or "customization-overview" or "styling" or "custom-html-javascript" or "customers/concept-bring-your-own-ux" or "customers/concept-choose-authentication-approach" or "customers/how-to-test-user-flows" or "customers/how-to-customize-branding-customers"))return;
+        if(((Button)sender).Tag is not string page || page is not ("modern-authentication-experience" or "customization-overview" or "styling" or "custom-html-javascript" or "customers/concept-bring-your-own-ux" or "customers/concept-choose-authentication-approach" or "customers/how-to-customize-branding-customers"))return;
         try{System.Diagnostics.Process.Start(new ProcessStartInfo("https://learn.microsoft.com/en-us/entra/external-id/"+page){UseShellExecute=true});}
         catch(Exception){Status.Text="Cannot open Microsoft Learn in your browser.";}
     }

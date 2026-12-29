@@ -13,7 +13,7 @@ When a user flow doesn't ask for a display name, Entra calls the new customer "u
 
 1. **Check** counts the people affected and changes nothing. It also lists sign-up flows that don't ask for both names. Fix those first, or their customers stay unknown.
 2. **Name:** choose "Ada Lovelace" or "Lovelace, Ada", and what to do when someone has only one of the two names.
-3. **Schedule:** every hour, every day, or **Just once**. Just once saves a CSV that you apply with [Update profiles](users.md#update-profiles), without Azure.
+3. **Schedule:** every hour, every day, or **Just once**. Just once saves a CSV that you apply with [Update users](users.md#update-users), without Azure.
 4. **Azure:** choose **Set it up here**, or **Hand off to my cloud team** to save a folder.
 
 The job only looks at people whose display name is exactly `unknown`, and changes nothing else. It reads each person again before the change, so a name that someone just entered is kept. It names up to 500 people in one run. The rest wait for the next one.

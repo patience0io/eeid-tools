@@ -15,8 +15,8 @@ internal sealed record FlowTemplate(string Title,string Name,string Provider,boo
         new("Email and password","SignInOnly-Password",FlowSpec.Password,false,"Existing customers use their password.")
     ];
     // Shown wherever someone chooses email codes, because the choice is hard to take back.
-    internal const string CodeShort="No passkeys yet · Hard to change to a password later",
-        CodeRisk="Customers who sign in with an email code can’t use passkeys yet. Changing them to a password later means a new account with a new ID for most people. If you may want passkeys, choose Email and password.";
+    internal const string CodeShort="No passkeys yet",
+        CodeRisk="Customers who sign in with an email code can’t use passkeys yet. Those who register themselves this way may need a new account with a new ID to change to a password later. If you may want passkeys, choose Email and password.";
     public string Audience=>SignUp?"SIGN UP AND SIGN IN":"SIGN IN ONLY";
 }
 

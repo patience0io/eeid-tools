@@ -21,23 +21,27 @@ internal sealed record Companion(string Name,string Repository,string Question,G
     internal static readonly Companion Tester=new("SSO Test App","eeid-tools-sso-test-app","See what a sign-in really sends to an app",[
         new("\uE8A1","Read the result in plain words",
             "It shows who signed in, whether MFA was used and every claim. Tokens are read in your browser."),
-        new("\uE774","Test OIDC on your computer",
-            "It runs at http://localhost:3000. Under Apps, Test user sign-in registers it and links a user flow."),
-        new("\uE72E","Test SAML too",
-            "SAML needs HTTPS. The project has scripts for a local certificate and for the registration."),
-        new("\uE9F5","Start it with two commands",
-            "In its folder, run npm install, then npm start. You need Node.js 22.12 or later.")],
+        new("\uE756","Set it up with one command",
+            "It registers its two apps in Entra, asks who may sign in, and opens at https://localhost:3000."),
+        new("\uE774","Test OIDC and SAML",
+            "Under Apps, Test user sign-in fills in the command for your tenant and user flow."),
+        new("\uE753","Share it, or remove it",
+            "Another command puts it on the web with Azure’s free plan. One more removes everything again.")],
         "Use test customers only.","Tokens contain personal data. Remove the test app when you’re done.");
 
-    // Registrations made here, and by the test app's own scripts.
-    // One name for all of them: what they are for, then how they do it, then the user flow.
-    internal const string Validation="EEID Tools - User Sign-In (OIDC) - ",Saml="EEID Tools - User Sign-In (SAML) - ",Own="EEID Tools - SSO Test App (OIDC ";
+    // SSO Test App registers itself with these names, one of each per tenant.
+    internal const string Own="EEID Tools - SSO Test App (OIDC ",OwnSaml="EEID Tools - SSO Test App (SAML ";
+    // Up to version 1.1.0 this app registered it, once per user flow.
+    internal const string Validation="EEID Tools - User Sign-In (OIDC) - ";
     // Small apps this app sets up itself: one for the new tenant wizard, one that only shows the sign-in pages.
     internal const string Lab="EEID Tools - User Sign-In (Wizard) - ",Pages="EEID Tools - User Sign-In (Preview) - ",PagesEnd="https://localhost";
     // Names from version 1.0.0 and its previews. Apps that already exist keep working.
     internal const string OldValidation="EEID Tools - User Flow Validation - ",OldPages="EEID Tools - Sign-in Preview - ";
     internal static bool IsPages(string? name)=>name!=null && (name.StartsWith(Pages,StringComparison.Ordinal) || name.StartsWith(OldPages,StringComparison.Ordinal));
-    internal const string LocalAddress="http://localhost:3000/";
+    // Every app that is only there to try a sign-in, also from the test app's own scripts.
+    internal static bool IsTestApp(string name)=>Archive.Setup.TestApp(name);
+    internal const string LocalAddress="https://localhost:3000";
+    internal static bool IsOwn(string? name)=>name!=null && (name.StartsWith(Own,StringComparison.Ordinal) || name.StartsWith(OwnSaml,StringComparison.Ordinal));
     internal static bool IsTester(string? name)=>name!=null && (name.StartsWith(Validation,StringComparison.Ordinal) || name.StartsWith(OldValidation,StringComparison.Ordinal) || name.StartsWith(Own,StringComparison.Ordinal));
 
     // The test app signs in at the root of its address. Entra compares it exactly, so it's always written the same way.

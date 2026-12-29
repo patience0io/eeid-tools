@@ -36,6 +36,9 @@ public partial class MainWindow
     {
         if(ToPassword)
         {
+            Heading(body,"People who had a password before",0);
+            Fates(body,("Object ID, groups and apps","The account stays. The person is signed out and chooses Forgot password.","Stays",Tone.Good));
+            Heading(body,"Everyone else gets a new account",16);
             Fates(body,
                 ("Object ID","Apps that store data under the old ID will see a new person.","New ID",Tone.Bad),
                 ("Email address, profile and custom attributes","Moved or copied to the new account.","Copied",Tone.Good),
@@ -43,9 +46,8 @@ public partial class MainWindow
                 ("Authenticator app and phone","The person sets them up again.","Not copied",Tone.Warn),
                 ("Apps assigned directly, and consents","The script lists the apps. You assign them by hand.","Not copied",Tone.Warn),
                 ("Original account","Disabled and renamed, never deleted. You can bring it back.","Kept",Tone.Good));
-            Words(body,"Someone who already has a username or password sign-in keeps the account and its ID.",top:10);
+            Words(body,"The check shows who is who. You can convert only the people who keep their ID.",top:10);
             Heading(body,"Confirm before you continue",12);
-            Option(body,"\uE8D7","Our apps can handle a new ID","I checked every app that uses this tenant, or we accept that old data stays behind.",convert.AppsReady,on=>convert.AppsReady=on);
             Option(body,"\uE72E","Password reset works in this user flow","A test customer chose Forgot password? and set a new password. Without it, nobody can sign in again.",convert.ResetReady,on=>convert.ResetReady=on);
             return;
         }
@@ -54,12 +56,10 @@ public partial class MainWindow
             ("Password","Replaced by a code that is sent to their inbox each time.","Removed",Tone.Warn),
             ("Passkeys","Microsoft doesn’t offer them yet to customers who sign in with a code.","Not available",Tone.Bad),
             ("Second factor","An email code can’t count twice, so MFA needs SMS or an authenticator app.","Check",Tone.Warn),
-            ("Going back to a password","Most people then need a new account with a new ID.","Hard",Tone.Bad));
-        Heading(body,"Confirm before you continue",16);
-        Option(body,"\uE7BA","This isn’t easy to reverse","I know that going back to a password later means new accounts for most people.",convert.OneWay,on=>convert.OneWay=on);
+            ("Going back to a password","Works with the same ID for accounts that were made with a password. The check says so for each person.","Possible",Tone.Good));
     }
 
-    string? ConsequencesNeed()=>ToPassword?convert.AppsReady && convert.ResetReady?null:"Confirm both points to continue":convert.OneWay?null:"Confirm this to continue";
+    string? ConsequencesNeed()=>ToPassword && !convert.ResetReady?"Confirm this to continue":null;
 
     // ---- Finish or undo ----
 

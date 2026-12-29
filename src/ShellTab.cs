@@ -1,6 +1,5 @@
 using System.IO;
 using System.IO.Pipes;
-using System.Text;
 using System.Text.Json;
 using System.Windows.Threading;
 
@@ -27,6 +26,8 @@ internal sealed class ShellTab:IDisposable
     internal ShellJob? Job {get;private set;}
     internal ShellState? Last {get;private set;}
     internal Task<ShellState> Over=>over.Task;
+    // The PowerShell in it. A setup script proves with this that the answer came from here.
+    internal int Process {get;private set;}
     bool takes;
     TaskCompletionSource<ShellState> over=new(TaskCreationOptions.RunContinuationsAsynchronously);
     // It was already running when the app opened.
@@ -48,7 +49,7 @@ internal sealed class ShellTab:IDisposable
     ShellTab(Guid id,ShellPipe pipe,ShellHello hello,bool returned)
     {
         (Id,this.pipe,Spec,State,Started,Returned)=(id,pipe,hello.Spec,hello.State,hello.Started,returned);
-        (Job,Last,takes)=(hello.Job,hello.Result,hello.Takes);
+        (Job,Last,takes,Process)=(hello.Job,hello.Result,hello.Takes,hello.Process);
         Screen=new(hello.Columns,hello.Rows);
         if(!Live)ended.TrySetResult(State);
         _=Task.Run(Listen);
@@ -161,7 +162,7 @@ internal sealed class ShellTab:IDisposable
                     break;
                 case ShellKind.News:
                     var news=JsonSerializer.Deserialize<ShellNews>(message.Text)!;
-                    (State,Note,takes)=(news.State,news.Note,news.Takes);
+                    (State,Note,takes,Process)=(news.State,news.Note,news.Takes,news.Process);
                     changed=true;
                     if(news.Result is {} result)Finish(result);
                     // The next command makes the last result old.
@@ -226,6 +227,24 @@ internal sealed class ShellTab:IDisposable
         Send(ShellKind.Run,JsonSerializer.Serialize(job));
         Changed?.Invoke();
         return Over;
+    }
+
+    // Puts a command at the prompt instead of what someone had started to type there. False when the prompt never came.
+    internal async Task<bool> Command(string text,bool run)
+    {
+        for(int i=0;i<600 && Live && State!=ShellState.Ready;i++)await Task.Delay(100);
+        if(!Live || State!=ShellState.Ready)return false;
+        // Escape, written the way Windows describes keys to a console. A plain one would change the letter after it.
+        const string clear="\x1b[27;1;27;1;0;1_\x1b[27;1;27;0;0;1_";
+        Type((takes?clear:"")+text+(run?"\r":""));
+        return true;
+    }
+
+    // Returns when a command that was just started is over, or the tab is closed.
+    internal async Task Settled()
+    {
+        for(int i=0;i<50 && Free;i++)await Task.Delay(100);
+        while(Live && !Free)await Task.Delay(200);
     }
 
     internal void Type(string text){if(Live)Send(ShellKind.Input,text);}

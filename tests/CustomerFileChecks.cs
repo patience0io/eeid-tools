@@ -7,6 +7,8 @@ sealed class CustomerFileChecks : HttpMessageHandler
 {
     static readonly Guid Tenant=Guid.Parse("11111111-1111-1111-1111-111111111111");
     public int Writes;
+    // One more person, whose account was replaced.
+    public bool Replaced;
     static object User(int n,string upn,object[] identities,object? extra=null,bool enabled=true,string type="Member",string? city=null,object? level=null,string? creation="LocalAccount")=>new Dictionary<string,object?>{
         ["id"]=new Guid(n,0,0,new byte[8]),["userType"]=type,["accountEnabled"]=enabled,["creationType"]=creation,["userPrincipalName"]=upn,["mail"]=null,["onPremisesSyncEnabled"]=null,
         ["identities"]=identities.Append(new{signInType="userPrincipalName",issuer="contoso.example",issuerAssignedId=upn}).ToArray(),["city"]=city,[ProfileFake.Prefix+"Level"]=level};
@@ -24,7 +26,7 @@ sealed class CustomerFileChecks : HttpMessageHandler
         if(url.Query=="?page=2")return Task.FromResult(Json(new{value=new[]{
             User(4,"d@contoso.example",[Code("dee@example.org")],city:"Paris"),
             User(5,"e@contoso.example",[Local("eve@example.org")],enabled:false,city:"-2+3"),
-            User(6,"admin@contoso.example",[],creation:null)}}));
+            User(6,"admin@contoso.example",[],creation:null)}.Concat(Replaced?new[]{User(7,"f@contoso.example",[Code(new Guid(7,0,0,new byte[8])+"@archived.invalid")],creation:null)}:Array.Empty<object>())}));
         return Task.FromResult(Json(new Dictionary<string,object>{["value"]=new[]{
             User(1,"a@contoso.example",[Local("ana@example.org")],city:"Oslo, Norway",level:-3),
             User(2,"b@contoso.example",[Local("bo@example.org"),new{signInType="userName",issuer="contoso.example",issuerAssignedId="bo1"}],city:"=HYPERLINK(\"x\")"),
@@ -52,6 +54,12 @@ sealed class CustomerFileChecks : HttpMessageHandler
             "Eligible list follows the conversion rules and explains the rest");
         var toPassword=await graph.EligibleCustomers(Goal.ToPassword,_=>{},default);
         check(toPassword.Included==1 && toPassword.Text.Contains(new Guid(4,0,0,new byte[8])+",dee@example.org"),"Email code customers are found for passwords");
+        fake.Replaced=true;
+        foreach(var goal in new[]{Goal.ToPassword,Goal.ToOtp})
+        {
+            var found=await graph.EligibleCustomers(goal,_=>{},default);
+            check(found.Included==1 && found.LeftOut.Contains((Switcher.Replaced,1)) && !found.Text.Contains("archived"),$"A replaced account is left out by name ({goal})");
+        }
         check(fake.Writes==0,"Preparing files never writes to the tenant");
     }
 }

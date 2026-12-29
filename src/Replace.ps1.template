@@ -8,7 +8,10 @@ $details = @('displayName','givenName','surname','jobTitle','companyName','depar
     'usageLocation','preferredLanguage','mobilePhone','businessPhones','otherMails','ageGroup','consentProvidedForMinor')
 $fields = (@('id','identities','accountEnabled','userType','creationType','onPremisesSyncEnabled','mail','proxyAddresses') + $details) -join ','
 $picked = @($Only -split ',' | Where-Object { "$_".Trim() } | ForEach-Object { [int]"$_".Trim() })
+# People whose account Entra refused to change, although it looks like one that was made with a password.
+$renew = @($NewAccount -split ',' | Where-Object { "$_".Trim() } | ForEach-Object { [int]"$_".Trim() })
 $script:why = $null
+$script:refused = 0
 
 # Only these messages reach the journal and the screen. Graph's own text can repeat a customer's address.
 function Stop-Row([string]$Reason) { $script:why=$Reason; throw 'Stopped.' }
@@ -25,7 +28,7 @@ function Wait-For([scriptblock]$Read,[string]$Reason) {
 }
 function Write-Stage($row,[string]$stage) {
     $row.Status=$stage
-    $line=$row | Select-Object Record,Status,State,UserId,NewId,InPlace,AddedEmail,HadMail,Creating,Started,Groups,Apps,Attributes
+    $line=$row | Select-Object Record,Status,State,UserId,NewId,InPlace,AddedEmail,AddedReset,Switched,HadMail,Creating,Started,Groups,Apps,Attributes
     $writer.WriteLine((@{TenantId=$TenantId;Flow=$flowId;Target=$target;CsvHash=$expectedFile;Column=$columns[0];At=[datetime]::UtcNow.ToString('o');Row=$line} | ConvertTo-Json -Depth 6 -Compress))
     $writer.Flush()
 }
@@ -33,6 +36,9 @@ function Write-Stage($row,[string]$stage) {
 # An unclear answer is repeated only for a PATCH, which gives the same result twice.
 function Send-Step($row,[string]$Step,[string]$Method,[string]$Path,$Body,[switch]$Release,[switch]$Beta) {
     Write-Stage $row "Pending: $Step"
+    # Stays 0 unless every answer to this step was clear.
+    $script:refused=0
+    $lost=$false
     $options=@{}
     if ($null -ne $Body) { $options.Body=$Body | ConvertTo-Json -Depth 8 -Compress; $options.ContentType='application/json' }
     $address=$(if ($Beta) { 'https://graph.microsoft.com/beta/' } else { $root })+$Path
@@ -45,6 +51,7 @@ function Send-Step($row,[string]$Step,[string]$Method,[string]$Path,$Body,[switc
         try { $response=Invoke-MgGraphRequest -Method $Method -Uri $address @options -OutputType HttpResponseMessage -SkipHttpErrorCheck }
         catch {
             if ($Method -ne 'PATCH' -or !$pause) { Stop-Row "no clear answer to: $Step" }
+            $lost=$true
             Start-Sleep -Seconds $pause
             continue
         }
@@ -58,6 +65,7 @@ function Send-Step($row,[string]$Step,[string]$Method,[string]$Path,$Body,[switc
         $text=if ($response.Content) { $response.Content.ReadAsStringAsync().GetAwaiter().GetResult() }
         if (!$response.IsSuccessStatusCode) {
             if ($Path -eq 'users') { $row.Creating=$false }
+            if (!$lost) { $script:refused=[int]$response.StatusCode }
             $code=try { ($text | ConvertFrom-Json).error.code } catch { $null }
             if ("$code" -notmatch '\A\w{1,80}\z') { $code='' }
             Stop-Row "Graph refused: $Step (HTTP $([int]$response.StatusCode) $code)".Replace(' )',')')
@@ -115,6 +123,8 @@ function Get-Plan($row) {
     $id=[guid]$row.Fields[$objectIndex]
     $email=$row.Fields[$columns[0]].Trim()
     $user=Read-Account $id
+    $ways=@($user.identities | Where-Object signInType -ne 'userPrincipalName')
+    if ($ways.Count -and !@($ways | Where-Object issuerAssignedId -ne (Get-Archive $id)).Count) { Stop-Row 'another account already replaced this one' }
     if ($user.userType -ne 'Member' -or $user.creationType -in 'Invitation','EmailVerified' -or $user.onPremisesSyncEnabled) { Stop-Row 'this is not a cloud customer account' }
     if ($user.accountEnabled -ne $true) { Stop-Row 'the account is disabled' }
     $codes=@($user.identities | Where-Object { $_.signInType -eq 'federated' -and $_.issuer -eq 'mail' })
@@ -128,7 +138,8 @@ function Get-Plan($row) {
     if ($user.mail -and $user.mail -ne $email) { Stop-Row 'the contact email differs from the sign-in email' }
     $groups=@(Read-Groups $id | Sort-Object Id)
     if (@(Get-Owners $email $names[0].issuer | Where-Object { $_ -ne "$id" }).Count) { Stop-Row 'another account already uses this address' }
-    $inPlace=$emails.Count+$aliases.Count -gt 0
+    # Entra remembers that an account was made with a password. If it refused anyway, its answer counts.
+    $inPlace=$emails.Count+$aliases.Count -gt 0 -or ($user.creationType -eq 'LocalAccount' -and $row.Record -notin $renew)
     $profile=[ordered]@{}
     $apps=@()
     if (!$inPlace) {
@@ -166,11 +177,29 @@ function Set-Aside($row,[guid]$Id,[string]$Email,[string]$Who) {
     }
 }
 # Password reset sends its code here. A new account can take a few seconds to accept this.
+# Another address may be the customer's own choice, so it stays.
 function Set-ResetEmail($row,[guid]$Id,[string]$Email) {
     $path="users/$Id/authentication/emailMethods"
     $current=@((Wait-For { Read-Directory $path } 'the reset email could not be read').value)
-    if (!$current.Count) { Send-Step $row 'Reset email added' POST $path @{emailAddress=$Email} }
-    elseif ($current[0].emailAddress -ne $Email) { Send-Step $row 'Reset email changed' PATCH "$path/$resetMethod" @{emailAddress=$Email} }
+    if (!$current.Count) {
+        # In the journal before it is sent, because the answer can get lost.
+        $row.AddedReset=$true
+        Send-Step $row 'Reset email added' POST $path @{emailAddress=$Email}
+    }
+    elseif ($current[0].emailAddress -ne $Email) { Write-Warning "Record $($row.Record) already has another reset email, and keeps it. Forgot password? sends its code there." }
+}
+# Only for one this run added, when the account keeps its email codes after all.
+function Remove-ResetEmail($row,[guid]$Id,[string]$Email) {
+    if (!$row.AddedReset) { return }
+    $path="users/$Id/authentication/emailMethods"
+    try {
+        $current=@((Wait-For { Read-Directory $path } 'the reset email could not be read').value)
+        if ($current.Count -and $current[0].emailAddress -eq $Email) { Send-Step $row 'Reset email removed' DELETE "$path/$resetMethod" }
+        $row.AddedReset=$false
+    } catch {
+        $script:why=$null
+        Write-Warning "Record $($row.Record): the reset email that was added could not be removed. Check the sign-in methods in Entra."
+    }
 }
 function Convert-Account($row,$plan) {
     $row.InPlace=$plan.InPlace
@@ -183,9 +212,25 @@ function Convert-Account($row,$plan) {
     if ($plan.InPlace) {
         $keep=@($plan.Identities | Where-Object { $_.issuer -ne 'mail' })
         if ($plan.AddEmail) { $keep+=$signIn }
-        Send-Step $row 'Sign-in changed' PATCH "users/$($row.UserId)" @{identities=$keep}
+        # First, because the customer needs it to choose a password. If it fails, the sign-in has not changed.
         Set-ResetEmail $row $row.UserId $plan.Email
+        $row.Switched=$true
+        try { Send-Step $row 'Sign-in changed' PATCH "users/$($row.UserId)" @{identities=$keep} }
+        catch {
+            # After a clear refusal the account is as it was. Entra's answer wins over what creationType says.
+            if ($script:refused -ge 400 -and $script:refused -lt 500 -and $script:refused -ne 408) { $row.Switched=$false }
+            if ($script:refused -eq 400) { $script:why='Entra needs a new account for this person' }
+            throw
+        }
         Send-Step $row 'Signed out' POST "users/$($row.UserId)/revokeSignInSessions"
+        # Last, because the new sign-in counts even if Entra refuses this.
+        if (!$plan.Mail) {
+            try { Send-Step $row 'Contact email added' PATCH "users/$($row.UserId)" @{mail=$plan.Email} }
+            catch {
+                $script:why=$null
+                Write-Warning "Record $($row.Record): the contact email could not be confirmed. Check it in Entra. The new sign-in works."
+            }
+        }
         $id=$row.UserId
     } else {
         Set-Aside $row $row.UserId $plan.Email 'Original'
@@ -219,7 +264,9 @@ function Find-Created($row,[string]$Email,$original) {
         if ($pause) { Start-Sleep -Seconds $pause }
     }
 }
-function Restore-Original($row,[string]$Email) {
+# After a failure, everything goes back to how it was. Undo promises email codes, and with an email sign-in next to the code
+# Entra would ask for a password. So -Codes leaves only the code.
+function Restore-Original($row,[string]$Email,[switch]$Codes) {
     $path="users/$($row.UserId)"
     $account=Read-Account $row.UserId
     if (!$row.InPlace) {
@@ -231,7 +278,7 @@ function Restore-Original($row,[string]$Email) {
         }
     }
     # Built from what never changes, so a slow read can't bring back the wrong address.
-    $identities=@($account.identities | Where-Object { $_.issuer -ne 'mail' -and !($_.signInType -eq 'emailAddress' -and $row.AddedEmail) } | ForEach-Object { Copy-Identity $_ })
+    $identities=@($account.identities | Where-Object { $_.issuer -ne 'mail' -and !($_.signInType -eq 'emailAddress' -and ($row.AddedEmail -or $Codes)) } | ForEach-Object { Copy-Identity $_ })
     $identities+=@{signInType='federated';issuer='mail';issuerAssignedId=$Email}
     Send-Step $row 'Original sign-in restored' PATCH $path @{identities=$identities} -Release
     if ($row.InPlace) { return }
@@ -270,10 +317,10 @@ function Show-Undo($row) {
 }
 
 foreach ($row in $records) {
-    $row | Add-Member -NotePropertyMembers @{State='planned';NewId=$null;InPlace=$false;AddedEmail=$false;HadMail=$false;Creating=$false;Started=$null;Groups=@();Apps=@();Attributes=@()}
+    $row | Add-Member -NotePropertyMembers @{State='planned';NewId=$null;InPlace=$false;AddedEmail=$false;AddedReset=$false;Switched=$false;HadMail=$false;Creating=$false;Started=$null;Groups=@();Apps=@();Attributes=@()}
     $row.UserId=[guid]$row.Fields[$objectIndex]
 }
-if (@($picked | Where-Object { $_ -notin $records.Record }).Count) { throw 'Unknown record number.' }
+if (@($picked+$renew | Where-Object { $_ -notin $records.Record }).Count) { throw 'Unknown record number.' }
 $log=if ($Journal) { $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Journal) }
 if ($Finish -or $Undo) {
     # The last line about a person says how far they got. A line cut off by a crash is ignored.
@@ -283,7 +330,7 @@ if ($Finish -or $Undo) {
         if ($entry.TenantId -ne "$TenantId" -or $entry.Target -cne $target -or $entry.CsvHash -cne $expectedFile) { throw 'This journal belongs to another file or tenant.' }
         $row=$records | Where-Object Record -eq $entry.Row.Record
         if (!$row -or "$($row.UserId)" -ne $entry.Row.UserId) { throw 'The journal does not match the CSV.' }
-        foreach ($name in 'Status','State','InPlace','AddedEmail','HadMail','Creating','Started') { $row.$name=$entry.Row.$name }
+        foreach ($name in 'Status','State','InPlace','AddedEmail','AddedReset','Switched','HadMail','Creating','Started') { $row.$name=$entry.Row.$name }
         $row.NewId=if ($entry.Row.NewId) { [guid]$entry.Row.NewId }
         $row.Apps=@($entry.Row.Apps)
     }
@@ -293,6 +340,7 @@ if ($Undo) {
     foreach ($row in $chosen) { $row.Status=if ($row.InPlace) { 'Would change back to email codes' } else { 'Would bring back the original and disable the new account' } }
     Write-Host 'The original accounts work again, with email codes and their groups. New accounts are disabled. Anything apps saved under a new ID stays there.'
     if (!$chosen.Count) { Write-Warning 'Nobody in this selection can be undone.' }
+    foreach ($row in $chosen | Where-Object { $_.InPlace -and !$_.AddedEmail }) { Write-Warning "Record $($row.Record) had both sign-ins before, and Entra asked for a password. After Undo this person gets a code." }
     if ($chosen.Count -gt 1 -and !$picked.Count) { Write-Warning 'More than one person. Say who with -Only, such as -Only 2,5.'; Show-Rows; return }
     if (!$Apply -or !$chosen.Count) { Show-Rows; return }
     $chosen | Select-Object Record,UserId,NewId,Status | Format-Table | Out-Host
@@ -301,7 +349,7 @@ if ($Undo) {
     try {
         foreach ($row in $chosen) {
             try {
-                Restore-Original $row $row.Fields[$columns[0]].Trim()
+                Restore-Original $row $row.Fields[$columns[0]].Trim() -Codes
                 $row.State='undone'
                 Write-Stage $row 'Undone - email codes work again'
             } catch {
@@ -375,6 +423,8 @@ foreach ($row in $chosen) {
         $row.Status=if ($plan.InPlace) { 'Change in place - same ID' } else { 'Replace - new ID' }
         $plans[$row.Record]=$plan
         Write-Host "Record $($row.Record) | $($row.UserId) | $($row.Status)"
+        if ($plan.InPlace -and !$plan.AddEmail) { Write-Host '  Has both sign-ins, so Entra already asks for a password. Only the email code is removed.' }
+        if ($plan.InPlace -and !$plan.Mail) { Write-Host '  Has no contact email. Converting fills in the sign-in email.' }
         if ($plan.InPlace) { continue }
         Write-Host "  Copies: $($row.Attributes -join ', ')"
         foreach ($group in $plan.Groups) { Write-Host "  Group: $($group.Name) ($($group.Id))$(if ($group.Skip) { " | NOT copied, because $($group.Skip)" } else { ' | later, with -Finish' })" }
@@ -407,9 +457,18 @@ try {
         } catch {
             $cause=Get-Reason 'a change could not be confirmed'
             if ($row.State -ne 'started') { Write-Stage $row "Not changed - $cause"; break }
+            if ($row.InPlace -and !$row.Switched) {
+                $renewing=$cause -eq 'Entra needs a new account for this person'
+                Remove-ResetEmail $row $row.UserId $plan.Email
+                $row.State='planned'
+                Write-Stage $row "Not changed - $cause"
+                if ($renewing) { Write-Warning "Record $($row.Record): $cause. The account is as it was. To make one, run this script again with a new journal, and add: -Only $($row.Record) -NewAccount $($row.Record). In the app, check the file again and choose Convert." }
+                break
+            }
             Write-Warning "Record $($row.Record) failed: $cause. Bringing the original account back."
             try {
                 Restore-Original $row $plan.Email
+                if ($row.InPlace) { Remove-ResetEmail $row $row.UserId $plan.Email }
                 $row.State='undone'
                 Write-Stage $row "Restored, nothing converted - $cause"
             } catch {
